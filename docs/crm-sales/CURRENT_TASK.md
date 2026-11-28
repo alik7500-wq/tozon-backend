@@ -1,6 +1,6 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-07.2` — Исправление проверки RPC (`verify-gap07-rollback-pg.mjs`) и технических ограничений точки отката (`rollbackWriteGuard` + `nginx-rollback-060-074.conf`)
+- **ID задачи:** `GAP-04` — Поиск, предпросмотр и безопасное ручное объединение дублей контактов (`075_gap04_contact_merge.sql`, `/api/contacts`, `ContactMergeModal.jsx`)
 - **Статус:** `DONE` (`077_gap07_compatible_rollback.test.js` + `060_crm_sales_completion_foundation.test.js` + `060_pre_release_isolation.test.js` `PASS` в PGlite; прогон на реальной PostgreSQL / PostgREST `verify-gap07-rollback-pg.mjs` — `NOT_RUN`)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
