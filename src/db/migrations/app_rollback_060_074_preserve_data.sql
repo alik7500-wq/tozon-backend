@@ -8,14 +8,15 @@
 
 BEGIN;
 
--- 1. Disable background workers & automation rules so rolled-back/restarted nodes do not execute them
+-- 1. Disable background workers, auto-distribution & automation rules so rolled-back/restarted nodes do not execute them
 UPDATE public.crm_outbox_settings
 SET is_enabled = FALSE,
     updated_at = NOW()
 WHERE id = 1;
 
 UPDATE public.lead_distribution_settings
-SET pool_worker_enabled = FALSE,
+SET enabled = FALSE,
+    pool_worker_enabled = FALSE,
     updated_at = NOW()
 WHERE id = 1;
 
@@ -24,7 +25,9 @@ SET is_enabled = FALSE,
     updated_at = NOW()
 WHERE is_enabled IS TRUE;
 
--- 2. Safely release any in-flight outbox leases without deleting queue items or idempotency keys
+-- 2. Safely release any in-flight outbox leases without deleting queue items or idempotency keys.
+-- IMPORTANT: Run this script ONLY AFTER confirmed OS/container stop of all outbox/pool worker processes!
+-- Lease expiration alone does NOT stop an already-running process from writing to DB.
 UPDATE public.crm_event_outbox
 SET status = 'FAILED',
     lease_token = NULL,

@@ -1,57 +1,53 @@
-# R09 / GAP-07 — Единый Runbook совместимого отката приложения с сохранением данных
+# R09 / GAP-07 + GAP-07.1 — Единый Runbook совместимого отката приложения с сохранением данных
 
-## 1. Инвентаризация версий и миграций (`060`–`074`)
-- **Базовая точка отката (`origin/main`):** `261018ef557e54fbcfd0b31475fcb538c164201f`
-- **Целевая ветка доработки (`feat/crm-sales-completion`):** база `55bcdd02976098a39317fecece484e97c2f58f87` (+ коммит `GAP-07`)
-- **Политика схемы:** Все миграции `060`–`074` являются **аддитивными / совместимыми**. При откате кода расширенная схема БД **сохраняется** (`app_rollback_060_074_preserve_data.sql`), чтобы не уничтожать пост-релизные контакты, лиды, переписки, задачи, очередь outbox, `UNKNOWN`-отправки Instagram и договоры.
-
-| Миграция | Назначение | Совместимость при откате кода |
-|---|---|---|
-| `060_crm_sales_completion_foundation.sql` | `contacts`, `lead_communications`, `lead_stage_history`, `crm_event_outbox`, `crm_automation_*`, `call_ai_analyses`, `leads.stage`, `tasks.due_at`, `fn_assign_lead_atomic` | Совместима; `app_rollback_060_074_preserve_data.sql` синхронизирует `leads.status` от `SIGNED`-сделок |
-| `061_harden_fn_assign_lead_atomic_and_app_rollback.sql` | Унификация перегрузок `fn_assign_lead_atomic` | Совместима |
-| `062_atomic_lead_stage_transition.sql` / `063_...sql` | `fn_update_lead_stage_atomic`, отмена продажных задач при `LOST` | Совместима (закрытые `EXECUTE`) |
-| `064_unified_lead_query_and_cursor.sql` / `065_...sql` | `fn_query_leads_unified` | Совместима |
-| `066_user_project_access.sql` | `users.all_projects_access`, `user_project_access` | Совместима |
-| `067_instagram_send_idempotency.sql` | `crm_instagram_send_operations` (`idempotency_key`, `external_message_id`, `UNKNOWN`) | Совместима |
-| `068` / `069` / `070` | `crm_outbox_settings`, триггеры outbox, `fn_apply_outbox_effect`, `fn_set_user_project_access`, диагностика | При откате `crm_outbox_settings.is_enabled` переводится в `FALSE`, lease сбрасываются безопасно |
-| `071` / `072` / `073` / `074` | `fn_select_and_assign_lead_atomic`, `fn_run_lead_pool_batch`, `pool_next_attempt_at`, проектный допуск в `fn_assign_lead_atomic` | При откате `pool_worker_enabled` переводится в `FALSE` |
+## 1. Зафиксированные версии и миграции (`060`–`074`)
+- **Базовая точка отката backend (`origin/main`):** `261018ef557e54fbcfd0b31475fcb538c164201f`
+- **Совместимая точка отката frontend (`origin/main`):** `27371824b27b68f9b2ff5420fe3e7ea303982132`
+- **Целевая ветка доработки (`feat/crm-sales-completion`):** база `a7d03a2494128ccb2a1311f0e2bbc20a927cddc4` (+ коммит `GAP-07.1`)
+- **Политика схемы:** Все миграции `060`–`074` являются аддитивными. При откате кода расширенная схема БД **сохраняется** (`app_rollback_060_074_preserve_data.sql`), чтобы не уничтожать контакты, лиды, переписки, задачи, очередь outbox, `crm_instagram_send_operations` (`UNKNOWN`/`CONFIRMED`) и договоры.
 
 ---
 
-## 2. Матрица совместимости «Версия приложения ↔ Схема БД»
+## 2. Матрица совместимости «Точка отката `261018ef` / `27371824` ↔ Схема `060–074`»
 
-| Версия приложения | Схема `059` | Схема `060–074` (после `app_rollback_060_074_preserve_data.sql`) | Примечание |
+| Область | Поведение кода `261018ef` на схеме `060–074` | Оценка | Обязательная мера при откате |
 |---|---|---|---|
-| `origin/main` (`261018ef...`) | Штатная база | **Совместима** | Ограничение: UI/API `origin/main` не отображает новые поля (`due_at` exact UI, `ProjectAccessModal`, `/crm-rules`), но данные сохраняются; пользователи без `user_project_access`/`all_projects_access` ограничиваются `fn_assign_lead_atomic` |
-| `feat/crm-sales-completion` | **Несовместима** | Штатная цель | Требует применения `060`–`074` |
+| **Чтение и запись лидов** | Работает через PostgREST; новые поля (`stage`, `version`, `contact_id`) nullable/default | **Совместимо с ограничениями** | Ограничение: `261018ef` не проверяет `version` (CAS) и не пишет `lead_stage_history` |
+| **Назначение менеджера** | `261018ef` пишет `leads.responsible_user_id` напрямую и использует старый `roundRobin.service.js`, **обходя `user_project_access` (`066`/`074`) и `fn_assign_lead_atomic`** | **Частично совместимо** | Скрипт отката выключает `lead_distribution_settings.enabled = FALSE` и `pool_worker_enabled = FALSE` |
+| **Задачи (`tasks`)** | Создаёт/читает `due_date`; игнорирует `due_at` и `due_date_only` | **Совместимо с ограничениями** | Запретить/избегать редактирования срока существующих точных задач (`due_date_only = FALSE`) в период отката |
+| **Критерий покупателя (`SIGNED`)** | `deals.repository.js` использует `SIGNED`, но `leads.repository.js` считает `leads.status = 'WON'` закрытым лидом | **Совместимо после выравнивания** | `app_rollback_060_074_preserve_data.sql` переводит legacy `WON` без `SIGNED`-сделки в `NEGOTIATION` |
+| **Отправка Instagram** | `261018ef` (`POST /api/integrations/instagram/send/:account/:contact`) **игнорирует `crm_instagram_send_operations`** и шлёт напрямую в Graph API | **НЕСОВМЕСТИМО (риск дубля `UNKNOWN`/`CONFIRMED`)** | **Явная блокировка** маршрута `POST /api/integrations/instagram/send*` (`403`/`503`) на reverse-proxy/gateway на весь период отката |
 
 ---
 
 ## 3. Порядок отката приложения (Runbook)
 
-1. **Остановка фоновых обработчиков и автоматизаций:**
-   - Выставить переменные окружения `OUTBOX_WORKER_ENABLED=false`, `LEAD_POOL_WORKER_ENABLED=false`, `CALL_AI_ANALYSIS_ENABLED=false`.
-   - Остановить процессы `run-outbox-worker.js` и `run-lead-pool-worker.js`.
-2. **Завершение или безопасное истечение активных lease + сохранение данных:**
-   - Дождаться завершения текущих батчей (до 60 с) либо выполнить идемпотентный скрипт:
+1. **Подтверждённая остановка фоновых обработчиков и автоматизаций (ДО сброса lease):**
+   - Выставить `OUTBOX_WORKER_ENABLED=false`, `LEAD_POOL_WORKER_ENABLED=false`, `CALL_AI_ANALYSIS_ENABLED=false`.
+   - Остановить процессы/контейнеры `run-outbox-worker.js` и `run-lead-pool-worker.js` и **подтвердить завершение PID/контейнеров** (`ps` / `pm2` / `docker ps`).
+   - *Правило:* истечение `lease_expires_at` само по себе не останавливает уже выполняющийся процесс. Не переходить к шагу 2 до фактической остановки воркеров!
+2. **Явная блокировка несовместимых операций на шлюзе:**
+   - Заблокировать `POST /api/integrations/instagram/send*` (`403` или `503`) на reverse-proxy / API gateway, чтобы старый код `261018ef` не смог повторно отправить `UNKNOWN`/`CONFIRMED` сообщения из `crm_instagram_send_operations`.
+3. **Процедура совместимости БД:**
+   - Выполнить идемпотентный скрипт:
      `psql "$DATABASE_URL" -f server/src/db/migrations/app_rollback_060_074_preserve_data.sql`
-   - Скрипт переводит `crm_outbox_settings.is_enabled=FALSE`, `lead_distribution_settings.pool_worker_enabled=FALSE`, `crm_automation_rules.is_enabled=FALSE`, освобождает зависшие `PROCESSING`-lease в `FAILED` без удаления событий и `idempotency_key`, выравнивает `leads.status` по `SIGNED`-сделкам (legacy `WON` без `SIGNED`-договора не считается продажей) и переподтверждает закрытые `GRANT`/`RLS`.
-3. **Переключение приложения на совместимую версию:**
-   - Развернуть `origin/main` (`261018ef557e54fbcfd0b31475fcb538c164201f`) на backend и соответствующую стабильную версию frontend.
-4. **Проверка после отката (без секретов):**
-   - Проверить `/health`, чтение лидов, сделок, финансов, клиентов (`SIGNED`), сохранность `crm_instagram_send_operations` (`status='UNKNOWN'`) и отсутствие открытых `PROCESSING` lease.
-5. **Повторное обновление (`re-upgrade`) на `feat/crm-sales-completion`:**
-   - Развернуть `feat/crm-sales-completion`, при необходимости повторно применить миграции (всё идемпотентно).
-   - **Условия безопасного возобновления обработчиков:**
+   - Скрипт отключает `crm_outbox_settings.is_enabled=FALSE`, `lead_distribution_settings.enabled=FALSE`, `lead_distribution_settings.pool_worker_enabled=FALSE`, `crm_automation_rules.is_enabled=FALSE`, переводит `PROCESSING`-lease в `FAILED` без потери `idempotency_key`, выравнивает `leads.status` от `SIGNED`-сделок и подтверждает `RLS`/`REVOKE ALL`.
+4. **Переключение приложения на совместимую точку отката:**
+   - Развернуть backend `261018ef557e54fbcfd0b31475fcb538c164201f` и frontend `27371824b27b68f9b2ff5420fe3e7ea303982132`.
+5. **Проверка после отката (без секретов):**
+   - Проверить `/health`, чтение лидов, сделок, финансов, клиентов (`SIGNED`), блокировку `POST /api/integrations/instagram/send*`, сохранность `crm_instagram_send_operations` (`UNKNOWN`/`CONFIRMED`) и отсутствие `PROCESSING` lease.
+6. **Повторное обновление (`re-upgrade`) на `feat/crm-sales-completion`:**
+   - Развернуть `feat/crm-sales-completion` (backend + соответствующий frontend).
+   - Запускать миграции **только через штатный трекер применённых миграций** (`migrations` / `schema_migrations`), не переисполняя вслепую уже применённые файлы `060`–`074`.
+   - **Условия безопасного возобновления обработчиков и Instagram:**
      1. Проверена диагностика (`GET /api/outbox/diagnostics`, `GET /api/leads/distribution/pool-diagnostics`).
      2. Проверены `cutoff_at` и `QUARANTINED` события.
-     3. Проведена сверка `UNKNOWN`-отправок Instagram по `external_message_id`.
-     4. Только после этого включать `OUTBOX_WORKER_ENABLED=true` / `crm_outbox_settings.is_enabled=true` (и отдельно при необходимости `LEAD_POOL_WORKER_ENABLED`).
+     3. Проведена сверка `UNKNOWN`-отправок в `crm_instagram_send_operations` по `external_message_id`; только после этого снимается блокировка `POST /api/integrations/instagram/send*`.
+     4. Включены `OUTBOX_WORKER_ENABLED=true` / `crm_outbox_settings.is_enabled=true` (и при необходимости `lead_distribution_settings.enabled` / `pool_worker_enabled`).
 
 ---
 
-## 4. Команды изолированной проверки
-- PGlite полный цикл:
-  `npm.cmd --prefix server test -- src/db/migrations/__tests__/077_gap07_compatible_rollback.test.js`
-- Одноразовая PostgreSQL / PostgREST проверка (только `TEST_DATABASE_URL`, без production):
-  `TEST_DATABASE_URL="postgres://..." node server/src/scripts/verify-gap07-rollback-pg.mjs`
+## 4. Статус проверок (разделение доказательств)
+- **Сохранность данных и полный цикл (`060–074` → остановка → откат → `261018ef` → `re-upgrade` → возобновление очереди):** проверено в PGlite (`077_gap07_compatible_rollback.test.js`).
+- **Совместимость кода `261018ef` / `27371824`:** проверена статическим анализом исходного кода и PGlite-симуляцией; выявленные обходы гарантий (`instagram send`, `roundRobin` без `user_project_access`) явно заблокированы процедурой отката.
+- **Live PostgreSQL + PostgREST RPC (`verify-gap07-rollback-pg.mjs`):** остаётся `NOT_RUN` без `TEST_DATABASE_URL` / `POSTGREST_URL`.

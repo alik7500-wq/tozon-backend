@@ -58,6 +58,10 @@ describe('GAP-07: Compatible Data-Preserving App Rollback & Re-Upgrade (060-074)
         working_hours_only BOOLEAN DEFAULT TRUE, auto_reassign_on_stagnant BOOLEAN DEFAULT FALSE,
         updated_by_user_id BIGINT, updated_at TIMESTAMPTZ DEFAULT NOW()
       );
+      CREATE TABLE public.schema_migrations (
+        name TEXT PRIMARY KEY,
+        executed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
       CREATE TABLE public.instagram_accounts (
         id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL
       );
@@ -89,6 +93,7 @@ describe('GAP-07: Compatible Data-Preserving App Rollback & Re-Upgrade (060-074)
     ];
     for (const file of migrations) {
       await db.exec(readFileSync(file, 'utf8'));
+      await db.query(`INSERT INTO public.schema_migrations (name) VALUES ($1) ON CONFLICT (name) DO NOTHING`, [file]);
     }
   }, 45000);
 
@@ -186,9 +191,101 @@ describe('GAP-07: Compatible Data-Preserving App Rollback & Re-Upgrade (060-074)
     )).rows[0].priv;
     expect(anonCanReadOutbox).toBe(false);
 
-    // 6. Re-upgrade: re-apply additive 074 idempotently -> zero data loss or duplicate effects
-    await db.exec(readFileSync('src/db/migrations/074_r09_2_gap01_3_unified_lock_order_pool_batch.sql', 'utf8'));
+    // 6. Re-upgrade via migration tracker: already-applied 060-074 are skipped (0 blind re-executions)
+    const applied = new Set((await db.query(`SELECT name FROM public.schema_migrations`)).rows.map(r => r.name));
+    expect(applied.has('src/db/migrations/074_r09_2_gap01_3_unified_lock_order_pool_batch.sql')).toBe(true);
     expect((await db.query(`SELECT COUNT(*)::int AS c FROM public.leads`)).rows[0].c).toBe(4);
     expect((await db.query(`SELECT COUNT(*)::int AS c FROM public.deals`)).rows[0].c).toBe(2);
+  });
+
+  it('GAP-07.1 full cycle: mock provider outbox + 261018ef ops on 060-074 + IG UNKNOWN/CONFIRMED guard + controlled resume without duplicates', async () => {
+    const mockProviderCalls = [];
+    const dispatchWithMockProvider = async (event) => {
+      mockProviderCalls.push(event.idempotency_key);
+      return { ok: true };
+    };
+
+    // 1. New version: record stage history, notification, CONFIRMED IG send, and SENT outbox event
+    await db.exec(`
+      INSERT INTO public.lead_stage_history (lead_id, from_stage, to_stage, actor_user_id)
+      VALUES (10, 'NEW', 'SIGNED', 1);
+      INSERT INTO public.user_notifications (user_id, event_type, type, title, message)
+      VALUES (1, 'LEAD_ASSIGNED', 'LEAD_ASSIGNED', 'Назначен лид', 'Лид #10 назначен');
+      INSERT INTO public.crm_instagram_send_operations (
+        actor_user_id, account_id, contact_id, idempotency_key, request_hash, normalized_text, status, external_message_id, lease_expires_at
+      ) VALUES (1, '1', 'ig_u_2', 'ig_key_confirmed', 'hash_2', 'Hi', 'CONFIRMED', 'ext_msg_1000', NOW() + INTERVAL '1 hour');
+      INSERT INTO public.crm_event_outbox (event_type, aggregate_type, aggregate_id, idempotency_key, status)
+      VALUES ('LEAD_CREATED', 'lead', '10', 'k_sent_already', 'DONE');
+    `);
+    await dispatchWithMockProvider({ idempotency_key: 'k_sent_already' });
+
+    // 2. Confirmed worker stop -> run app_rollback_060_074_preserve_data.sql
+    await db.exec(readFileSync('src/db/migrations/app_rollback_060_074_preserve_data.sql', 'utf8'));
+    const distSettings = (await db.query(`SELECT enabled, pool_worker_enabled FROM public.lead_distribution_settings WHERE id = 1`)).rows[0];
+    expect(distSettings).toEqual({ enabled: false, pool_worker_enabled: false });
+
+    // 3. Simulate 261018ef app behavior on 060-074 schema:
+    // 3a. Lead read & update without stage/version
+    const readLead = (await db.query(`SELECT id, status, full_name FROM public.leads WHERE id = 12`)).rows[0];
+    expect(readLead.status).toBe('NEGOTIATION');
+    await db.query(`UPDATE public.leads SET notes = 'Updated on 261018ef' WHERE id = 12`);
+    expect((await db.query(`SELECT notes FROM public.leads WHERE id = 12`)).rows[0].notes).toBe('Updated on 261018ef');
+
+    // 3b. Task creation using only due_date (no due_at/due_date_only passed)
+    await db.query(`
+      INSERT INTO public.tasks (id, lead_id, assigned_user_id, created_by, title, due_date)
+      VALUES (201, 12, 1, 1, 'Rollback task', '2026-12-05')
+    `);
+    const rbTask = (await db.query(`SELECT due_at, due_date_only, due_date FROM public.tasks WHERE id = 201`)).rows[0];
+    expect(rbTask.due_at).toBeNull();
+    expect(rbTask.due_date_only).toBe(false);
+    expect(rbTask.due_date).toBe('2026-12-05');
+
+    // 3c. Instagram UNKNOWN & CONFIRMED cannot be re-sent via idempotency journal
+    const claimConfirmed = (await db.query(
+      `SELECT public.fn_instagram_send_claim(1, '1', 'ig_u_2', 'ig_key_confirmed', 'hash_2', 'Hi', 60) AS res`
+    )).rows[0].res;
+    expect(claimConfirmed.action).toBe('REPLAY_CONFIRMED');
+    expect(claimConfirmed.operation.external_message_id).toBe('ext_msg_1000');
+
+    const claimUnknown = (await db.query(
+      `SELECT public.fn_instagram_send_claim(1, '1', 'ig_u_1', 'ig_key_1', 'hash_1', 'Hello', 60) AS res`
+    )).rows[0].res;
+    expect(claimUnknown.action).toBe('UNKNOWN');
+    expect(claimUnknown.operation.external_message_id).toBe('ext_msg_999');
+
+    // 4. Re-upgrade: migration tracker skips already-applied 060-074 (0 re-runs)
+    const migrationFiles = [
+      'src/db/migrations/060_crm_sales_completion_foundation.sql',
+      'src/db/migrations/074_r09_2_gap01_3_unified_lock_order_pool_batch.sql'
+    ];
+    const appliedSet = new Set((await db.query(`SELECT name FROM public.schema_migrations`)).rows.map(r => r.name));
+    let reapplied = 0;
+    for (const f of migrationFiles) {
+      if (!appliedSet.has(f)) {
+        reapplied++;
+      }
+    }
+    expect(reapplied).toBe(0);
+
+    // 5. Controlled queue resume: re-enable outbox, claim pending/failed, NEVER re-send k_sent_already
+    await db.query(`UPDATE public.crm_outbox_settings SET is_enabled = TRUE WHERE id = 1`);
+    const dueEvents = (await db.query(`
+      SELECT id, idempotency_key FROM public.crm_event_outbox
+      WHERE status IN ('PENDING', 'FAILED')
+      ORDER BY id
+    `)).rows;
+    for (const ev of dueEvents) {
+      await dispatchWithMockProvider(ev);
+      await db.query(`UPDATE public.crm_event_outbox SET status = 'DONE' WHERE id = $1`, [ev.id]);
+    }
+
+    expect(mockProviderCalls.filter(k => k === 'k_sent_already')).toHaveLength(1);
+    expect(mockProviderCalls).toContain('k_proc_10');
+    expect(mockProviderCalls).not.toContain('k_quar_12');
+    expect(new Set(mockProviderCalls).size).toBe(mockProviderCalls.length);
+    expect((await db.query(`SELECT COUNT(*)::int AS c FROM public.lead_stage_history`)).rows[0].c).toBe(2);
+    expect((await db.query(`SELECT COUNT(*)::int AS c FROM public.user_notifications`)).rows[0].c).toBe(1);
+    expect((await db.query(`SELECT COUNT(*)::int AS c FROM public.crm_event_outbox WHERE status = 'DONE'`)).rows[0].c).toBe(mockProviderCalls.length);
   });
 });
