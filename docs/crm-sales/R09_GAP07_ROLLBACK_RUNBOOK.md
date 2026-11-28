@@ -47,7 +47,15 @@
 
 ---
 
-## 4. Статус проверок (разделение доказательств)
-- **Сохранность данных и полный цикл (`060–074` → остановка → откат → `261018ef` → `re-upgrade` → возобновление очереди):** проверено в PGlite (`077_gap07_compatible_rollback.test.js`).
-- **Совместимость кода `261018ef` / `27371824`:** проверена статическим анализом исходного кода и PGlite-симуляцией; выявленные обходы гарантий (`instagram send`, `roundRobin` без `user_project_access`) явно заблокированы процедурой отката.
-- **Live PostgreSQL + PostgREST RPC (`verify-gap07-rollback-pg.mjs`):** остаётся `NOT_RUN` без `TEST_DATABASE_URL` / `POSTGREST_URL`.
+## 4. Технические ограничения и статус проверок (разделение доказательств)
+
+> [!WARNING]
+> **Прямой доступ к backend `261018ef`:** непатченный коммит `261018ef557e54fbcfd0b31475fcb538c164201f` не содержит `rollbackWriteGuard.js`. При прямом доступе к backend в обход шлюза ([nginx-rollback-060-074.conf](file:///d:/tozon-crm/server/docs/crm-sales/nginx-rollback-060-074.conf)) **точка отката `261018ef` НЕ ГОТОВА** для: отправки Instagram, ручного/автоматического изменения ответственного, изменения этапа в обход CAS/истории и изменения срока существующих точных задач (`due_at` + `due_date_only=false`). Защита обеспечивается **либо** закрытием прямого доступа к backend + Nginx-конфигом шлюза, **либо** запуском сборки с `rollbackWriteGuard.js` (`APP_ROLLBACK_COMPAT_MODE=true`).
+
+| Категория проверки | Источник | Статус | Примечание |
+|---|---|---|---|
+| **Сохранность данных (`060`–`074`)** | `077_gap07_compatible_rollback.test.js` | `PASS` (PGlite) | Идемпотентный откат, `SIGNED` vs legacy `WON`, сохранение задач, истории, outbox, `crm_instagram_send_operations` |
+| **Симуляция старого поведения на `060–074`** | `077_gap07_compatible_rollback.test.js` | `PASS` (PGlite) | Симуляция SQL/RPC-операций (не является запуском реального процесса `261018ef`) |
+| **Шлюз / адаптер запрета несовместимых записей** | `rollbackWriteGuard.test.js`, `nginx-rollback-060-074.conf` | `PASS` (Vitest + Supertest) | Блокирует `503` Instagram send, assign/distribution, stage/status bypass, точные `due_at` задачи; чтения работают |
+| **Запуск реального старого приложения (`261018ef` + `27371824`)** | — | `NOT_RUN` | Реальный процесс `261018ef` + `27371824` в связке со шлюзом в этой среде не поднимался |
+| **Live PostgreSQL + PostgREST RPC** | `verify-gap07-rollback-pg.mjs` | `NOT_RUN` | Нет `TEST_DATABASE_URL`, `POSTGREST_URL`, `POSTGREST_ANON_KEY`, `POSTGREST_AUTH_TOKEN`, `POSTGREST_SERVICE_ROLE_KEY` |

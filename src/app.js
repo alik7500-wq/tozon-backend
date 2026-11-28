@@ -14,6 +14,7 @@ import pino from 'pino-http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { errorHandler } from './shared/errors/errorHandler.js';
+import { createRollbackWriteGuard } from './middleware/rollbackWriteGuard.js';
 
 import constructionRouter from './modules/construction/construction.router.js';
 import authRouter from './modules/auth/auth.router.js';
@@ -131,6 +132,7 @@ app.get('/api/health', (req, res) => {
 // Handle authenticated Telegram callbacks before the broad /api media routers.
 // The bot router has its own secret verification and CRM administrator checks.
 app.use('/api', activityMiddleware);
+app.use(createRollbackWriteGuard());
 app.use('/api/auth/activity', activityRouter);
 // OAuth remains fail-closed until INSTAGRAM_OAUTH_ENABLED=true.
 app.use('/api/integrations/instagram', instagramOAuthRouter);
