@@ -39,8 +39,6 @@ const HUMAN_RESPONSE_COMM_EVENTS = new Set([
   'SHOWING_DONE'
 ]);
 
-const STAGE_ORDER = new Map(CANONICAL_STAGES.map((s) => [s.code, s.order]));
-
 export function sanitizeCellString(val) {
   if (val === null || val === undefined) return '';
   const str = String(val);
@@ -268,28 +266,95 @@ export function resolveDateRange(periodKey = 'month', customStart = null, custom
 }
 
 /**
- * Paginated fetch helper to avoid PostgREST's 1000-row silent truncation.
+ * Stable keyset/range pagination with explicit defensive limit error (no silent truncation).
  */
 async function fetchAllRows(buildQueryFn, { pageSize = 1000, maxRows = 50000 } = {}) {
   const probe = buildQueryFn();
-  if (!probe || typeof probe.range !== 'function') {
-    const { data, error } = await probe;
-    if (error) throw error;
-    return data || [];
+  if (!probe) return [];
+
+  const supportsKeyset =
+    typeof probe.gt === 'function' &&
+    typeof probe.order === 'function' &&
+    typeof probe.limit === 'function';
+
+  if (supportsKeyset) {
+    const all = [];
+    let lastId = 0;
+    while (true) {
+      const remaining = maxRows - all.length;
+      if (remaining <= 0) {
+        // Probe for 1 more row beyond maxRows -> explicit truncation error
+        const { data: extra, error: extraErr } = await buildQueryFn()
+          .gt('id', lastId)
+          .order('id', { ascending: true })
+          .limit(1);
+        if (extraErr) throw extraErr;
+        if (extra && extra.length > 0) {
+          throw new AppError(
+            `Превышен защитный лимит выборки аналитики (${maxRows} строк); уточните период или проект`,
+            413,
+            'ANALYTICS_LIMIT_EXCEEDED'
+          );
+        }
+        break;
+      }
+
+      const fetchSize = Math.min(pageSize, remaining);
+      const { data, error } = await buildQueryFn()
+        .gt('id', lastId)
+        .order('id', { ascending: true })
+        .limit(fetchSize);
+      if (error) throw error;
+      const chunk = data || [];
+      all.push(...chunk);
+      if (chunk.length < fetchSize) break;
+      lastId = Number(chunk[chunk.length - 1].id);
+    }
+    return all.sort((a, b) => Number(a.id) - Number(b.id));
   }
 
-  const all = [];
-  let offset = 0;
-  while (offset < maxRows) {
-    const q = buildQueryFn().range(offset, offset + pageSize - 1);
-    const { data, error } = await q;
-    if (error) throw error;
-    const chunk = data || [];
-    all.push(...chunk);
-    if (chunk.length < pageSize) break;
-    offset += pageSize;
+  if (typeof probe.range === 'function') {
+    const all = [];
+    let offset = 0;
+    while (true) {
+      const remaining = maxRows - all.length;
+      if (remaining <= 0) {
+        const { data: extra, error: extraErr } = await buildQueryFn().range(offset, offset);
+        if (extraErr) throw extraErr;
+        if (extra && extra.length > 0) {
+          throw new AppError(
+            `Превышен защитный лимит выборки аналитики (${maxRows} строк); уточните период или проект`,
+            413,
+            'ANALYTICS_LIMIT_EXCEEDED'
+          );
+        }
+        break;
+      }
+
+      const fetchSize = Math.min(pageSize, remaining);
+      let q = buildQueryFn();
+      if (typeof q.order === 'function') q = q.order('id', { ascending: true });
+      const { data, error } = await q.range(offset, offset + fetchSize - 1);
+      if (error) throw error;
+      const chunk = data || [];
+      all.push(...chunk);
+      if (chunk.length < fetchSize) break;
+      offset += fetchSize;
+    }
+    return all.sort((a, b) => Number(a.id) - Number(b.id));
   }
-  return all;
+
+  const { data, error } = await probe;
+  if (error) throw error;
+  const rows = data || [];
+  if (rows.length > maxRows) {
+    throw new AppError(
+      `Превышен защитный лимит выборки аналитики (${maxRows} строк); уточните период или проект`,
+      413,
+      'ANALYTICS_LIMIT_EXCEEDED'
+    );
+  }
+  return [...rows].sort((a, b) => Number(a.id) - Number(b.id));
 }
 
 async function resolveAnalyticsScope(currentUser, cleanProjectId, db) {
@@ -342,6 +407,8 @@ export class ManagerPerformanceService {
     const db = getSecureDB();
     const cleanProjectId = parseOptionalBigInt(filters.projectId);
     const scope = await resolveAnalyticsScope(currentUser, cleanProjectId, db);
+    const maxRows = Number(filters._maxRows) > 0 ? Number(filters._maxRows) : 50000;
+    const pageSize = Number(filters._pageSize) > 0 ? Number(filters._pageSize) : 1000;
 
     const isSalesManager = currentUser.role === 'SALES_MANAGER';
     let requestedManagerId = filters.managerId || 'ALL';
@@ -357,20 +424,21 @@ export class ManagerPerformanceService {
       requestedManagerId = String(currentUser.id);
     }
 
+    const effectiveManagerId = requestedManagerId !== 'ALL' ? Number(requestedManagerId) : null;
     const dateRange = resolveDateRange(filters.period || 'all', filters.startDate, filters.endDate);
     const startMs = new Date(dateRange.startDate).getTime();
     const endExclusiveMs = new Date(dateRange.endDate).getTime();
     const today = getBusinessDate();
     const nowMs = Date.now();
 
-    let snapshotAtFormatted;
+    let calculatedAtFormatted;
     try {
       const dt = getBusinessDateTime();
-      snapshotAtFormatted = `${dt.dateStr} ${dt.timeStr}:00 (Asia/Dushanbe, UTC+5)`;
+      calculatedAtFormatted = `${dt.dateStr} ${dt.timeStr}:00 (Asia/Dushanbe, UTC+5)`;
     } catch {
-      snapshotAtFormatted = `${today} (Asia/Dushanbe)`;
+      calculatedAtFormatted = `${today} (Asia/Dushanbe)`;
     }
-    const snapshotAt = new Date().toISOString();
+    const calculatedAt = new Date().toISOString();
 
     // 1. Fetch Users / Managers
     let rawUsers = null;
@@ -404,14 +472,11 @@ export class ManagerPerformanceService {
       return u.role === 'SALES_MANAGER';
     });
 
-    if (requestedManagerId !== 'ALL') {
-      const targetId = Number(requestedManagerId);
-      if (!salesManagers.some((u) => Number(u.id) === targetId)) {
-        throw new AppError('Указанный менеджер не найден или неактивен', 404, 'MANAGER_NOT_FOUND');
-      }
+    if (effectiveManagerId !== null && !salesManagers.some((u) => Number(u.id) === effectiveManagerId)) {
+      throw new AppError('Указанный менеджер не найден или неактивен', 404, 'MANAGER_NOT_FOUND');
     }
 
-    // 2. Paginated Fetch Leads (no 1000-row silent truncation)
+    // 2. Paginated Fetch Leads with DB-level project filtering where supported
     const rawLeads = await fetchAllRows(() => {
       let q = db
         .from('leads')
@@ -425,9 +490,11 @@ export class ManagerPerformanceService {
         .is('archived_at', null);
       if (cleanProjectId && typeof q.eq === 'function') {
         q = q.eq('interested_project_id', cleanProjectId);
+      } else if (!scope.hasAllProjects && typeof q.in === 'function') {
+        q = q.in('interested_project_id', [...scope.allowedProjectIds]);
       }
       return q;
-    });
+    }, { pageSize, maxRows });
 
     let leads = rawLeads;
     if (!scope.hasAllProjects) {
@@ -448,8 +515,7 @@ export class ManagerPerformanceService {
         status, currency, final_price_minor, deal_date, signed_at,
         cancelled_at, cancellation_reason, created_at,
         leads!lead_id ( id, full_name, interested_project_id )
-      `)
-    );
+      `), { pageSize, maxRows });
 
     let deals = rawDeals;
     if (!scope.hasAllProjects) {
@@ -468,22 +534,22 @@ export class ManagerPerformanceService {
     const rawTasks = await fetchAllRows(() =>
       db.from('tasks').select(
         'id, lead_id, deal_id, assigned_user_id, created_by, rule_key, type, title, status, due_date, due_at, due_date_only, completed_at, created_at'
-      )
-    );
+      ), { pageSize, maxRows });
     const tasks = rawTasks.filter((t) => !t.lead_id || leadIdSet.has(Number(t.lead_id)));
 
-    // 5. Fetch lead_communications & lead_stage_history (optional in legacy mocks)
+    // 5. Fetch lead_communications & lead_stage_history (sorted deterministically by id)
     const commsByLead = new Map();
     let commsTableAvailable = false;
+    let allComms = [];
     try {
       const commsProbe = db.from('lead_communications');
       if (commsProbe && typeof commsProbe.select === 'function') {
-        const allComms = await fetchAllRows(() =>
-          db.from('lead_communications').select('id, lead_id, actor_user_id, channel, direction, event_type, occurred_at, created_at')
-        );
+        allComms = (await fetchAllRows(() =>
+          db.from('lead_communications').select('id, lead_id, actor_user_id, channel, direction, event_type, occurred_at, created_at'),
+          { pageSize, maxRows }
+        )).filter((c) => leadIdSet.has(Number(c.lead_id)));
         commsTableAvailable = true;
         for (const c of allComms) {
-          if (!leadIdSet.has(Number(c.lead_id))) continue;
           const k = Number(c.lead_id);
           if (!commsByLead.has(k)) commsByLead.set(k, []);
           commsByLead.get(k).push(c);
@@ -492,14 +558,17 @@ export class ManagerPerformanceService {
     } catch {}
 
     const stageHistoryByLead = new Map();
+    let stageHistoryTableAvailable = false;
+    let allHist = [];
     try {
       const histProbe = db.from('lead_stage_history');
       if (histProbe && typeof histProbe.select === 'function') {
-        const allHist = await fetchAllRows(() =>
-          db.from('lead_stage_history').select('id, lead_id, from_stage, to_stage, actor_user_id, created_at')
-        );
+        allHist = (await fetchAllRows(() =>
+          db.from('lead_stage_history').select('id, lead_id, from_stage, to_stage, actor_user_id, created_at'),
+          { pageSize, maxRows }
+        )).filter((h) => leadIdSet.has(Number(h.lead_id)));
+        stageHistoryTableAvailable = true;
         for (const h of allHist) {
-          if (!leadIdSet.has(Number(h.lead_id))) continue;
           const k = Number(h.lead_id);
           if (!stageHistoryByLead.has(k)) stageHistoryByLead.set(k, []);
           stageHistoryByLead.get(k).push(h);
@@ -507,8 +576,7 @@ export class ManagerPerformanceService {
       }
     } catch {}
 
-    // 6. Fetch sales_plans (044 schema: target_volume_minor, scope_type, period, status)
-    // Error reading sales_plans is NEVER silently treated as "no plan"!
+    // 6. Fetch sales_plans
     let salesPlans = [];
     let planReadError = null;
     try {
@@ -518,7 +586,7 @@ export class ManagerPerformanceService {
         if (pErr) {
           planReadError = pErr.message || 'Ошибка чтения sales_plans';
         } else if (Array.isArray(pData)) {
-          salesPlans = pData;
+          salesPlans = [...pData].sort((a, b) => Number(a.id) - Number(b.id));
         }
       }
     } catch (err) {
@@ -526,8 +594,7 @@ export class ManagerPerformanceService {
     }
 
     const startMonth = toDushanbeMonth(dateRange.startDate);
-    const endInclusiveMs = endExclusiveMs - 1;
-    const endMonth = toDushanbeMonth(new Date(endInclusiveMs).toISOString());
+    const endMonth = toDushanbeMonth(new Date(endExclusiveMs - 1).toISOString());
 
     const inPeriod = (ts) => {
       if (!ts) return false;
@@ -538,19 +605,38 @@ export class ManagerPerformanceService {
     const isVerifiedSignedDeal = (d) => d.status === 'SIGNED' && Boolean(d.contract_number) && !d.cancelled_at;
     const isCancelledDeal = (d) => d.status === 'CANCELLED' || Boolean(d.cancelled_at);
 
-    // Precompute authoritative human first response per lead
     const leadResponseMap = new Map();
+    const leadLostEventMap = new Map();
     for (const l of leads) {
       const lComms = l.lead_communications || commsByLead.get(Number(l.id)) || [];
       leadResponseMap.set(Number(l.id), extractHumanFirstResponse(l, lComms));
+
+      // Determine authoritative LOST event from lead_stage_history (never updated_at if history exists!)
+      const hist = [...(l.lead_stage_history || stageHistoryByLead.get(Number(l.id)) || [])]
+        .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime() || Number(a.id) - Number(b.id));
+      const curStage = l.stage || (l.status === 'WON' ? 'SIGNED' : l.status) || 'NEW';
+      if (curStage === 'LOST') {
+        const lostTransitions = hist.filter((h) => h.to_stage === 'LOST');
+        if (lostTransitions.length > 0) {
+          const latestLost = lostTransitions[lostTransitions.length - 1];
+          leadLostEventMap.set(Number(l.id), {
+            lostAt: latestLost.created_at,
+            actorUserId: latestLost.actor_user_id ? Number(latestLost.actor_user_id) : null
+          });
+        } else if (hist.length === 0) {
+          leadLostEventMap.set(Number(l.id), {
+            lostAt: l.updated_at || l.created_at,
+            actorUserId: l.responsible_user_id ? Number(l.responsible_user_id) : null
+          });
+        }
+      }
     }
 
-    // System-wide metrics strictly within authorized scope
-    const activeLeadsTotal = leads.filter((l) => ['NEW', 'IN_PROGRESS', 'NEGOTIATION', 'MEETING_SCHEDULED', 'SHOWING_DONE', 'RESERVED', 'CONTRACT_PREP'].includes(l.stage || l.status)).length;
-    const unassignedActiveLeads = leads.filter(
-      (l) => ['NEW', 'IN_PROGRESS', 'NEGOTIATION', 'MEETING_SCHEDULED', 'SHOWING_DONE', 'RESERVED', 'CONTRACT_PREP'].includes(l.stage || l.status) && !l.responsible_user_id
-    ).length;
-    const unassignedRatio = activeLeadsTotal > 0 ? Number(((unassignedActiveLeads / activeLeadsTotal) * 100).toFixed(1)) : 0;
+    // Team-wide metrics (always explicitly separated from selected manager!)
+    const activeStageCodes = new Set(['NEW', 'IN_PROGRESS', 'NEGOTIATION', 'MEETING_SCHEDULED', 'SHOWING_DONE', 'RESERVED', 'CONTRACT_PREP']);
+    const teamActiveLeadsTotal = leads.filter((l) => activeStageCodes.has(l.stage || l.status)).length;
+    const teamUnassignedActiveLeads = leads.filter((l) => activeStageCodes.has(l.stage || l.status) && !l.responsible_user_id).length;
+    const teamUnassignedRatio = teamActiveLeadsTotal > 0 ? Number(((teamUnassignedActiveLeads / teamActiveLeadsTotal) * 100).toFixed(1)) : 0;
 
     const computeManagerMetrics = (managerId, managerName) => {
       const isTeam = managerId === null;
@@ -569,7 +655,6 @@ export class ManagerPerformanceService {
       const activeLeadsPortfolio = activePortfolioList.length;
       const currentNewQueue = mgrLeads.filter((l) => (l.stage || l.status) === 'NEW').length;
 
-      // Historical seller attribution: deals.responsible_user_id
       const activeSignedDeals = mgrDeals.filter((d) => isVerifiedSignedDeal(d) && inPeriod(d.signed_at || d.deal_date || d.created_at));
       const signedDealsCount = activeSignedDeals.length;
       const salesVolume = activeSignedDeals.reduce((acc, d) => acc + (Number(d.final_price_minor || 0) / 100), 0);
@@ -577,12 +662,13 @@ export class ManagerPerformanceService {
       const cancelledDeals = mgrDeals.filter((d) => isCancelledDeal(d) && inPeriod(d.cancelled_at || d.created_at));
       const cancelledDealsCount = cancelledDeals.length;
 
-      // History-based cohort conversion across 9 canonical stages (unique leads <= 100%)
+      // Cohort conversion: ONLY confirmed history + authoritative business facts (no synthetic backfill!)
       const cohortLeads = newLeadsList;
       let cohortConversionRate = null;
       let cohortConversionLabel = 'Недостаточно данных';
       const cohortConvertedList = [];
       const stageReachedCounts = Object.fromEntries(CANONICAL_STAGES.map((s) => [s.code, 0]));
+      let leadsWithoutHistory = 0;
 
       if (cohortLeads.length > 0) {
         for (const l of cohortLeads) {
@@ -590,27 +676,27 @@ export class ManagerPerformanceService {
           const hasSigned = leadDeals.some((d) => isVerifiedSignedDeal(d));
           const hasReservedOrSigned = leadDeals.some((d) => d.status === 'RESERVED' || isVerifiedSignedDeal(d));
           const hist = l.lead_stage_history || stageHistoryByLead.get(Number(l.id)) || [];
+          const lComms = l.lead_communications || commsByLead.get(Number(l.id)) || [];
 
-          const reachedStages = new Set();
-          reachedStages.add('NEW');
+          if (hist.length === 0) leadsWithoutHistory++;
+
+          const reachedStages = new Set(['NEW']);
           const curStage = l.stage || (l.status === 'WON' ? 'SIGNED' : l.status) || 'NEW';
           reachedStages.add(curStage);
+
           for (const h of hist) {
+            if (h.from_stage) reachedStages.add(h.from_stage);
             if (h.to_stage) reachedStages.add(h.to_stage);
+          }
+          for (const c of lComms) {
+            if (c.event_type === 'MEETING_SCHEDULED' || c.event_type === 'MEETING_DONE') reachedStages.add('MEETING_SCHEDULED');
+            if (c.event_type === 'SHOWING_SCHEDULED' || c.event_type === 'SHOWING_DONE') reachedStages.add('SHOWING_DONE');
           }
           if (hasReservedOrSigned) reachedStages.add('RESERVED');
           if (hasSigned) reachedStages.add('SIGNED');
 
-          let maxNonLostOrder = 1;
-          for (const st of reachedStages) {
-            if (st !== 'LOST' && STAGE_ORDER.has(st)) {
-              maxNonLostOrder = Math.max(maxNonLostOrder, STAGE_ORDER.get(st));
-            }
-          }
           for (const st of CANONICAL_STAGES) {
-            if (st.code === 'LOST') {
-              if (reachedStages.has('LOST')) stageReachedCounts.LOST++;
-            } else if (st.order <= maxNonLostOrder) {
+            if (reachedStages.has(st.code)) {
               stageReachedCounts[st.code]++;
             }
           }
@@ -622,8 +708,13 @@ export class ManagerPerformanceService {
         cohortConversionLabel = `${cohortConversionRate}%`;
       }
 
+      const hasIncompleteHistory = !stageHistoryTableAvailable || (cohortLeads.length > 0 && leadsWithoutHistory === cohortLeads.length);
       const cohortFunnel = {
         totalCohort: cohortLeads.length,
+        hasIncompleteHistory,
+        historyNote: hasIncompleteHistory
+          ? 'История переходов этапов отсутствует или неполна; показаны только подтверждённые факты'
+          : null,
         stages: CANONICAL_STAGES.map((s) => ({
           stage: s.code,
           label: s.label,
@@ -716,8 +807,13 @@ export class ManagerPerformanceService {
         taskDisciplineLabel = `${taskDisciplineRate}%`;
       }
 
-      // Lost leads
-      const lostLeadsInPeriod = mgrLeads.filter((l) => (l.stage || l.status) === 'LOST' && inPeriod(l.updated_at || l.created_at));
+      // LOST events by transition timestamp in lead_stage_history & historical actor
+      const lostLeadsInPeriod = leads.filter((l) => {
+        const lostEv = leadLostEventMap.get(Number(l.id));
+        if (!lostEv || !inPeriod(lostEv.lostAt)) return false;
+        if (isTeam) return true;
+        return lostEv.actorUserId === mid;
+      });
       const lostLeadsCount = lostLeadsInPeriod.length;
       const lostReasonsCounts = {};
       for (const l of lostLeadsInPeriod) {
@@ -733,7 +829,7 @@ export class ManagerPerformanceService {
         }))
         .sort((a, b) => b.count - a.count);
 
-      // Plan-fact aligned with 044_create_sales_plans.sql (target_volume_minor, scope_type, status)
+      // Plan-fact
       let planVolume = null;
       let planAchievementPct = null;
       let planAchievementLabel = planReadError ? 'Ошибка чтения планов' : 'Не задан';
@@ -820,23 +916,21 @@ export class ManagerPerformanceService {
       };
     };
 
-    // If SALES_MANAGER, summary is strictly their personal analytics (never team-wide!)
-    const summary = isSalesManager
-      ? computeManagerMetrics(Number(currentUser.id), salesManagers.find((u) => Number(u.id) === Number(currentUser.id))?.name || currentUser.name)
-      : computeManagerMetrics(null, 'Отдел продаж (Все сотрудники)');
-
-    let targetManagers = salesManagers;
-    if (requestedManagerId !== 'ALL') {
-      const targetId = Number(requestedManagerId);
-      targetManagers = salesManagers.filter((u) => Number(u.id) === targetId);
-    }
+    const targetManagers = effectiveManagerId !== null
+      ? salesManagers.filter((u) => Number(u.id) === effectiveManagerId)
+      : salesManagers;
 
     const managersComputed = targetManagers.map((u) => ({
       user: u,
       computed: computeManagerMetrics(u.id, u.name)
     }));
 
-    // 9 canonical stages funnel counting UNIQUE LEADS (deals count is a separate KPI!)
+    // When a specific manager is selected (or SALES_MANAGER), summary = that manager's metrics (never mixed with team!)
+    const summary = effectiveManagerId !== null
+      ? managersComputed[0].computed
+      : computeManagerMetrics(null, 'Отдел продаж (Все сотрудники)');
+
+    // Funnel matches selected manager scope (unique leads across 9 canonical stages)
     const stageColors = {
       NEW: '#38bdf8',
       IN_PROGRESS: '#6366f1',
@@ -856,8 +950,8 @@ export class ManagerPerformanceService {
       color: stageColors[s.code] || '#64748b'
     }));
 
-    const funnelLeads = isSalesManager
-      ? leads.filter((l) => Number(l.responsible_user_id) === Number(currentUser.id))
+    const funnelLeads = effectiveManagerId !== null
+      ? leads.filter((l) => Number(l.responsible_user_id) === effectiveManagerId)
       : leads;
 
     for (const l of funnelLeads) {
@@ -866,22 +960,50 @@ export class ManagerPerformanceService {
       if (f) f.count++;
     }
 
-    const snapshotDigest = crypto
+    const systemWide = effectiveManagerId !== null
+      ? {
+          scope: 'SELECTED_MANAGER',
+          activeLeadsTotal: summary.kpi.activeLeadsPortfolio + summary.kpi.currentNewQueue,
+          unassignedActiveLeads: 0,
+          unassignedRatio: 0,
+          unassignedLabel: '0%'
+        }
+      : {
+          scope: 'TEAM',
+          activeLeadsTotal: teamActiveLeadsTotal,
+          unassignedActiveLeads: teamUnassignedActiveLeads,
+          unassignedRatio: teamUnassignedRatio,
+          unassignedLabel: `${teamUnassignedRatio}%`
+        };
+
+    const dataVersionHash = crypto
       .createHash('sha256')
       .update(
         JSON.stringify({
-          leads: leads.map((l) => [l.id, l.updated_at || l.created_at, l.stage || l.status, l.responsible_user_id]),
-          deals: deals.map((d) => [d.id, d.status, d.cancelled_at || null, d.final_price_minor]),
-          tasks: tasks.map((t) => [t.id, t.status, t.completed_at || null])
+          filters: {
+            period: dateRange.key,
+            startDate: dateRange.startDate,
+            endDate: dateRange.endDate,
+            managerId: requestedManagerId,
+            projectId: cleanProjectId || 'ALL'
+          },
+          leads: leads.map((l) => [l.id, l.updated_at || l.created_at, l.stage || l.status, l.responsible_user_id, l.interested_project_id, l.first_response_at || null]),
+          deals: deals.map((d) => [d.id, d.status, d.cancelled_at || null, d.final_price_minor, d.responsible_user_id]),
+          tasks: tasks.map((t) => [t.id, t.status, t.due_date || null, t.due_at || null, t.due_date_only ?? null, t.completed_at || null]),
+          comms: allComms.map((c) => [c.id, c.lead_id, c.event_type, c.actor_user_id, c.occurred_at || c.created_at]),
+          history: allHist.map((h) => [h.id, h.lead_id, h.to_stage, h.actor_user_id, h.created_at]),
+          plans: salesPlans.map((p) => [p.id, p.period, p.scope_type, p.target_volume_minor, p.status])
         })
       )
       .digest('hex')
       .slice(0, 16);
 
     return {
-      snapshotAt,
-      snapshotAtFormatted,
-      snapshotHash: snapshotDigest,
+      snapshotAt: calculatedAt,
+      snapshotAtFormatted: calculatedAtFormatted,
+      snapshotHash: dataVersionHash,
+      dataVersionHash,
+      calculatedAt,
       period: dateRange,
       filter: {
         managerId: requestedManagerId,
@@ -889,18 +1011,15 @@ export class ManagerPerformanceService {
       },
       userRole: currentUser.role,
       isRestrictedToSelf: isSalesManager,
-      systemWide: isSalesManager
-        ? {
-            activeLeadsTotal: summary.kpi.activeLeadsPortfolio,
-            unassignedActiveLeads: 0,
-            unassignedRatio: 0,
-            unassignedLabel: '0%'
-          }
+      systemWide,
+      teamWide: isSalesManager
+        ? null
         : {
-            activeLeadsTotal,
-            unassignedActiveLeads,
-            unassignedRatio,
-            unassignedLabel: `${unassignedRatio}%`
+            scope: 'TEAM',
+            activeLeadsTotal: teamActiveLeadsTotal,
+            unassignedActiveLeads: teamUnassignedActiveLeads,
+            unassignedRatio: teamUnassignedRatio,
+            unassignedLabel: `${teamUnassignedRatio}%`
           },
       summaryComputed: summary,
       managersComputed,
@@ -914,11 +1033,14 @@ export class ManagerPerformanceService {
       snapshotAt: dataset.snapshotAt,
       snapshotAtFormatted: dataset.snapshotAtFormatted,
       snapshotHash: dataset.snapshotHash,
+      dataVersionHash: dataset.dataVersionHash,
+      calculatedAt: dataset.calculatedAt,
       period: dataset.period,
       filter: dataset.filter,
       userRole: dataset.userRole,
       isRestrictedToSelf: dataset.isRestrictedToSelf,
       systemWide: dataset.systemWide,
+      teamWide: dataset.teamWide,
       summary: dataset.summaryComputed.kpi,
       summaryDrilldown: dataset.summaryComputed.drilldownUrls,
       managers: dataset.managersComputed.map(({ user, computed }) => ({
@@ -938,25 +1060,14 @@ export class ManagerPerformanceService {
     const dataset = await this.computeAnalyticsDataset(filters, currentUser);
     const metric = filters.metric || 'signedDeals';
     const validMetrics = new Set([
-      'newLeads',
-      'activeLeads',
-      'signedDeals',
-      'cancelledDeals',
-      'cohortConverted',
-      'lostLeads',
-      'noResponse',
-      'tasksOverdue'
+      'newLeads', 'activeLeads', 'signedDeals', 'cancelledDeals',
+      'cohortConverted', 'lostLeads', 'noResponse', 'tasksOverdue'
     ]);
     if (!validMetrics.has(metric)) {
       throw new AppError(`Неподдерживаемая метрика детализации: ${metric}`, 400);
     }
 
-    const targetComputed =
-      dataset.filter.managerId !== 'ALL' && dataset.managersComputed.length === 1
-        ? dataset.managersComputed[0].computed
-        : dataset.summaryComputed;
-
-    const rawItems = targetComputed.records[metric] || [];
+    const rawItems = dataset.summaryComputed.records[metric] || [];
     const items = rawItems.map((item) => {
       if (metric === 'signedDeals' || metric === 'cancelledDeals') {
         return {
@@ -1005,6 +1116,8 @@ export class ManagerPerformanceService {
       snapshotAt: dataset.snapshotAt,
       snapshotAtFormatted: dataset.snapshotAtFormatted,
       snapshotHash: dataset.snapshotHash,
+      dataVersionHash: dataset.dataVersionHash,
+      calculatedAt: dataset.calculatedAt,
       snapshotChanged,
       previousSnapshotHash: filters.expectedSnapshotHash || null,
       metric,
@@ -1026,11 +1139,7 @@ export class ManagerPerformanceService {
       throw new AppError(`Неподдерживаемая метрика детализации: ${metric}`, 400);
     }
 
-    const targetComputed =
-      dataset.filter.managerId !== 'ALL' && dataset.managersComputed.length === 1
-        ? dataset.managersComputed[0].computed
-        : dataset.summaryComputed;
-    const rawItems = targetComputed.records[metric] || [];
+    const rawItems = dataset.summaryComputed.records[metric] || [];
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = 'TOZON CRM';
@@ -1038,7 +1147,7 @@ export class ManagerPerformanceService {
     const summarySheet = workbook.addWorksheet('Сводка KPI');
     summarySheet.addRow(['Показатель', 'Значение', 'Примечание']);
     const s = dataset.summaryComputed.kpi;
-    summarySheet.addRow(['Время среза', dataset.snapshotAtFormatted, dataset.snapshotHash]);
+    summarySheet.addRow(['Время расчёта', dataset.snapshotAtFormatted, `dataVersionHash=${dataset.dataVersionHash}`]);
     summarySheet.addRow(['Период', dataset.period.label, `${dataset.period.startDate} — ${dataset.period.endDate}`]);
     summarySheet.addRow(['Новые лиды за период', s.newLeadsPeriod, '']);
     summarySheet.addRow(['Активный портфель', s.activeLeadsPortfolio, '']);
