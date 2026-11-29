@@ -32,8 +32,9 @@ function isLeadVisibleToScope(lead, scope) {
 function isContactVisibleToScope(contactLeads, scope) {
   if (scope.allProjects) return true;
   if (scope.allowedProjectIds.size === 0) return false;
-  if (!contactLeads || contactLeads.length === 0) return true;
-  return contactLeads.some((l) => isLeadVisibleToScope(l, scope));
+  // Unlinked contacts have no proven project scope: never expose to restricted users
+  if (!contactLeads || contactLeads.length === 0) return false;
+  return contactLeads.every((l) => isLeadVisibleToScope(l, scope));
 }
 
 function hasOutOfScopeLeads(contactLeads, scope) {
@@ -126,10 +127,12 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
       if (!contacts || contacts.length === 0) return [];
 
       const ids = contacts.map((c) => c.id);
-      const { data: leads } = await db
+      const { data: leads, error: leadsErr } = await db
         .from('leads')
         .select('id, contact_id, interested_project_id, stage, status')
         .in('contact_id', ids);
+
+      if (leadsErr) throw new AppError('Ошибка проверки связей контактов', 500);
 
       const leadsByContact = new Map();
       for (const l of leads || []) {
@@ -172,10 +175,12 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
       const candidateIds = (candidates || []).map((c) => c.id);
       const leadsByContact = new Map();
       if (candidateIds.length > 0) {
-        const { data: allLeads } = await db
+        const { data: allLeads, error: allLeadsErr } = await db
           .from('leads')
           .select('id, contact_id, interested_project_id, stage, status, projects!interested_project_id(name)')
           .in('contact_id', candidateIds);
+
+        if (allLeadsErr) throw new AppError('Ошибка проверки связей кандидатов', 500);
 
         for (const l of allLeads || []) {
           const key = Number(l.contact_id);
@@ -438,11 +443,26 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
         const code = result?.error_code || 'MERGE_FAILED';
         const status =
           code === 'CONTACT_NOT_FOUND' ? 404 :
-          ['STALE_PREVIEW', 'CONTACT_ALREADY_MERGED', 'IDEMPOTENCY_CONFLICT'].includes(code) ? 409 : 400;
+          code === 'FORBIDDEN' ? 403 :
+          ['STALE_PREVIEW', 'CONTACT_ALREADY_MERGED', 'IDEMPOTENCY_CONFLICT', 'ORGANIZATION_MISMATCH'].includes(code) ? 409 : 400;
         throw new AppError(result?.message || 'Не удалось объединить контакты', status, code);
       }
 
       return result;
+    },
+
+    async resolveActiveContact({ organization_id = 1, normalized_phone = null, instagram_account_id = null, external_contact_id = null } = {}) {
+      const db = dbProvider();
+      const { data, error } = await db.rpc('fn_resolve_active_contact', {
+        p_organization_id: Number(organization_id),
+        p_normalized_phone: normalized_phone,
+        p_instagram_account_id: instagram_account_id,
+        p_external_contact_id: external_contact_id
+      });
+      if (error) {
+        throw new AppError('Ошибка разрешения активного контакта', 500);
+      }
+      return data && data.id ? data : null;
     }
   };
 }
