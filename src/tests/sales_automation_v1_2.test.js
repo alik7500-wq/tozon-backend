@@ -128,7 +128,7 @@ describe('Sales Automation V1.2 — Manager Performance Analytics Suite', () => 
       const custom = resolveDateRange('custom', '2026-05-01', '2026-05-31');
       expect(custom.label).toBe('2026-05-01 — 2026-05-31');
       expect(custom.startDate).toBe('2026-04-30T19:00:00.000Z');
-      expect(custom.endDate).toBe('2026-05-31T18:59:59.999Z');
+      expect(custom.endDate).toBe('2026-05-31T19:00:00.000Z');
     });
   });
 

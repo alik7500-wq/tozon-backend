@@ -164,8 +164,8 @@
 - **Реализация:** `ProjectAccessModal.jsx`, `UsersPage.jsx` (только для `ADMIN`, использует `PUT /api/users/:id/project-access` и `fn_set_user_project_access`).
 - **Доказательство:** `UsersProjectAccess.test.jsx` (4/4 `PASS`), `075_gap05_project_access_api.test.js` (2/2 `PASS`), `client vite build` (`PASS`).
 
-### `GAP-06` (`P1`) — **CLOSED в Unit + jsdom** (live БД / browser E2E остаются `NOT_RUN`) — Завершение аналитики отдела продаж (`F-16`–`F-18`, `A39`–`A43`)
-- **Реализация:** `managerPerformance.service.js` (4 режима, `R-7` медиана/P90/P95 первого человеческого ответа в `working_minutes` без автозадач/служебных заметок, границы `Asia/Dushanbe`, fail-closed scope, `/performance/drilldown` и `/performance/export.xlsx` из единого среза `snapshotAt`), `R09_GAP06_ANALYTICS_FORMULAS.md`, `ManagerPerformanceView.jsx`. Note: live БД сверка остаётся `NOT_RUN`.
+### `GAP-06` + `GAP-06.1` (`P1`) — **CLOSED в Unit + HTTP + jsdom** (live БД / browser E2E остаются `NOT_RUN`) — Завершение аналитики отдела продаж (`F-16`–`F-18`, `A39`–`A43`)
+- **Реализация:** `managerPerformance.service.js` (9 канонических этапов, когорта по `lead_stage_history`, первый человеческий ответ только по `first_response_at`/`lead_communications` без заметок/задач/сделок, дисциплина задач `GAP-08`, пагинация `>1000`, полуоткрытые `[from, to)` в `Asia/Dushanbe`, `sales_plans` с `target_volume_minor`, `SALES_MANAGER` строго персонально, `404` на неизвестного менеджера, `snapshotHash` между запросами), `R09_GAP06_ANALYTICS_FORMULAS.md`, `ManagerPerformanceView.jsx`. Note: live БД сверка остаётся `NOT_RUN`.
 - **Зависимости:** `salesAnalytics.service.js`, `managerPerformance.service.js`, `salesManagementExport.service.js`.
 - **Задача для исполнителя:** Добавить расчёт медианы/P90/P95 и поэтапной когорты в сервисы отчётов + тесты сходимости с Excel.
 

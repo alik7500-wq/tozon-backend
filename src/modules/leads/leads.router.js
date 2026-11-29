@@ -237,7 +237,8 @@ router.get('/performance/drilldown', async (req, res, next) => {
       endDate: req.query.endDate,
       managerId: req.query.managerId,
       projectId: req.query.projectId,
-      metric: req.query.metric
+      metric: req.query.metric,
+      expectedSnapshotHash: req.query.expectedSnapshotHash
     };
     const data = await ManagerPerformanceService.getDrilldownData(filters, req.user);
     res.status(200).json({ status: 'success', data });

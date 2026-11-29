@@ -82,7 +82,10 @@ router.get('/manager-performance', async (req, res, next) => {
 
 router.get('/manager-performance/drilldown', async (req, res, next) => {
   try {
-    const data = await ManagerPerformanceService.getDrilldownData(req.query, req.user);
+    const data = await ManagerPerformanceService.getDrilldownData({
+      ...req.query,
+      expectedSnapshotHash: req.query.expectedSnapshotHash
+    }, req.user);
     res.status(200).json({ status: 'success', data });
   } catch (error) {
     next(error);

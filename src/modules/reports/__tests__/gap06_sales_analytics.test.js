@@ -79,6 +79,8 @@ describe('GAP-06: Sales Analytics F-16-F-18 & A39-A43', () => {
         id: 2, full_name: 'Лид 2 (20 мин)', status: 'IN_PROGRESS', stage: 'IN_PROGRESS', source: 'PHONE',
         responsible_user_id: 10, interested_project_id: 1,
         created_at: '2026-11-10T04:00:00.000Z',
+        first_response_at: '2026-11-10T04:20:00.000Z',
+        first_contact_by_user_id: 10,
         lead_notes: [{ id: 1, author_user_id: 10, body: 'Позвонил клиенту', created_at: '2026-11-10T04:20:00.000Z' }],
         tasks: [], deals: []
       },
@@ -132,7 +134,7 @@ describe('GAP-06: Sales Analytics F-16-F-18 & A39-A43', () => {
     const dushanbeRange = resolveDateRange('custom', '2026-11-10', '2026-11-10');
     expect(dushanbeRange.timezone).toBe('Asia/Dushanbe');
     expect(dushanbeRange.startDate).toBe('2026-11-09T19:00:00.000Z');
-    expect(dushanbeRange.endDate).toBe('2026-11-10T18:59:59.999Z');
+    expect(dushanbeRange.endDate).toBe('2026-11-10T19:00:00.000Z');
 
     const res = await ManagerPerformanceService.getPerformanceData(
       { period: 'custom', startDate: '2026-11-10', endDate: '2026-11-10' },
