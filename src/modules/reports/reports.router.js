@@ -80,6 +80,27 @@ router.get('/manager-performance', async (req, res, next) => {
   }
 });
 
+router.get('/manager-performance/drilldown', async (req, res, next) => {
+  try {
+    const data = await ManagerPerformanceService.getDrilldownData(req.query, req.user);
+    res.status(200).json({ status: 'success', data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/manager-performance/export.xlsx', async (req, res, next) => {
+  try {
+    const buffer = await ManagerPerformanceService.exportPerformanceWorkbook(req.query, req.user);
+    const dateStr = new Date().toISOString().split('T')[0];
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="tozon_manager_performance_${dateStr}.xlsx"`);
+    res.status(200).send(Buffer.from(buffer));
+  } catch (error) {
+    next(error);
+  }
+});
+
 // Phase 3.5: Sales Launch Analytics Suite
 router.get('/sales-plan-fact', async (req, res, next) => {
   try {

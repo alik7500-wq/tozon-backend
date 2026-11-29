@@ -1,6 +1,6 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-04.3` — Обязательный `expected_preview_hash`, надёжная привязка `leads.contact_id` в intake и защита от `AMBIGUOUS`/конкурентных дублей по телефону (`078_gap04_3_mandatory_preview_and_safe_intake.sql`)
+- **ID задачи:** `GAP-06` — Завершение аналитики отдела продаж по `F-16`–`F-18` и `A39`–`A43` (`ManagerPerformanceService`, `R09_GAP06_ANALYTICS_FORMULAS.md`, `ManagerPerformanceView.jsx`)
 - **Статус:** `DONE` (`077_gap07_compatible_rollback.test.js` + `060_crm_sales_completion_foundation.test.js` + `060_pre_release_isolation.test.js` `PASS` в PGlite; прогон на реальной PostgreSQL / PostgREST `verify-gap07-rollback-pg.mjs` — `NOT_RUN`)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)

@@ -229,6 +229,39 @@ router.get('/performance', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+router.get('/performance/drilldown', async (req, res, next) => {
+  try {
+    const filters = {
+      period: req.query.period,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      managerId: req.query.managerId,
+      projectId: req.query.projectId,
+      metric: req.query.metric
+    };
+    const data = await ManagerPerformanceService.getDrilldownData(filters, req.user);
+    res.status(200).json({ status: 'success', data });
+  } catch (error) { next(error); }
+});
+
+router.get('/performance/export.xlsx', async (req, res, next) => {
+  try {
+    const filters = {
+      period: req.query.period,
+      startDate: req.query.startDate,
+      endDate: req.query.endDate,
+      managerId: req.query.managerId,
+      projectId: req.query.projectId,
+      metric: req.query.metric
+    };
+    const buffer = await ManagerPerformanceService.exportPerformanceWorkbook(filters, req.user);
+    const dateStr = new Date().toISOString().split('T')[0];
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="tozon_manager_performance_${dateStr}.xlsx"`);
+    res.status(200).send(Buffer.from(buffer));
+  } catch (error) { next(error); }
+});
+
 // GET /api/leads/sla-control - SLA & processing control dashboard
 router.get('/sla-control', async (req, res, next) => {
   try {

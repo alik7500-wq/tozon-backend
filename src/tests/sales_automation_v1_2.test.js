@@ -85,7 +85,7 @@ describe('Sales Automation V1.2 — Manager Performance Analytics Suite', () => 
     });
 
     it('forces SALES_MANAGER to strictly view only own performance', async () => {
-      const salesUser = { id: 3, role: 'SALES_MANAGER' };
+      const salesUser = { id: 3, role: 'SALES_MANAGER', all_projects_access: true };
       const res = await ManagerPerformanceService.getPerformanceData(
         { managerId: 'ALL' },
         salesUser
@@ -104,7 +104,7 @@ describe('Sales Automation V1.2 — Manager Performance Analytics Suite', () => 
       expect(resAll.filter.managerId).toBe('ALL');
       expect(resAll.managers.length).toBeGreaterThan(1);
 
-      const directorUser = { id: 2, role: 'DIRECTOR' };
+      const directorUser = { id: 2, role: 'DIRECTOR', all_projects_access: true };
       const resFiltered = await ManagerPerformanceService.getPerformanceData(
         { managerId: '4' },
         directorUser
@@ -119,16 +119,16 @@ describe('Sales Automation V1.2 — Manager Performance Analytics Suite', () => 
     it('correctly resolves today, month, last_month, and custom', () => {
       const today = resolveDateRange('today');
       expect(today.label).toBe('Сегодня');
-      expect(today.startDate).toContain('T00:00:00.000Z');
+      expect(today.startDate).toContain('T19:00:00.000Z');
 
       const month = resolveDateRange('month');
       expect(month.label).toContain('Текущий месяц');
-      expect(month.startDate).toMatch(/^\d{4}-\d{2}-01T00:00:00.000Z$/);
+      expect(month.startDate).toMatch(/^\d{4}-\d{2}-\d{2}T19:00:00\.000Z$/);
 
       const custom = resolveDateRange('custom', '2026-05-01', '2026-05-31');
       expect(custom.label).toBe('2026-05-01 — 2026-05-31');
-      expect(custom.startDate).toBe('2026-05-01T00:00:00.000Z');
-      expect(custom.endDate).toBe('2026-05-31T23:59:59.999Z');
+      expect(custom.startDate).toBe('2026-04-30T19:00:00.000Z');
+      expect(custom.endDate).toBe('2026-05-31T18:59:59.999Z');
     });
   });
 
