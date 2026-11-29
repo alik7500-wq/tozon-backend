@@ -46,4 +46,3 @@ export function costImportSQL({targetRef,batchId,snapshotAt,tables,baseline,pare
  for(const [table,col] of [['cost_audit','id'],['cost_material_audit','id']])sql+=`DO $seq$ DECLARE seq text;n bigint;previous bigint;BEGIN seq:=pg_get_serial_sequence('public.${table}','${col}');IF seq IS NOT NULL THEN SELECT max(${col}) INTO n FROM public.${table};IF n IS NOT NULL THEN EXECUTE format('SELECT last_value FROM %s',seq) INTO previous;PERFORM setval(seq,greatest(n,previous),true);END IF;END IF;END $seq$;\n`;
  return sql+'COMMIT;\n';
 }
-
