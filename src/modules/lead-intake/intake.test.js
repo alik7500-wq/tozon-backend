@@ -32,7 +32,9 @@ it('preview classifies repeats/errors without writes and signs contents for that
  await expect(commitImport({...p,payload:{...p.payload,settings:{...settings,campaign:'altered'}}},{id:1})).rejects.toThrow('изменились');
  await expect(commitImport(p,{id:2})).rejects.toThrow('изменились');
  await expect(commitImport({...p,expires:1},{id:1})).rejects.toThrow('истёк');
- mocks.db.rpc.mockResolvedValue({data:{outcome:'CREATED',lead_id:9},error:null});const c=await commitImport(p,{id:1});expect(c.results.map(r=>r.outcome)).toEqual(['CREATED','INVALID']);expect(c.next_offset).toBeNull();
+ mocks.db.rpc.mockImplementation(async (fn)=>fn==='fn_resolve_or_create_active_contact_result'?{data:{status:'CREATED',contact:{id:91}},error:null}:{data:{outcome:'CREATED',lead_id:9},error:null});
+ mocks.db.from.mockReturnValue({update:()=>({eq:()=>({is:()=>({select:()=>({maybeSingle:async()=>({data:{id:9,contact_id:91},error:null})})})})})});
+ const c=await commitImport(p,{id:1});expect(c.results.map(r=>r.outcome)).toEqual(['CREATED','INVALID']);expect(c.next_offset).toBeNull();
 });
 it('manager and unauthenticated requests cannot import or configure sources',async()=>{
  expect((await request(app).post('/api/leads/intake/preview').send({})).status).toBe(401);

@@ -405,6 +405,9 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
       if (!idempotency_key || !String(idempotency_key).trim()) {
         throw new AppError('Требуется ключ идемпотентности', 400, 'IDEMPOTENCY_KEY_REQUIRED');
       }
+      if (!expected_preview_hash || !String(expected_preview_hash).trim()) {
+        throw new AppError('Требуется корректный expected_preview_hash из предпросмотра', 400, 'PREVIEW_HASH_REQUIRED');
+      }
 
       const primaryId = Number(primary_contact_id);
       const sourceId = Number(source_contact_id);
@@ -436,7 +439,7 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
         p_expected_source_version: Number(expected_source_version),
         p_idempotency_key: String(idempotency_key).trim(),
         p_confirm: true,
-        p_expected_preview_hash: expected_preview_hash || null
+        p_expected_preview_hash: String(expected_preview_hash).trim()
       };
 
       let result;
@@ -476,7 +479,7 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
       return data && data.id ? data : null;
     },
 
-    async resolveOrCreateActiveContact({
+    async resolveOrCreateActiveContactResult({
       organization_id = 1,
       full_name = 'Контакт',
       phone = null,
@@ -488,9 +491,9 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
       const db = dbProvider();
       const normPhone = normalized_phone || (phone ? String(phone).replace(/\D/g, '') || null : null);
       if (!normPhone && !(instagram_account_id && external_contact_id)) {
-        return null;
+        return { status: 'NOT_FOUND', contact: null };
       }
-      const { data, error } = await db.rpc('fn_resolve_or_create_active_contact', {
+      const { data, error } = await db.rpc('fn_resolve_or_create_active_contact_result', {
         p_organization_id: Number(organization_id),
         p_full_name: full_name || 'Контакт',
         p_phone: phone || null,
@@ -502,7 +505,19 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
       if (error) {
         throw new AppError('Ошибка разрешения или создания активного контакта', 500);
       }
-      return data && data.id ? data : null;
+      return data || { status: 'NOT_FOUND', contact: null };
+    },
+
+    async resolveOrCreateActiveContact(params = {}) {
+      const res = await this.resolveOrCreateActiveContactResult(params);
+      if (res.status === 'AMBIGUOUS') {
+        throw new AppError(
+          'Найдено несколько активных контактов с этим телефоном; требуется объединение',
+          409,
+          'CONTACT_AMBIGUOUS'
+        );
+      }
+      return res.contact && res.contact.id ? res.contact : null;
     }
   };
 }

@@ -202,6 +202,7 @@ describe('GAP-04.1: Scope Fail-Closed, Concurrent Idempotency & Alias Chain Reso
     await db.exec(readFileSync('src/db/migrations/075_gap04_contact_merge.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/076_gap04_1_contact_merge_hardening.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/077_gap04_2_alias_and_preview_hash.sql', 'utf8'));
+    await db.exec(readFileSync('src/db/migrations/078_gap04_3_mandatory_preview_and_safe_intake.sql', 'utf8'));
 
     await db.exec(`
       INSERT INTO public.users (id, name, role, all_projects_access) VALUES
@@ -256,6 +257,7 @@ describe('GAP-04.1: Scope Fail-Closed, Concurrent Idempotency & Alias Chain Reso
         source_contact_id: 21,
         expected_primary_version: 1,
         expected_source_version: 1,
+        expected_preview_hash: 'org_mismatch_hash',
         idempotency_key: 'org_mismatch_20_21',
         confirm: true
       })
@@ -269,6 +271,7 @@ describe('GAP-04.1: Scope Fail-Closed, Concurrent Idempotency & Alias Chain Reso
         source_contact_id: 12,
         expected_primary_version: 1,
         expected_source_version: 1,
+        expected_preview_hash: 'revoked_hash',
         idempotency_key: 'revoked_3_11_12',
         confirm: true
       })
@@ -290,11 +293,13 @@ describe('GAP-04.1: Scope Fail-Closed, Concurrent Idempotency & Alias Chain Reso
         (32, 'Idem C', '+992900000032', '992900000032');
     `);
 
+    const p30_31 = await service.previewMerge(adminUser, { primary_contact_id: 30, source_contact_id: 31 });
     const payload = {
       primary_contact_id: 30,
       source_contact_id: 31,
       expected_primary_version: 1,
       expected_source_version: 1,
+      expected_preview_hash: p30_31.preview_hash,
       idempotency_key: 'idem_concurrent_30_31',
       confirm: true
     };
@@ -314,6 +319,7 @@ describe('GAP-04.1: Scope Fail-Closed, Concurrent Idempotency & Alias Chain Reso
         source_contact_id: 32,
         expected_primary_version: 2,
         expected_source_version: 1,
+        expected_preview_hash: 'diff_pair_hash',
         idempotency_key: 'idem_concurrent_30_31',
         confirm: true
       })
@@ -332,19 +338,23 @@ describe('GAP-04.1: Scope Fail-Closed, Concurrent Idempotency & Alias Chain Reso
     `);
 
     // Merge C (42) into B (41), then B (41) into A (40)
+    const p41_42 = await service.previewMerge(adminUser, { primary_contact_id: 41, source_contact_id: 42 });
     await service.executeMerge(adminUser, {
       primary_contact_id: 41,
       source_contact_id: 42,
       expected_primary_version: 1,
       expected_source_version: 1,
+      expected_preview_hash: p41_42.preview_hash,
       idempotency_key: 'chain_41_42',
       confirm: true
     });
+    const p40_41 = await service.previewMerge(adminUser, { primary_contact_id: 40, source_contact_id: 41 });
     await service.executeMerge(adminUser, {
       primary_contact_id: 40,
       source_contact_id: 41,
       expected_primary_version: 1,
       expected_source_version: 2,
+      expected_preview_hash: p40_41.preview_hash,
       idempotency_key: 'chain_40_41',
       confirm: true
     });

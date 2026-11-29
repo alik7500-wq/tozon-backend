@@ -41,16 +41,44 @@ export async function commitImport(body,user) {
    const result=dbCheck(await getServiceDB().rpc('crm_intake_lead',{p_scope:'FILE',p_key:digest({settings,row:row.data}),p_lead:row.data,p_settings:settings,p_actor:user.id,p_integration:null}));
    const createdLeadId = result?.lead_id || result?.id;
    if (createdLeadId && row.data?.phone) {
-     try {
-       const contact = await ContactsService.resolveOrCreateActiveContact({
-         full_name: row.data.full_name || 'Контакт',
-         phone: row.data.phone,
-         source_code: 'FILE_IMPORT'
+     const contactRes = await ContactsService.resolveOrCreateActiveContactResult({
+       organization_id: result.organization_id || 1,
+       full_name: row.data.full_name || 'Контакт',
+       phone: row.data.phone,
+       source_code: 'FILE_IMPORT'
+     });
+     if (contactRes.status === 'AMBIGUOUS') {
+       results.push({
+         row: row.row,
+         outcome: 'CONTACT_AMBIGUOUS',
+         lead_id: createdLeadId,
+         candidate_ids: contactRes.candidate_ids || [],
+         message: 'Найдено несколько активных контактов с этим телефоном; требуется объединение перед привязкой'
        });
-       if (contact?.id) {
-         await getServiceDB().from('leads').update({ contact_id: contact.id }).eq('id', createdLeadId).is('contact_id', null);
+       continue;
+     }
+     if (!contactRes.contact?.id) {
+       throw new Error('CONTACT_RESOLUTION_EMPTY');
+     }
+     const { data: linkedLead, error: linkErr } = await getServiceDB()
+       .from('leads')
+       .update({ contact_id: contactRes.contact.id })
+       .eq('id', createdLeadId)
+       .is('contact_id', null)
+       .select('id, contact_id')
+       .maybeSingle();
+     if (linkErr) throw linkErr;
+     if (!linkedLead) {
+       const { data: existingLead, error: checkErr } = await getServiceDB()
+         .from('leads')
+         .select('id, contact_id')
+         .eq('id', createdLeadId)
+         .maybeSingle();
+       if (checkErr) throw checkErr;
+       if (!existingLead?.contact_id) {
+         throw new Error('CONTACT_LINK_FAILED');
        }
-     } catch {}
+     }
    }
    results.push({row:row.row,...result});
   }catch{results.push({row:row.row,outcome:'ERROR',message:'Не сохранено. Повторите импорт: обработанные строки не продублируются.'});}

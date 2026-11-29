@@ -215,6 +215,7 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
     await db.exec(readFileSync('src/db/migrations/075_gap04_contact_merge.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/076_gap04_1_contact_merge_hardening.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/077_gap04_2_alias_and_preview_hash.sql', 'utf8'));
+    await db.exec(readFileSync('src/db/migrations/078_gap04_3_mandatory_preview_and_safe_intake.sql', 'utf8'));
 
     await db.exec(`
       INSERT INTO public.users (id, name, role, all_projects_access) VALUES
@@ -294,6 +295,7 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
       source_contact_id: 202,
       expected_primary_version: preview.expected_primary_version,
       expected_source_version: preview.expected_source_version,
+      expected_preview_hash: preview.preview_hash,
       idempotency_key: 'merge_201_202_1',
       confirm: true
     });
@@ -330,6 +332,7 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
       source_contact_id: 202,
       expected_primary_version: preview.expected_primary_version,
       expected_source_version: preview.expected_source_version,
+      expected_preview_hash: preview.preview_hash,
       idempotency_key: 'merge_201_202_1',
       confirm: true
     });
@@ -352,6 +355,7 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
       source_contact_id: 302,
       expected_primary_version: 1,
       expected_source_version: 1,
+      expected_preview_hash: preview.preview_hash,
       idempotency_key: 'merge_301_302_ig',
       confirm: true
     });
@@ -371,12 +375,15 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
         (403, 'Устаревший', '+992900004003', '992900004003');
     `);
 
+    const p401_402 = await service.previewMerge(adminUser, { primary_contact_id: 401, source_contact_id: 402 });
+    const p402_401 = await service.previewMerge(adminUser, { primary_contact_id: 402, source_contact_id: 401 });
     const [rA, rB] = await Promise.allSettled([
       service.executeMerge(adminUser, {
         primary_contact_id: 401,
         source_contact_id: 402,
         expected_primary_version: 1,
         expected_source_version: 1,
+        expected_preview_hash: p401_402.preview_hash,
         idempotency_key: 'conc_401_402',
         confirm: true
       }),
@@ -385,6 +392,7 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
         source_contact_id: 401,
         expected_primary_version: 1,
         expected_source_version: 1,
+        expected_preview_hash: p402_401.preview_hash,
         idempotency_key: 'conc_402_401',
         confirm: true
       })
@@ -403,6 +411,7 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
         source_contact_id: 401,
         expected_primary_version: 1,
         expected_source_version: 1, // 401 is already version 2 / or MERGED
+        expected_preview_hash: 'stale_hash',
         idempotency_key: 'stale_403',
         confirm: true
       })
@@ -452,12 +461,14 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
         FOR EACH ROW EXECUTE FUNCTION public.fn_fail_mid_merge();
     `);
 
+    const p501_502 = await service.previewMerge(adminUser, { primary_contact_id: 501, source_contact_id: 502 });
     await expect(
       service.executeMerge(adminUser, {
         primary_contact_id: 501,
         source_contact_id: 502,
         expected_primary_version: 1,
         expected_source_version: 1,
+        expected_preview_hash: p501_502.preview_hash,
         idempotency_key: 'rollback_501_502',
         confirm: true
       })

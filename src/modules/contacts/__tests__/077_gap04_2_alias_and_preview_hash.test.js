@@ -74,6 +74,16 @@ function createPgliteAdapter(db) {
         );
         return { data: res.rows[0]?.res || null, error: null };
       }
+      if (fnName === 'fn_resolve_or_create_active_contact_result') {
+        const res = await db.query(
+          `SELECT public.fn_resolve_or_create_active_contact_result($1, $2, $3, $4, $5, $6, $7) AS res`,
+          [
+            params.p_organization_id, params.p_full_name, params.p_phone, params.p_normalized_phone,
+            params.p_instagram_account_id, params.p_external_contact_id, params.p_source_code
+          ]
+        );
+        return { data: res.rows[0].res, error: null };
+      }
       if (fnName === 'fn_resolve_or_create_active_contact') {
         const res = await db.query(
           `SELECT row_to_json(c.*) AS res FROM public.fn_resolve_or_create_active_contact($1, $2, $3, $4, $5, $6, $7) AS c`,
@@ -158,6 +168,7 @@ describe('GAP-04.2: Intake Alias Integration, Idempotency Auth & Full Preview Ha
     await db.exec(readFileSync('src/db/migrations/075_gap04_contact_merge.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/076_gap04_1_contact_merge_hardening.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/077_gap04_2_alias_and_preview_hash.sql', 'utf8'));
+    await db.exec(readFileSync('src/db/migrations/078_gap04_3_mandatory_preview_and_safe_intake.sql', 'utf8'));
 
     await db.exec(`
       INSERT INTO public.users (id, name, role, all_projects_access) VALUES
@@ -185,14 +196,18 @@ describe('GAP-04.2: Intake Alias Integration, Idempotency Auth & Full Preview Ha
     `);
 
     // Merge C -> B, then B -> A
+    const p11_12 = await service.previewMerge(adminUser, { primary_contact_id: 11, source_contact_id: 12 });
     await service.executeMerge(adminUser, {
       primary_contact_id: 11, source_contact_id: 12,
       expected_primary_version: 1, expected_source_version: 1,
+      expected_preview_hash: p11_12.preview_hash,
       idempotency_key: 'm_11_12', confirm: true
     });
+    const p10_11 = await service.previewMerge(adminUser, { primary_contact_id: 10, source_contact_id: 11 });
     await service.executeMerge(adminUser, {
       primary_contact_id: 10, source_contact_id: 11,
       expected_primary_version: 1, expected_source_version: 2,
+      expected_preview_hash: p10_11.preview_hash,
       idempotency_key: 'm_10_11', confirm: true
     });
 
@@ -232,9 +247,11 @@ describe('GAP-04.2: Intake Alias Integration, Idempotency Auth & Full Preview Ha
     `);
 
     const tempAdmin = { id: 2, role: 'ADMIN', all_projects_access: true };
+    const p20_21 = await service.previewMerge(tempAdmin, { primary_contact_id: 20, source_contact_id: 21 });
     const res = await service.executeMerge(tempAdmin, {
       primary_contact_id: 20, source_contact_id: 21,
       expected_primary_version: 1, expected_source_version: 1,
+      expected_preview_hash: p20_21.preview_hash,
       idempotency_key: 'idem_auth_check_20_21', confirm: true
     });
     expect(res.status).toBe('MERGED');
@@ -245,6 +262,7 @@ describe('GAP-04.2: Intake Alias Integration, Idempotency Auth & Full Preview Ha
       service.executeMerge(tempAdmin, {
         primary_contact_id: 20, source_contact_id: 21,
         expected_primary_version: 1, expected_source_version: 1,
+        expected_preview_hash: p20_21.preview_hash,
         idempotency_key: 'idem_auth_check_20_21', confirm: true
       })
     ).rejects.toMatchObject({ statusCode: 403, code: 'FORBIDDEN' });
