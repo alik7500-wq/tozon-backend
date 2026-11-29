@@ -362,11 +362,20 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
       changes.push(`Сохранить контакт #${source.id} со статусом MERGED (alias -> #${primary.id}) без удаления истории`);
       changes.push('Договоры (SIGNED), покупатели, платежи, история назначений и операции Instagram не изменяются');
 
+      const { data: previewHash, error: hashErr } = await db.rpc('fn_compute_contact_merge_preview_hash', {
+        p_primary_contact_id: primaryId,
+        p_source_contact_id: sourceId
+      });
+      if (hashErr) {
+        throw new AppError('Ошибка вычисления контрольной суммы предпросмотра', 500);
+      }
+
       return {
         primary_contact: { ...primary, channels: buildChannels(primary) },
         source_contact: { ...source, channels: buildChannels(source) },
         expected_primary_version: primary.version,
         expected_source_version: source.version,
+        preview_hash: previewHash || null,
         matching_fields: matchingFields,
         conflicting_fields: conflictingFields,
         linked_leads: linkedLeads,
@@ -385,6 +394,7 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
         source_contact_id,
         expected_primary_version,
         expected_source_version,
+        expected_preview_hash,
         idempotency_key,
         confirm
       } = payload || {};
@@ -425,7 +435,8 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
         p_expected_primary_version: Number(expected_primary_version),
         p_expected_source_version: Number(expected_source_version),
         p_idempotency_key: String(idempotency_key).trim(),
-        p_confirm: true
+        p_confirm: true,
+        p_expected_preview_hash: expected_preview_hash || null
       };
 
       let result;
@@ -461,6 +472,35 @@ export function createContactsService({ dbProvider = getSafeDB, rpcCaller = null
       });
       if (error) {
         throw new AppError('Ошибка разрешения активного контакта', 500);
+      }
+      return data && data.id ? data : null;
+    },
+
+    async resolveOrCreateActiveContact({
+      organization_id = 1,
+      full_name = 'Контакт',
+      phone = null,
+      normalized_phone = null,
+      instagram_account_id = null,
+      external_contact_id = null,
+      source_code = null
+    } = {}) {
+      const db = dbProvider();
+      const normPhone = normalized_phone || (phone ? String(phone).replace(/\D/g, '') || null : null);
+      if (!normPhone && !(instagram_account_id && external_contact_id)) {
+        return null;
+      }
+      const { data, error } = await db.rpc('fn_resolve_or_create_active_contact', {
+        p_organization_id: Number(organization_id),
+        p_full_name: full_name || 'Контакт',
+        p_phone: phone || null,
+        p_normalized_phone: normPhone,
+        p_instagram_account_id: instagram_account_id || null,
+        p_external_contact_id: external_contact_id || null,
+        p_source_code: source_code || null
+      });
+      if (error) {
+        throw new AppError('Ошибка разрешения или создания активного контакта', 500);
       }
       return data && data.id ? data : null;
     }

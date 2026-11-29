@@ -1,6 +1,6 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-04.1` — Безопасность scope (fail-closed), конкурентная идемпотентность (`pg_advisory_xact_lock` + `request_fingerprint`) и разрешение цепочек `MERGED`-alias (`076_gap04_1_contact_merge_hardening.sql`)
+- **ID задачи:** `GAP-04.2` — Интеграция `resolveOrCreateActiveContact` в intake/создание лидов, проверка прав перед idempotent replay и защита `preview_hash` (`077_gap04_2_alias_and_preview_hash.sql`)
 - **Статус:** `DONE` (`077_gap07_compatible_rollback.test.js` + `060_crm_sales_completion_foundation.test.js` + `060_pre_release_isolation.test.js` `PASS` в PGlite; прогон на реальной PostgreSQL / PostgREST `verify-gap07-rollback-pg.mjs` — `NOT_RUN`)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)

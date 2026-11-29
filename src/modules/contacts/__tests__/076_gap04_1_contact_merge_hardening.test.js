@@ -103,6 +103,13 @@ function createPgliteAdapter(db, { failLeadsRead = false } = {}) {
       return builder;
     },
     async rpc(fnName, params) {
+      if (fnName === 'fn_compute_contact_merge_preview_hash') {
+        const res = await db.query(
+          `SELECT public.fn_compute_contact_merge_preview_hash($1, $2) AS res`,
+          [params.p_primary_contact_id, params.p_source_contact_id]
+        );
+        return { data: res.rows[0].res, error: null };
+      }
       if (fnName === 'fn_resolve_active_contact') {
         const res = await db.query(
           `SELECT row_to_json(c.*) AS res FROM public.fn_resolve_active_contact($1, $2, $3, $4) AS c`,
@@ -116,7 +123,7 @@ function createPgliteAdapter(db, { failLeadsRead = false } = {}) {
         return { data: res.rows[0]?.res || null, error: null };
       }
       const res = await db.query(
-        `SELECT public.${fnName}($1, $2, $3, $4, $5, $6, $7) AS res`,
+        `SELECT public.${fnName}($1, $2, $3, $4, $5, $6, $7, $8) AS res`,
         [
           params.p_primary_contact_id,
           params.p_source_contact_id,
@@ -124,7 +131,8 @@ function createPgliteAdapter(db, { failLeadsRead = false } = {}) {
           params.p_expected_primary_version,
           params.p_expected_source_version,
           params.p_idempotency_key,
-          params.p_confirm
+          params.p_confirm,
+          params.p_expected_preview_hash ?? null
         ]
       );
       return { data: res.rows[0].res, error: null };
@@ -193,6 +201,7 @@ describe('GAP-04.1: Scope Fail-Closed, Concurrent Idempotency & Alias Chain Reso
     await db.exec(readFileSync('src/db/migrations/067_instagram_send_idempotency.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/075_gap04_contact_merge.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/076_gap04_1_contact_merge_hardening.sql', 'utf8'));
+    await db.exec(readFileSync('src/db/migrations/077_gap04_2_alias_and_preview_hash.sql', 'utf8'));
 
     await db.exec(`
       INSERT INTO public.users (id, name, role, all_projects_access) VALUES

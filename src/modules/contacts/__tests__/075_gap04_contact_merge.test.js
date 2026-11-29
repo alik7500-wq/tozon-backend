@@ -129,8 +129,15 @@ function createPgliteAdapter(db) {
       return builder;
     },
     async rpc(fnName, params) {
+      if (fnName === 'fn_compute_contact_merge_preview_hash') {
+        const res = await db.query(
+          `SELECT public.fn_compute_contact_merge_preview_hash($1, $2) AS res`,
+          [params.p_primary_contact_id, params.p_source_contact_id]
+        );
+        return { data: res.rows[0].res, error: null };
+      }
       const res = await db.query(
-        `SELECT public.${fnName}($1, $2, $3, $4, $5, $6, $7) AS res`,
+        `SELECT public.${fnName}($1, $2, $3, $4, $5, $6, $7, $8) AS res`,
         [
           params.p_primary_contact_id,
           params.p_source_contact_id,
@@ -138,7 +145,8 @@ function createPgliteAdapter(db) {
           params.p_expected_primary_version,
           params.p_expected_source_version,
           params.p_idempotency_key,
-          params.p_confirm
+          params.p_confirm,
+          params.p_expected_preview_hash ?? null
         ]
       );
       return { data: res.rows[0].res, error: null };
@@ -205,6 +213,8 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
     await db.exec(readFileSync('src/db/migrations/066_user_project_access.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/067_instagram_send_idempotency.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/075_gap04_contact_merge.sql', 'utf8'));
+    await db.exec(readFileSync('src/db/migrations/076_gap04_1_contact_merge_hardening.sql', 'utf8'));
+    await db.exec(readFileSync('src/db/migrations/077_gap04_2_alias_and_preview_hash.sql', 'utf8'));
 
     await db.exec(`
       INSERT INTO public.users (id, name, role, all_projects_access) VALUES
@@ -411,10 +421,10 @@ describe('GAP-04: Contact Duplicate Search, Preview & Atomic Merge (075)', () =>
     ).rejects.toMatchObject({ statusCode: 403 });
 
     const anonPriv = (await db.query(
-      `SELECT has_function_privilege('anon', 'public.fn_merge_contacts_atomic(bigint,bigint,bigint,integer,integer,text,boolean)', 'EXECUTE') AS p`
+      `SELECT has_function_privilege('anon', 'public.fn_merge_contacts_atomic(bigint,bigint,bigint,integer,integer,text,boolean,text)', 'EXECUTE') AS p`
     )).rows[0].p;
     const authPriv = (await db.query(
-      `SELECT has_function_privilege('authenticated', 'public.fn_merge_contacts_atomic(bigint,bigint,bigint,integer,integer,text,boolean)', 'EXECUTE') AS p`
+      `SELECT has_function_privilege('authenticated', 'public.fn_merge_contacts_atomic(bigint,bigint,bigint,integer,integer,text,boolean,text)', 'EXECUTE') AS p`
     )).rows[0].p;
     expect(anonPriv).toBe(false);
     expect(authPriv).toBe(false);

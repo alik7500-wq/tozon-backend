@@ -1,4 +1,5 @@
 import { getDB, getServiceDB } from '../../db/connection.js';
+import { ContactsService } from '../contacts/contacts.service.js';
 import { parseOptionalBigInt, parseRequiredBigInt } from '../../utils/idNormalizer.js';
 import { matchSearchQuery } from '../../utils/searchUtils.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
@@ -299,6 +300,25 @@ export class LeadsRepository {
     // If assigned upon creation, set assigned_at
     if (prepared.responsible_user_id && !prepared.assigned_at) {
       prepared.assigned_at = now;
+    }
+
+    // Resolve MERGED alias or create ACTIVE contact for manual/webhook/Instagram lead creation
+    if (!prepared.contact_id && (prepared.phone || data.external_contact_id) && typeof db.rpc === 'function') {
+      try {
+        const resolvedContact = await ContactsService.resolveOrCreateActiveContact({
+          organization_id: data.organization_id || 1,
+          full_name: prepared.full_name,
+          phone: prepared.phone || null,
+          instagram_account_id: data.instagram_account_id || null,
+          external_contact_id: data.external_contact_id || null,
+          source_code: prepared.source || null
+        });
+        if (resolvedContact?.id) {
+          prepared.contact_id = resolvedContact.id;
+        }
+      } catch (err) {
+        console.warn('ContactsService.resolveOrCreateActiveContact skipped:', err?.message);
+      }
     }
 
     const { data: lead, error } = await db.from('leads').insert([prepared]).select().single();

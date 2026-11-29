@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { getServiceDB } from '../../db/connection.js';
+import { ContactsService } from '../contacts/contacts.service.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
 import { digest, normalizeSettings, prepareRows } from './intake.validation.js';
 export const dbCheck = result => { if(result.error) {console.warn('[lead-intake] database failure',{code:result.error.code});throw new AppError('Не удалось выполнить операцию с лидами. Повторите попытку.',503);}return result.data; };
@@ -38,6 +39,19 @@ export async function commitImport(body,user) {
   if(row.errors.length||row.repeated){results.push({row:row.row,outcome:row.errors.length?'INVALID':'FILE_DUPLICATE',message:row.errors.join('; ')});continue;}
   try{
    const result=dbCheck(await getServiceDB().rpc('crm_intake_lead',{p_scope:'FILE',p_key:digest({settings,row:row.data}),p_lead:row.data,p_settings:settings,p_actor:user.id,p_integration:null}));
+   const createdLeadId = result?.lead_id || result?.id;
+   if (createdLeadId && row.data?.phone) {
+     try {
+       const contact = await ContactsService.resolveOrCreateActiveContact({
+         full_name: row.data.full_name || 'Контакт',
+         phone: row.data.phone,
+         source_code: 'FILE_IMPORT'
+       });
+       if (contact?.id) {
+         await getServiceDB().from('leads').update({ contact_id: contact.id }).eq('id', createdLeadId).is('contact_id', null);
+       }
+     } catch {}
+   }
    results.push({row:row.row,...result});
   }catch{results.push({row:row.row,outcome:'ERROR',message:'Не сохранено. Повторите импорт: обработанные строки не продублируются.'});}
  }
