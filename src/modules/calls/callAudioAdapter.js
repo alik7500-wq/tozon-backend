@@ -124,8 +124,15 @@ export async function fetchVerifiedCallRecording({
   maxDurationSeconds = DEFAULT_MAX_DURATION_SEC,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   allowedHosts,
+  signal = null,
   fetcher = fetch
 } = {}) {
+  if (signal?.aborted) {
+    const err = new Error('Загрузка аудио отменена из-за потери lease');
+    err.code = 'LEASE_LOST';
+    throw err;
+  }
+
   if (!recordingUrl) {
     const err = new Error('Отсутствует ссылка на запись звонка');
     err.code = 'NO_RECORDING';
@@ -146,6 +153,10 @@ export async function fetchVerifiedCallRecording({
   const safeUrl = validateSafeRecordingUrl(recordingUrl, { allowedHosts });
   const abortController = new AbortController();
   const timeoutId = setTimeout(() => abortController.abort(new Error('Audio download timeout')), timeoutMs);
+  const onExternalAbort = () => abortController.abort(signal.reason || new Error('LEASE_LOST'));
+  if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   let response;
   try {
@@ -156,6 +167,12 @@ export async function fetchVerifiedCallRecording({
     });
   } catch (e) {
     clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+    if (signal?.aborted) {
+      const err = new Error('LEASE_LOST');
+      err.code = 'LEASE_LOST';
+      throw err;
+    }
     const isRedirect = String(e?.message || '').toLowerCase().includes('redirect');
     const err = new Error(isRedirect ? 'Редирект при загрузке записи запрещён' : 'Ошибка или таймаут загрузки аудиозаписи');
     err.code = isRedirect ? 'AUDIO_UNSAFE_URL' : 'AUDIO_DOWNLOAD_ERROR';
@@ -224,5 +241,6 @@ export async function fetchVerifiedCallRecording({
     };
   } finally {
     clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
   }
 }

@@ -71,19 +71,33 @@ export function createOpenAiCallAiProvider({
   };
 
   return {
-    async analyzeCallAudio({ buffer, filename, contentType, checklistVersion = 'v1.0', maxDurationSeconds = 1800 }) {
+    async analyzeCallAudio({ buffer, filename, contentType, checklistVersion = 'v1.0', maxDurationSeconds = 1800, signal = null }) {
+      if (signal?.aborted) {
+        const err = new Error('LEASE_LOST');
+        err.code = 'LEASE_LOST';
+        throw err;
+      }
+
       const openai = getClient();
 
       let transcription;
       try {
         const file = await toFile(buffer, filename || 'call.mp3', { type: contentType || 'audio/mpeg' });
-        transcription = await openai.audio.transcriptions.create({
-          model: transcriptionModel,
-          file,
-          response_format: 'verbose_json',
-          timestamp_granularities: ['segment']
-        });
+        transcription = await openai.audio.transcriptions.create(
+          {
+            model: transcriptionModel,
+            file,
+            response_format: 'verbose_json',
+            timestamp_granularities: ['segment']
+          },
+          signal ? { signal } : undefined
+        );
       } catch (err) {
+        if (signal?.aborted) {
+          const leaseErr = new Error('LEASE_LOST');
+          leaseErr.code = 'LEASE_LOST';
+          throw leaseErr;
+        }
         throw classifyOpenAiError(err);
       }
 
@@ -119,39 +133,53 @@ export function createOpenAiCallAiProvider({
         .map((s) => `[${s.ref_id}${s.start_sec !== null && s.end_sec !== null ? ` ${s.start_sec}s-${s.end_sec}s` : ' без-таймкода'}] ${s.text}`)
         .join('\n');
 
+      if (signal?.aborted) {
+        const leaseErr = new Error('LEASE_LOST');
+        leaseErr.code = 'LEASE_LOST';
+        throw leaseErr;
+      }
+
       let completion;
       try {
-        completion = await openai.chat.completions.create({
-          model: analysisModel,
-          temperature: 0.1,
-          messages: [
-            {
-              role: 'system',
-              content: [
-                'Ты аналитик качества звонков отдела продаж застройщика (CRM).',
-                `Версия чек-листа: ${checklistVersion}.`,
-                'Отвечай строго по предоставленным сегментам расшифровки.',
-                'ЗАПРЕЩЕНО выдумывать разделение говорящих (если в тексте его нет, ставь speaker_diarization_available=false).',
-                'ЗАПРЕЩЕНО заявлять о высокой точности распознавания или качестве таджикского/русского языка без подтверждения.',
-                'Любые неразборчивые, двусмысленные или неподтверждённые места явно фиксируй в uncertainties.',
-                'Каждая потребность, возражение, договорённость и следующий шаг должны ссылаться на fragment_ref из fragments (например seg_1).'
-              ].join(' ')
-            },
-            {
-              role: 'user',
-              content: `Расшифровка звонка с временными отметками:\n${numberedSegments}`
+        completion = await openai.chat.completions.create(
+          {
+            model: analysisModel,
+            temperature: 0.1,
+            messages: [
+              {
+                role: 'system',
+                content: [
+                  'Ты аналитик качества звонков отдела продаж застройщика (CRM).',
+                  `Версия чек-листа: ${checklistVersion}.`,
+                  'Отвечай строго по предоставленным сегментам расшифровки.',
+                  'ЗАПРЕЩЕНО выдумывать разделение говорящих (если в тексте его нет, ставь speaker_diarization_available=false).',
+                  'ЗАПРЕЩЕНО заявлять о высокой точности распознавания или качестве таджикского/русского языка без подтверждения.',
+                  'Любые неразборчивые, двусмысленные или неподтверждённые места явно фиксируй в uncertainties.',
+                  'Каждая потребность, возражение, договорённость и следующий шаг должны ссылаться на fragment_ref из fragments (например seg_1).'
+                ].join(' ')
+              },
+              {
+                role: 'user',
+                content: `Расшифровка звонка с временными отметками:\n${numberedSegments}`
+              }
+            ],
+            response_format: {
+              type: 'json_schema',
+              json_schema: {
+                name: 'call_ai_analysis',
+                strict: true,
+                schema: CALL_AI_JSON_SCHEMA
+              }
             }
-          ],
-          response_format: {
-            type: 'json_schema',
-            json_schema: {
-              name: 'call_ai_analysis',
-              strict: true,
-              schema: CALL_AI_JSON_SCHEMA
-            }
-          }
-        });
+          },
+          signal ? { signal } : undefined
+        );
       } catch (err) {
+        if (signal?.aborted) {
+          const leaseErr = new Error('LEASE_LOST');
+          leaseErr.code = 'LEASE_LOST';
+          throw leaseErr;
+        }
         throw classifyOpenAiError(err);
       }
 

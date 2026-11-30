@@ -27,7 +27,12 @@ function logTechnical(level, payload) {
  * Default verified recording resolver: looks up the call in Moizvonki by lead phones
  * and matches external_call_id (or communication.external_event_id).
  */
-export async function defaultResolveVerifiedRecording(db, analysis) {
+export async function defaultResolveVerifiedRecording(db, analysis, { signal = null } = {}) {
+  if (signal?.aborted) {
+    const err = new Error('LEASE_LOST');
+    err.code = 'LEASE_LOST';
+    throw err;
+  }
   if (!analysis.external_call_id && !analysis.communication_id) {
     return { found: false, reason: 'NO_CALL_REFERENCE' };
   }
@@ -106,9 +111,59 @@ export class CallAiWorkerService {
       resolveRecording = defaultResolveVerifiedRecording,
       downloadRecording = fetchVerifiedCallRecording,
       aiProvider = null,
+      leaseSeconds = 180,
+      renewIntervalMs = null,
       injectFault = null
     } = {}
   ) {
+    const effectiveLeaseSeconds = Math.max(1, Number(leaseSeconds || 180));
+    const effectiveRenewMs = renewIntervalMs !== null && renewIntervalMs !== undefined
+      ? Math.max(5, Number(renewIntervalMs))
+      : Math.max(1000, Math.floor((effectiveLeaseSeconds * 1000) / 3));
+
+    const jobAbortController = new AbortController();
+    let leaseLost = false;
+    let stopped = false;
+    let activeRenewPromise = null;
+    let renewTimer = null;
+
+    const assertLeaseAlive = () => {
+      if (leaseLost || jobAbortController.signal.aborted) {
+        throw new CallAiLeaseLostError();
+      }
+    };
+
+    const renewOnce = async () => {
+      if (stopped || leaseLost || !analysis.lease_token) return false;
+      try {
+        const { data: renewRes, error: renewErr } = await db.rpc('fn_renew_call_ai_lease', {
+          p_analysis_id: analysis.id,
+          p_lease_token: analysis.lease_token,
+          p_lease_seconds: effectiveLeaseSeconds
+        });
+        if (renewErr || !renewRes || renewRes.ok !== true) {
+          leaseLost = true;
+          jobAbortController.abort(new CallAiLeaseLostError());
+          return false;
+        }
+        return true;
+      } catch {
+        leaseLost = true;
+        jobAbortController.abort(new CallAiLeaseLostError());
+        return false;
+      }
+    };
+
+    if (analysis.lease_token) {
+      renewTimer = setInterval(() => {
+        if (stopped || leaseLost || activeRenewPromise) return;
+        activeRenewPromise = renewOnce().finally(() => {
+          activeRenewPromise = null;
+        });
+      }, effectiveRenewMs);
+      renewTimer.unref?.();
+    }
+
     try {
       let completionData;
 
@@ -117,6 +172,7 @@ export class CallAiWorkerService {
         completionData = buildCompletionPayload(analysis.result_payload_json, analysis.audio_meta_json);
       } else {
         if (!aiConfigured && !aiProvider) {
+          assertLeaseAlive();
           const { data: res } = await db.rpc('fn_complete_call_ai_analysis', {
             p_analysis_id: analysis.id,
             p_lease_token: analysis.lease_token,
@@ -127,7 +183,9 @@ export class CallAiWorkerService {
           return { outcome: 'NOT_CONFIGURED' };
         }
 
-        const rec = await resolveRecording(db, analysis);
+        assertLeaseAlive();
+        const rec = await resolveRecording(db, analysis, { signal: jobAbortController.signal });
+        assertLeaseAlive();
         if (!rec?.found || !rec.recordingUrl) {
           const { data: res } = await db.rpc('fn_complete_call_ai_analysis', {
             p_analysis_id: analysis.id,
@@ -139,10 +197,13 @@ export class CallAiWorkerService {
           return { outcome: 'NO_RECORDING' };
         }
 
+        assertLeaseAlive();
         const audio = await downloadRecording({
           recordingUrl: rec.recordingUrl,
-          durationSeconds: rec.durationSeconds
+          durationSeconds: rec.durationSeconds,
+          signal: jobAbortController.signal
         });
+        assertLeaseAlive();
         const audioMeta = {
           content_type: audio.contentType,
           byte_length: audio.byteLength,
@@ -150,12 +211,16 @@ export class CallAiWorkerService {
         };
 
         const provider = aiProvider || createOpenAiCallAiProvider();
+        assertLeaseAlive();
+        // Note: signal aborts the local HTTP request on lease loss, but does not guarantee external provider stops processing/billing
         const aiResult = await provider.analyzeCallAudio({
           buffer: audio.buffer,
           filename: audio.filename,
           contentType: audio.contentType,
-          checklistVersion: analysis.checklist_version || 'v1.0'
+          checklistVersion: analysis.checklist_version || 'v1.0',
+          signal: jobAbortController.signal
         });
+        assertLeaseAlive();
 
         const resultPayload = {
           modelName: aiResult.modelName,
@@ -169,6 +234,7 @@ export class CallAiWorkerService {
           audioMeta
         };
 
+        assertLeaseAlive();
         const { data: saveRes, error: saveErr } = await db.rpc('fn_save_call_ai_intermediate', {
           p_analysis_id: analysis.id,
           p_lease_token: analysis.lease_token,
@@ -194,6 +260,7 @@ export class CallAiWorkerService {
         await db.rpc('fn_test_expire_call_ai_lease', { p_analysis_id: analysis.id }).catch(() => {});
       }
 
+      assertLeaseAlive();
       const { data: completeRes, error: completeErr } = await db.rpc('fn_complete_call_ai_analysis', {
         p_analysis_id: analysis.id,
         p_lease_token: analysis.lease_token,
@@ -212,7 +279,7 @@ export class CallAiWorkerService {
       });
       return { outcome: 'READY' };
     } catch (err) {
-      if (err instanceof CallAiLeaseLostError || err?.code === 'LEASE_LOST') {
+      if (err instanceof CallAiLeaseLostError || err?.code === 'LEASE_LOST' || leaseLost) {
         logTechnical('warn', { analysisId: analysis.id, leadId: analysis.lead_id, outcome: 'LEASE_LOST' });
         return { outcome: 'LEASE_LOST' };
       }
@@ -247,6 +314,15 @@ export class CallAiWorkerService {
         errorKind
       });
       return { outcome: failRes?.status || outcome, errorCode };
+    } finally {
+      stopped = true;
+      if (renewTimer) {
+        clearInterval(renewTimer);
+        renewTimer = null;
+      }
+      if (activeRenewPromise) {
+        await activeRenewPromise.catch(() => {});
+      }
     }
   }
 
@@ -259,6 +335,7 @@ export class CallAiWorkerService {
     aiProvider = null,
     resolveRecording = defaultResolveVerifiedRecording,
     downloadRecording = fetchVerifiedCallRecording,
+    renewIntervalMs = null,
     injectFault = null
   } = {}) {
     const isManualOverride = ignoreEnabled === true;
@@ -315,6 +392,8 @@ export class CallAiWorkerService {
         aiProvider,
         resolveRecording,
         downloadRecording,
+        leaseSeconds,
+        renewIntervalMs,
         injectFault
       });
       if (res.outcome === 'READY') summary.ready += 1;
