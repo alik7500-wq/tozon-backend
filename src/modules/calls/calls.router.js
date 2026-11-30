@@ -1,12 +1,14 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
-import { protect } from '../../middleware/auth.middleware.js';
+import { protect, restrictTo, checkPermission } from '../../middleware/auth.middleware.js';
 import { LeadsRepository } from '../leads/leads.repository.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
 import { parseRequiredBigInt } from '../../utils/idNormalizer.js';
 import { settings, identity, request, history, phone, privileged } from './moizvonki.js';
 import { getServiceDB, getDB } from '../../db/connection.js';
 import { TasksRepository } from '../tasks/tasks.repository.js';
+import { isCallAiConfigured } from './callAiResultSchema.js';
+import { CallAiWorkerService } from './callAiWorker.service.js';
 
 const getSafeDB = () => {
   try { return getServiceDB(); } catch { return getDB(); }
@@ -14,18 +16,62 @@ const getSafeDB = () => {
 
 const router = express.Router();
 router.use(protect);
-router.use(rateLimit({ windowMs: 60000, limit: 10, standardHeaders: true, legacyHeaders: false,
-  message: { message: 'Слишком много запросов звонков. Подождите минуту' } }));
+router.use(rateLimit({
+  windowMs: 60000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Слишком много запросов звонков. Подождите минуту' }
+}));
 
-async function accessibleLead(req, write = false) {
+async function verifyProjectAccess(req, lead) {
+  const isGlobalAdmin = req.user?.role === 'ADMIN' && req.user?.all_projects_access !== false;
+  if (isGlobalAdmin || req.user?.all_projects_access === true) {
+    return true;
+  }
+  if (!lead?.interested_project_id) {
+    return false;
+  }
+  const db = getSafeDB();
+  const { data: accessRow, error } = await db
+    .from('user_project_access')
+    .select('can_view')
+    .eq('user_id', req.user.id)
+    .eq('project_id', lead.interested_project_id)
+    .maybeSingle();
+  if (error) {
+    throw new AppError('Ошибка проверки проектных прав доступа', 503);
+  }
+  return accessRow?.can_view === true;
+}
+
+async function accessibleLeadById(req, rawLeadId, write = false) {
   const permissions = Array.isArray(req.user.permissions) ? req.user.permissions : [];
-  if (!privileged(req.user) && !permissions.includes('*') && !permissions.includes('leads.manage') && !(permissions.includes('leads.view') && !write)) {
+  const hasPerm =
+    privileged(req.user) ||
+    permissions.includes('*') ||
+    permissions.includes('leads.manage') ||
+    (permissions.includes('leads.view') && !write);
+  if (!hasPerm) {
     throw new AppError('Недостаточно прав для работы со звонками', 403);
   }
-  const lead = await LeadsRepository.findById(parseRequiredBigInt(req.params.id, 'id'));
+
+  const lead = await LeadsRepository.findById(parseRequiredBigInt(rawLeadId, 'id'));
   if (!lead) throw new AppError('Клиент не найден', 404);
-  if (!privileged(req.user) && String(lead.responsible_user_id) !== String(req.user.id)) throw new AppError('Нет доступа к звонкам этого клиента', 403);
+
+  if (!privileged(req.user) && String(lead.responsible_user_id) !== String(req.user.id)) {
+    throw new AppError('Нет доступа к звонкам этого клиента', 403);
+  }
+
+  const hasProjectAccess = await verifyProjectAccess(req, lead);
+  if (!hasProjectAccess) {
+    throw new AppError('Нет проектного доступа к звонкам этого клиента', 403);
+  }
   return lead;
+}
+
+async function accessibleLead(req, write = false) {
+  return accessibleLeadById(req, req.params.id, write);
 }
 
 router.get('/leads/:id', async (req, res, next) => {
@@ -48,44 +94,163 @@ router.post('/leads/:id/dial', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-// F-20: Call AI Analysis endpoints (honest status: NOT_CONFIGURED / NO_RECORDING / READY)
+// F-20: Diagnostics & manual single-batch worker run (worker disabled by default)
+router.get('/ai-analyses/diagnostics', restrictTo('ADMIN', 'DIRECTOR'), checkPermission('settings.view'), async (_req, res, next) => {
+  try {
+    const data = await CallAiWorkerService.getDiagnostics();
+    res.json({ status: 'success', data });
+  } catch (error) { next(error); }
+});
+
+router.post('/ai-analyses/run-once', restrictTo('ADMIN'), checkPermission('settings.manage'), async (req, res, next) => {
+  try {
+    const rawIgnoreEnabled = req.body?.ignore_enabled;
+    if (rawIgnoreEnabled !== undefined && typeof rawIgnoreEnabled !== 'boolean') {
+      throw new AppError('Поле ignore_enabled должно быть boolean', 400);
+    }
+    const data = await CallAiWorkerService.runOnce({
+      workerId: `api_${req.user?.id || 'admin'}`,
+      batchSize: Math.min(20, Math.max(1, Number(req.body?.batch_size || 5))),
+      ignoreEnabled: rawIgnoreEnabled === true,
+      actorUserId: req.user?.id || null
+    });
+    res.json({ status: 'success', data });
+  } catch (error) { next(error); }
+});
+
+// F-20: Call AI Analysis endpoints (honest status: NOT_CONFIGURED / NO_RECORDING / QUEUED / PROCESSING / READY / FAILED)
 router.get('/leads/:id/ai-analyses', async (req, res, next) => {
   try {
     const lead = await accessibleLead(req);
     const db = getSafeDB();
-    const aiConfigured = Boolean(process.env.OPENAI_API_KEY && process.env.CALL_AI_ANALYSIS_ENABLED === 'true');
+    const aiConfigured = isCallAiConfigured();
     const { data, error } = await db
       .from('call_ai_analyses')
       .select('*')
       .eq('lead_id', lead.id)
       .order('created_at', { ascending: false });
 
-    if (error) {
-      return res.json({ status: 'success', data: { aiConfigured, analyses: [] } });
-    }
+    if (error) throw error;
     res.json({ status: 'success', data: { aiConfigured, analyses: data || [] } });
+  } catch (error) { next(error); }
+});
+
+router.get('/ai-analyses/:analysisId', async (req, res, next) => {
+  try {
+    const analysisId = parseRequiredBigInt(req.params.analysisId, 'analysisId');
+    const db = getSafeDB();
+    const { data: analysis, error } = await db
+      .from('call_ai_analyses')
+      .select('*')
+      .eq('id', analysisId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!analysis) throw new AppError('Анализ не найден', 404);
+
+    // Re-check current lead & project access on every read (revoked access never reveals results)
+    await accessibleLeadById(req, analysis.lead_id, false);
+    res.json({ status: 'success', data: { analysis } });
   } catch (error) { next(error); }
 });
 
 router.post('/leads/:id/ai-analyses', async (req, res, next) => {
   try {
     const lead = await accessibleLead(req, true);
-    const aiConfigured = Boolean(process.env.OPENAI_API_KEY && process.env.CALL_AI_ANALYSIS_ENABLED === 'true');
-    const hasRecording = Boolean(req.body?.recording_url || req.body?.recording_available);
-    const status = !aiConfigured ? 'NOT_CONFIGURED' : !hasRecording ? 'NO_RECORDING' : 'QUEUED';
     const db = getSafeDB();
+    const aiConfigured = isCallAiConfigured();
+
+    let communicationId = null;
+    let externalCallId = req.body?.external_call_id ? String(req.body.external_call_id).trim() : null;
+
+    if (req.body?.communication_id !== undefined && req.body?.communication_id !== null) {
+      communicationId = parseRequiredBigInt(req.body.communication_id, 'communication_id');
+      const { data: comm, error: commErr } = await db
+        .from('lead_communications')
+        .select('id, lead_id, external_event_id')
+        .eq('id', communicationId)
+        .maybeSingle();
+      if (commErr) throw commErr;
+      if (!comm || String(comm.lead_id) !== String(lead.id)) {
+        throw new AppError('Звонок не принадлежит выбранному лиду', 404);
+      }
+      if (!externalCallId && comm.external_event_id) {
+        externalCallId = String(comm.external_event_id);
+      }
+    }
+
+    // Deduplicate active or already-completed analyses for the same call/communication
+    if (externalCallId) {
+      const { data: existing } = await db
+        .from('call_ai_analyses')
+        .select('*')
+        .eq('lead_id', lead.id)
+        .eq('external_call_id', externalCallId)
+        .in('status', ['QUEUED', 'PROCESSING', 'READY'])
+        .maybeSingle();
+      if (existing) {
+        return res.status(200).json({ status: 'success', data: { analysis: existing, alreadyQueued: true } });
+      }
+    }
+    if (communicationId) {
+      const { data: existingComm } = await db
+        .from('call_ai_analyses')
+        .select('*')
+        .eq('lead_id', lead.id)
+        .eq('communication_id', communicationId)
+        .in('status', ['QUEUED', 'PROCESSING', 'READY'])
+        .maybeSingle();
+      if (existingComm) {
+        return res.status(200).json({ status: 'success', data: { analysis: existingComm, alreadyQueued: true } });
+      }
+    }
+
+    // Never trust client-supplied recording_url; verify recording from Moizvonki call history
+    let hasVerifiedRecording = false;
+    if (aiConfigured && externalCallId && process.env.MOIZVONKI_ENABLED === 'true') {
+      const hist = await history(req.user, [lead.phone, lead.secondary_phone]);
+      const matched = (hist.calls || []).find((c) => String(c.id) === externalCallId);
+      if (!matched) {
+        throw new AppError('Запись звонка не найдена у провайдера для данного клиента', 404);
+      }
+      hasVerifiedRecording = Boolean(matched.recording);
+    }
+
+    const status = !aiConfigured ? 'NOT_CONFIGURED' : !hasVerifiedRecording ? 'NO_RECORDING' : 'QUEUED';
+    const errorCode = status === 'NOT_CONFIGURED' ? 'NOT_CONFIGURED' : status === 'NO_RECORDING' ? 'NO_RECORDING' : null;
+    const idempotencyKey = req.body?.idempotency_key
+      ? String(req.body.idempotency_key).trim()
+      : `ai_call_${lead.id}_${externalCallId || communicationId || Date.now()}`;
+
     const { data, error } = await db
       .from('call_ai_analyses')
       .insert([{
         lead_id: lead.id,
-        communication_id: req.body?.communication_id || null,
+        project_id: lead.interested_project_id || null,
+        communication_id: communicationId,
+        external_call_id: externalCallId,
+        requested_by: req.user.id,
         status,
+        error_code: errorCode,
         checklist_version: 'v1.0',
-        idempotency_key: req.body?.idempotency_key || `ai_call_${lead.id}_${req.body?.communication_id || Date.now()}`
+        idempotency_key: idempotencyKey
       }])
       .select()
       .single();
-    if (error) throw error;
+
+    if (error) {
+      if (error.code === '23505') {
+        const { data: dup } = await db
+          .from('call_ai_analyses')
+          .select('*')
+          .eq('idempotency_key', idempotencyKey)
+          .maybeSingle();
+        if (dup) {
+          return res.status(200).json({ status: 'success', data: { analysis: dup, alreadyQueued: true } });
+        }
+      }
+      throw error;
+    }
+
     res.status(status === 'QUEUED' ? 202 : 200).json({ status: 'success', data: { analysis: data } });
   } catch (error) { next(error); }
 });
@@ -95,7 +260,18 @@ router.post('/ai-analyses/:analysisId/flag', async (req, res, next) => {
     if (!['ADMIN', 'DIRECTOR'].includes(req.user?.role)) {
       throw new AppError('Отметка ошибок ИИ доступна только руководителю или администратору', 403);
     }
+    const analysisId = parseRequiredBigInt(req.params.analysisId, 'analysisId');
     const db = getSafeDB();
+    const { data: existing, error: fetchErr } = await db
+      .from('call_ai_analyses')
+      .select('*')
+      .eq('id', analysisId)
+      .maybeSingle();
+    if (fetchErr) throw fetchErr;
+    if (!existing) throw new AppError('Анализ не найден', 404);
+
+    await accessibleLeadById(req, existing.lead_id, true);
+
     const { data, error } = await db
       .from('call_ai_analyses')
       .update({
@@ -104,7 +280,7 @@ router.post('/ai-analyses/:analysisId/flag', async (req, res, next) => {
         flagged_by: req.user.id,
         updated_at: new Date().toISOString()
       })
-      .eq('id', req.params.analysisId)
+      .eq('id', analysisId)
       .select()
       .single();
     if (error) throw error;
@@ -114,26 +290,32 @@ router.post('/ai-analyses/:analysisId/flag', async (req, res, next) => {
 
 router.post('/ai-analyses/:analysisId/confirm-task', async (req, res, next) => {
   try {
+    const analysisId = parseRequiredBigInt(req.params.analysisId, 'analysisId');
     const db = getSafeDB();
     const { data: analysis, error } = await db
       .from('call_ai_analyses')
       .select('*')
-      .eq('id', req.params.analysisId)
-      .single();
-    if (error || !analysis) throw new AppError('Анализ не найден', 404);
+      .eq('id', analysisId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!analysis) throw new AppError('Анализ не найден', 404);
+
+    // Re-verify lead, project, and write permissions before confirming recommendation
+    const lead = await accessibleLeadById(req, analysis.lead_id, true);
+
+    if (analysis.status !== 'READY') {
+      throw new AppError('Подтверждение задачи доступно только для завершённого анализа (READY)', 400);
+    }
+
     if (analysis.confirmed_task_id) {
       return res.json({ status: 'success', data: { analysis, alreadyConfirmed: true } });
     }
-    const lead = await LeadsRepository.findById(analysis.lead_id);
-    if (!lead) throw new AppError('Лид не найден', 404);
-    if (!privileged(req.user) && String(lead.responsible_user_id) !== String(req.user.id)) {
-      throw new AppError('Нет доступа к подтверждению задачи по этому лиду', 403);
-    }
+
     const task = await TasksRepository.create({
       lead_id: lead.id,
       assigned_user_id: lead.responsible_user_id || req.user.id,
       created_by: req.user.id,
-      type: req.body?.type || 'CALL',
+      type: req.body?.type || analysis.suggested_next_step_json?.type || 'CALL',
       title: req.body?.title || analysis.suggested_next_step_json?.title || `Следующий шаг по ИИ-анализу: ${lead.full_name}`,
       due_at: req.body?.due_at || new Date(Date.now() + 2 * 3600000).toISOString(),
       due_date_only: false,
@@ -141,8 +323,30 @@ router.post('/ai-analyses/:analysisId/confirm-task', async (req, res, next) => {
       rule_key: 'AI_CONFIRMED_STEP',
       idempotency_key: `ai_task_${analysis.id}`
     });
-    await db.from('call_ai_analyses').update({ confirmed_task_id: task.id }).eq('id', analysis.id);
-    res.status(201).json({ status: 'success', data: { task, analysisId: analysis.id } });
+
+    const { data: updated } = await db
+      .from('call_ai_analyses')
+      .update({
+        confirmed_task_id: task.id,
+        confirmed_by: req.user.id,
+        confirmed_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', analysis.id)
+      .is('confirmed_task_id', null)
+      .select()
+      .maybeSingle();
+
+    if (!updated) {
+      const { data: latest } = await db
+        .from('call_ai_analyses')
+        .select('*')
+        .eq('id', analysis.id)
+        .maybeSingle();
+      return res.status(200).json({ status: 'success', data: { analysis: latest || analysis, alreadyConfirmed: true } });
+    }
+
+    res.status(201).json({ status: 'success', data: { task, analysis: updated, analysisId: analysis.id } });
   } catch (error) { next(error); }
 });
 

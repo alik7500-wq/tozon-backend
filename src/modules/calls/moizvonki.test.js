@@ -3,7 +3,11 @@ import express from 'express';
 import supertest from 'supertest';
 import { settings, identity, history, phone, request } from './moizvonki.js';
 const mocks = vi.hoisted(() => ({ user: { id: 2, role: 'MANAGER', permissions: ['leads.manage'] }, find: vi.fn() }));
-vi.mock('../../middleware/auth.middleware.js', () => ({ protect: (req,res,next) => { req.user = mocks.user; next(); } }));
+vi.mock('../../middleware/auth.middleware.js', () => ({
+  protect: (req, res, next) => { req.user = mocks.user; next(); },
+  restrictTo: (...roles) => (req, res, next) => (roles.includes(req.user?.role) ? next() : res.status(403).json({ message: 'Forbidden' })),
+  checkPermission: () => (_req, _res, next) => next()
+}));
 vi.mock('../leads/leads.repository.js', () => ({ LeadsRepository: { findById: mocks.find } }));
 import router from './calls.router.js';
 const config = { url: 'https://demo.moizvonki.ru/api/v1', key: 'test-key', mapping: { '2': 'manager@example.com' }, admin: 'admin@example.com' };
