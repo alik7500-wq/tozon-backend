@@ -1,7 +1,8 @@
 import { getServiceDB, getDB } from '../../db/connection.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
-import { calculateSalesSlaDeadline, normalizeToSalesWorkingWindow } from '../leads/leadSla.service.js';
-import { ALLOWED_RULE_ACTIONS, evaluateRuleConditions } from '../automation/crmRuleEvaluator.js';
+import { getBusinessDate } from '../../utils/businessTime.js';
+import { calculateSalesSlaDeadline } from '../leads/leadSla.service.js';
+import { ALLOWED_RULE_ACTIONS, checkRuleActionAvailability, evaluateRuleConditions } from '../automation/crmRuleEvaluator.js';
 
 const getSafeDB = () => {
   try { return getServiceDB(); } catch { return getDB(); }
@@ -47,25 +48,47 @@ function logTechnical(level, payload) {
   else console.info('[outbox-worker]', safe);
 }
 
+function resolveRuleEventAnchorTime(event, lead) {
+  const payload = event?.payload_json || {};
+  const candidates = [
+    payload.occurred_at,
+    payload.assigned_at,
+    payload.showing_at,
+    payload.meeting_at,
+    event?.created_at,
+    lead?.created_at
+  ];
+  for (const c of candidates) {
+    const ms = c ? Date.parse(c) : NaN;
+    if (Number.isFinite(ms)) return new Date(ms);
+  }
+  return new Date();
+}
+
 function buildRuleActionEffects(rule, event, lead, tasks, notifications) {
   if (!SUPPORTED_RULE_ACTIONS.has(rule.action_type)) {
     throw new OutboxPermanentError('UNSUPPORTED_RULE_ACTION', `Неподдержанное действие правила: ${rule.action_type}`);
   }
   if (rule.action_type === 'CREATE_TASK' && lead.responsible_user_id) {
     const minutes = Number(rule.action_params_json?.sla_minutes || 60);
-    const dueAtDate = rule.action_params_json?.due_at
-      ? normalizeToSalesWorkingWindow(new Date(rule.action_params_json.due_at))
-      : calculateSalesSlaDeadline(new Date(), minutes);
-    const dueAt = (dueAtDate || calculateSalesSlaDeadline(new Date(), 60)).toISOString();
+    let dueAt;
+    if (rule.action_params_json?.due_at) {
+      // Preserve explicit due_at exactly without silent working-hours shifting
+      dueAt = new Date(rule.action_params_json.due_at).toISOString();
+    } else {
+      const anchorTime = resolveRuleEventAnchorTime(event, lead);
+      const dueAtDate = calculateSalesSlaDeadline(anchorTime, minutes) || new Date(anchorTime.getTime() + minutes * 60000);
+      dueAt = dueAtDate.toISOString();
+    }
     tasks.push({
       assigned_user_id: lead.responsible_user_id,
       created_by: event.payload_json?.actor_user_id || lead.responsible_user_id,
-      type: rule.action_params_json?.task_type || 'CALL',
-      priority: rule.action_params_json?.priority || 'NORMAL',
+      type: String(rule.action_params_json?.task_type || 'CALL').toUpperCase(),
+      priority: String(rule.action_params_json?.priority || 'NORMAL').toUpperCase(),
       title: rule.action_params_json?.title || rule.name,
       description: rule.action_params_json?.description || `Автоматическая задача по правилу: ${rule.name}`,
       due_at: dueAt,
-      due_date: dueAt.split('T')[0],
+      due_date: getBusinessDate(dueAt),
       timezone: 'Asia/Dushanbe',
       rule_key: `RULE_${rule.id}`,
       event_ref: event.idempotency_key,
@@ -153,7 +176,7 @@ export class OutboxWorkerService {
           title: `Первичный контакт (15 мин SLA): ${lead.full_name || `#${lead.id}`}`,
           description: `Связаться с клиентом в течение 15 минут. Регламент: Asia/Dushanbe.`,
           due_at: dueAt,
-          due_date: dueAt.split('T')[0],
+          due_date: getBusinessDate(dueAt),
           timezone: 'Asia/Dushanbe',
           rule_key: 'PRIMARY_FIRST_CONTACT',
           event_ref: `lead_primary_${lead.id}`,
@@ -184,7 +207,7 @@ export class OutboxWorkerService {
             title: `Первичный контакт (15 мин SLA): ${lead.full_name || `#${lead.id}`}`,
             description: `Связаться с новым клиентом в течение 15 минут. Регламент: Asia/Dushanbe.`,
             due_at: dueAt,
-            due_date: dueAt.split('T')[0],
+            due_date: getBusinessDate(dueAt),
             timezone: 'Asia/Dushanbe',
             rule_key: 'PRIMARY_FIRST_CONTACT',
             event_ref: `lead_primary_${lead.id}`,
@@ -218,7 +241,7 @@ export class OutboxWorkerService {
             title: `Встреча с клиентом #${lead.id}`,
             description: `Запланированная встреча по лиду #${lead.id}`,
             due_at: dueAt,
-            due_date: dueAt.split('T')[0],
+            due_date: getBusinessDate(dueAt),
             timezone: 'Asia/Dushanbe',
             rule_key: 'STAGE_MEETING_FOLLOWUP',
             event_ref: event.idempotency_key,
@@ -235,7 +258,7 @@ export class OutboxWorkerService {
             title: `Итоги показа по лиду #${lead.id}`,
             description: `Связаться с клиентом после показа (объект #${payload.showing_project_id || lead.interested_project_id || '—'})`,
             due_at: dueAt,
-            due_date: dueAt.split('T')[0],
+            due_date: getBusinessDate(dueAt),
             timezone: 'Asia/Dushanbe',
             rule_key: 'STAGE_SHOWING_FOLLOWUP',
             event_ref: event.idempotency_key,
@@ -266,7 +289,7 @@ export class OutboxWorkerService {
           title: commType === 'BUSY' ? `Перезвонить (занято): #${lead.id}` : `Повторный звонок (недозвон): #${lead.id}`,
           description: `Автоматический перезвон по регламенту рабочего времени (Asia/Dushanbe)`,
           due_at: dueAt,
-          due_date: dueAt.split('T')[0],
+          due_date: getBusinessDate(dueAt),
           timezone: 'Asia/Dushanbe',
           rule_key: `COMM_${commType}_FOLLOWUP`,
           event_ref: event.idempotency_key,
@@ -283,7 +306,7 @@ export class OutboxWorkerService {
           title: `Согласованный перезвон: #${lead.id}`,
           description: `Согласованный перезвон клиенту #${lead.id}`,
           due_at: dueAt,
-          due_date: dueAt.split('T')[0],
+          due_date: getBusinessDate(dueAt),
           timezone: 'Asia/Dushanbe',
           rule_key: 'COMM_CALLBACK',
           event_ref: event.idempotency_key,
@@ -300,6 +323,39 @@ export class OutboxWorkerService {
       .eq('is_enabled', true);
     if (rulesErr) throw new Error(`Automation rules lookup failed: ${rulesErr.message}`);
 
+    let responsibleUser = null;
+    let hasProjectAccess = false;
+    let hasSignedDeal = false;
+    if ((rules || []).length > 0) {
+      if (lead.responsible_user_id) {
+        const { data: userRow, error: userErr } = await db
+          .from('users')
+          .select('id, is_active, all_projects_access')
+          .eq('id', lead.responsible_user_id)
+          .maybeSingle();
+        if (userErr) throw new Error(`Responsible user lookup failed: ${userErr.message}`);
+        responsibleUser = userRow || null;
+        if (responsibleUser?.all_projects_access) {
+          hasProjectAccess = true;
+        } else if (responsibleUser && lead.interested_project_id) {
+          const { data: projRows, error: projErr } = await db
+            .from('user_project_access')
+            .select('can_view')
+            .eq('user_id', lead.responsible_user_id)
+            .eq('project_id', lead.interested_project_id);
+          if (projErr) throw new Error(`Project access lookup failed: ${projErr.message}`);
+          hasProjectAccess = (projRows || []).some((p) => p.can_view === true);
+        }
+      }
+      const { data: signedDeals, error: dealErr } = await db
+        .from('deals')
+        .select('id')
+        .eq('lead_id', lead.id)
+        .eq('status', 'SIGNED');
+      if (dealErr) throw new Error(`Signed deal lookup failed: ${dealErr.message}`);
+      hasSignedDeal = (signedDeals || []).length > 0;
+    }
+
     for (const rule of (rules || [])) {
       const check = evaluateRuleConditions(rule, event, lead);
       if (!check.matched) {
@@ -311,7 +367,25 @@ export class OutboxWorkerService {
         });
         continue;
       }
-      // Unsupported action throws OutboxPermanentError -> NEVER recorded as EXECUTED
+      if (!SUPPORTED_RULE_ACTIONS.has(rule.action_type)) {
+        // Unsupported action throws OutboxPermanentError -> NEVER recorded as EXECUTED
+        buildRuleActionEffects(rule, event, lead, tasks, notifications);
+      }
+      const actionCheck = checkRuleActionAvailability(rule, lead, {
+        responsibleUser,
+        hasProjectAccess,
+        hasSignedDeal,
+        requireOpen
+      });
+      if (!actionCheck.available) {
+        ruleExecutions.push({
+          rule_id: rule.id,
+          event_key: event.idempotency_key,
+          status: 'SKIPPED',
+          error_message: actionCheck.reason
+        });
+        continue;
+      }
       buildRuleActionEffects(rule, event, lead, tasks, notifications);
       ruleExecutions.push({
         rule_id: rule.id,
@@ -348,6 +422,27 @@ export class OutboxWorkerService {
     }
     if (applyRes?.ok === false && applyRes?.code === 'LEASE_LOST') {
       throw new OutboxLeaseLostError();
+    }
+
+    if (applyRes?.ok === true && applyRes?.skipped === true && ruleExecutions.length > 0) {
+      const skippedExecs = ruleExecutions.map((rx) => ({
+        ...rx,
+        status: 'SKIPPED',
+        error_message: rx.status === 'EXECUTED' ? (applyRes.reason || 'EFFECT_SKIPPED') : rx.error_message
+      }));
+      const { error: skipLogErr } = await db.rpc('fn_apply_outbox_effect', {
+        p_event_id: event.id,
+        p_lease_token: event.lease_token,
+        p_expected_lead_id: lead.id,
+        p_expected_assigned_user_id: null,
+        p_require_open: false,
+        p_tasks: [],
+        p_notifications: [],
+        p_rule_executions: skippedExecs
+      });
+      if (skipLogErr) {
+        throw new Error(`Skipped rule execution log failed: ${skipLogErr.message}`);
+      }
     }
 
     if (injectFault === 'AFTER_EFFECT_BEFORE_DONE') {

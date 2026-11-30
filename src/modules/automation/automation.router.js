@@ -470,18 +470,97 @@ router.post('/crm-rules/:id/preview', protect, restrictTo('ADMIN', 'DIRECTOR'), 
       });
     }
 
-    let query = db
+    const PREVIEW_BATCH_SIZE = 200;
+    const requestedMax = Number(req.body?.maxLeads);
+    const maxEvaluate = Number.isInteger(requestedMax) && requestedMax >= 1
+      ? Math.min(requestedMax, 1000)
+      : 1000;
+
+    let countQuery = db
       .from('leads')
-      .select('id, full_name, stage, status, source, source_code, budget_max_minor, interested_project_id, responsible_user_id')
-      .is('archived_at', null)
-      .limit(200);
+      .select('id', { count: 'exact', head: true })
+      .is('archived_at', null);
     if (rule.project_id) {
-      query = query.eq('interested_project_id', rule.project_id);
+      countQuery = countQuery.eq('interested_project_id', rule.project_id);
     } else if (!scope.allProjects) {
-      query = query.in('interested_project_id', [...scope.allowedProjectIds]);
+      countQuery = countQuery.in('interested_project_id', [...scope.allowedProjectIds]);
     }
-    const { data: leads, error: leadsErr } = await query;
-    if (leadsErr) throw leadsErr;
+    const { count: totalCountRaw, error: countErr } = await countQuery;
+    if (countErr) throw countErr;
+
+    const evaluatedLeads = [];
+    let lastId = 0;
+    while (evaluatedLeads.length < maxEvaluate) {
+      const remaining = maxEvaluate - evaluatedLeads.length;
+      const batchLimit = Math.min(PREVIEW_BATCH_SIZE, remaining);
+      let batchQuery = db
+        .from('leads')
+        .select('id, full_name, stage, status, source, source_code, budget_max_minor, interested_project_id, responsible_user_id, archived_at')
+        .is('archived_at', null)
+        .gt('id', lastId)
+        .order('id', { ascending: true })
+        .limit(batchLimit);
+      if (rule.project_id) {
+        batchQuery = batchQuery.eq('interested_project_id', rule.project_id);
+      } else if (!scope.allProjects) {
+        batchQuery = batchQuery.in('interested_project_id', [...scope.allowedProjectIds]);
+      }
+      const { data: batch, error: batchErr } = await batchQuery;
+      if (batchErr) throw batchErr;
+      if (!batch || batch.length === 0) break;
+      evaluatedLeads.push(...batch);
+      lastId = Number(batch[batch.length - 1].id);
+      if (batch.length < batchLimit) break;
+    }
+
+    const total = typeof totalCountRaw === 'number' ? totalCountRaw : evaluatedLeads.length;
+    const evaluated = evaluatedLeads.length;
+    const truncated = evaluated < total;
+    const mode = truncated ? 'SAMPLE' : 'FULL';
+
+    // Batch-load recipient users, project access & signed deals to mirror OutboxWorkerService + fn_apply_outbox_effect
+    const userIds = [...new Set(evaluatedLeads.map((l) => l.responsible_user_id).filter(Boolean))];
+    const leadIds = evaluatedLeads.map((l) => l.id);
+
+    const userMap = new Map();
+    if (userIds.length > 0) {
+      const { data: usersData, error: usersErr } = await db
+        .from('users')
+        .select('id, is_active, all_projects_access')
+        .in('id', userIds);
+      if (usersErr) throw usersErr;
+      for (const u of (usersData || [])) {
+        userMap.set(Number(u.id), u);
+      }
+    }
+
+    const accessSet = new Set();
+    if (userIds.length > 0) {
+      const { data: accessRows, error: accessErr } = await db
+        .from('user_project_access')
+        .select('user_id, project_id, can_view')
+        .in('user_id', userIds);
+      if (accessErr) throw accessErr;
+      for (const a of (accessRows || [])) {
+        if (a.can_view === true) {
+          accessSet.add(`${a.user_id}:${a.project_id}`);
+        }
+      }
+    }
+
+    const signedLeadIds = new Set();
+    for (let i = 0; i < leadIds.length; i += 200) {
+      const chunk = leadIds.slice(i, i + 200);
+      const { data: dealRows, error: dealErr } = await db
+        .from('deals')
+        .select('lead_id, status')
+        .in('lead_id', chunk)
+        .eq('status', 'SIGNED');
+      if (dealErr) throw dealErr;
+      for (const d of (dealRows || [])) {
+        signedLeadIds.add(Number(d.lead_id));
+      }
+    }
 
     const simulatedEvent = {
       event_type: rule.event_type,
@@ -491,15 +570,26 @@ router.post('/crm-rules/:id/preview', protect, restrictTo('ADMIN', 'DIRECTOR'), 
     const matchedLeadIds = [];
     const skipReasons = {};
     const missingEventFields = new Set();
+    const requireOpen = rule.event_type !== 'LEAD_LOST';
 
-    for (const lead of (leads || [])) {
+    for (const lead of evaluatedLeads) {
       const condRes = evaluateRuleConditions(rule, simulatedEvent, lead, { isPreview: true });
       if (!condRes.matched) {
         skipReasons[condRes.reason] = (skipReasons[condRes.reason] || 0) + 1;
         if (condRes.missingField) missingEventFields.add(condRes.missingField);
         continue;
       }
-      const actionRes = checkRuleActionAvailability(rule, lead);
+      const responsibleUser = lead.responsible_user_id ? (userMap.get(Number(lead.responsible_user_id)) || null) : null;
+      const hasProjectAccess = Boolean(
+        responsibleUser?.all_projects_access ||
+        (lead.responsible_user_id && lead.interested_project_id && accessSet.has(`${lead.responsible_user_id}:${lead.interested_project_id}`))
+      );
+      const actionRes = checkRuleActionAvailability(rule, lead, {
+        responsibleUser,
+        hasProjectAccess,
+        hasSignedDeal: signedLeadIds.has(Number(lead.id)),
+        requireOpen
+      });
       if (!actionRes.available) {
         skipReasons[actionRes.reason] = (skipReasons[actionRes.reason] || 0) + 1;
         continue;
@@ -516,12 +606,20 @@ router.post('/crm-rules/:id/preview', protect, restrictTo('ADMIN', 'DIRECTOR'), 
         dryRun: true,
         sideEffects: 'NONE',
         previewScope: 'CURRENT_LEADS_AND_SIMULATED_EVENT',
-        totalEvaluated: (leads || []).length,
-        estimatedAffectedCount: matchedLeadIds.length,
-        wouldSkipCount: (leads || []).length - matchedLeadIds.length,
+        mode,
+        total,
+        evaluated,
+        truncated,
+        totalEvaluated: evaluated,
+        matchedInSample: matchedLeadIds.length,
+        estimatedAffectedCount: truncated ? null : matchedLeadIds.length,
+        wouldSkipCount: evaluated - matchedLeadIds.length,
         skipReasons,
         missingEventFields: [...missingEventFields],
-        sampleLeadIds: matchedLeadIds.slice(0, 10)
+        sampleLeadIds: matchedLeadIds.slice(0, 10),
+        warning: truncated
+          ? `Режим выборки (SAMPLE): проверено ${evaluated} из ${total} лидов. Совпадения в выборке (${matchedLeadIds.length}) не являются полным итогом.`
+          : null
       }
     });
   } catch (err) { next(err); }
@@ -529,6 +627,25 @@ router.post('/crm-rules/:id/preview', protect, restrictTo('ADMIN', 'DIRECTOR'), 
 
 router.patch('/crm-rules/:id/toggle', protect, restrictTo('ADMIN', 'DIRECTOR'), async (req, res, next) => {
   try {
+    if (typeof req.body?.is_enabled !== 'boolean') {
+      return res.status(400).json({
+        status: 'error',
+        code: 'VALIDATION_ERROR',
+        message: 'Поле is_enabled должно быть явным логическим значением (boolean)'
+      });
+    }
+    const rawVersion = req.body?.expected_version;
+    const expectedVersion = typeof rawVersion === 'boolean' || rawVersion === null || rawVersion === undefined || rawVersion === ''
+      ? NaN
+      : Number(rawVersion);
+    if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+      return res.status(400).json({
+        status: 'error',
+        code: 'VERSION_REQUIRED',
+        message: 'Поле expected_version обязательно и должно быть положительным целым числом'
+      });
+    }
+
     const db = getSafeDB();
     const { data: existing, error: fetchErr } = await db
       .from('crm_automation_rules')
@@ -547,10 +664,7 @@ router.patch('/crm-rules/:id/toggle', protect, restrictTo('ADMIN', 'DIRECTOR'), 
       });
     }
 
-    const expectedVersion = req.body?.expected_version !== undefined
-      ? Number(req.body.expected_version)
-      : Number(existing.version || 1);
-    if (!Number.isInteger(expectedVersion) || expectedVersion !== Number(existing.version || 1)) {
+    if (expectedVersion !== Number(existing.version || 1)) {
       return res.status(409).json({
         status: 'error',
         code: 'VERSION_CONFLICT',
@@ -558,9 +672,9 @@ router.patch('/crm-rules/:id/toggle', protect, restrictTo('ADMIN', 'DIRECTOR'), 
       });
     }
 
-    const nextEnabled = typeof req.body?.is_enabled === 'boolean' ? req.body.is_enabled : !existing.is_enabled;
+    const nextEnabled = req.body.is_enabled;
     if (nextEnabled) {
-      const check = validateCrmRulePayload(existing);
+      const check = validateCrmRulePayload(existing, { allowExtraTopLevelKeys: true });
       if (!check.valid) {
         return res.status(400).json({
           status: 'error',

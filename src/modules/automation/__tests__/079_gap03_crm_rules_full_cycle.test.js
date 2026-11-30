@@ -13,12 +13,13 @@ const mockState = vi.hoisted(() => ({
 function createPgliteAdapter(db) {
   return {
     from(table) {
-      const state = { table, cols: '*', filters: [], inFilters: [], isNullCols: [], orderCol: null, orderAsc: true, limitVal: null, singleMode: null, insertRows: null, updateData: null };
+      const state = { table, cols: '*', selectOpts: {}, filters: [], inFilters: [], isNullCols: [], orderCol: null, orderAsc: true, limitVal: null, singleMode: null, insertRows: null, updateData: null };
       const builder = {
-        select(cols = '*') { state.cols = cols; return builder; },
+        select(cols = '*', opts = {}) { state.cols = cols; state.selectOpts = opts || {}; return builder; },
         insert(rows) { state.insertRows = Array.isArray(rows) ? rows : [rows]; return builder; },
         update(data) { state.updateData = data; return builder; },
         eq(col, val) { state.filters.push({ op: '=', col, val }); return builder; },
+        gt(col, val) { state.filters.push({ op: '>', col, val }); return builder; },
         in(col, vals) { state.inFilters.push({ col, vals }); return builder; },
         is(col, val) { if (val === null) state.isNullCols.push(col); return builder; },
         order(col, { ascending = true } = {}) { state.orderCol = col; state.orderAsc = ascending; return builder; },
@@ -62,6 +63,11 @@ function createPgliteAdapter(db) {
               const res = await db.query(`UPDATE public.${state.table} SET ${setParts.join(', ')} ${whereSql} RETURNING *`, params);
               const out = state.singleMode ? (res.rows[0] || null) : res.rows;
               return resolve({ data: out, error: null });
+            }
+
+            if (state.selectOpts?.count === 'exact' && state.selectOpts?.head) {
+              const countRes = await db.query(`SELECT COUNT(*)::int AS c FROM public.${state.table} ${whereSql}`, params);
+              return resolve({ data: null, count: countRes.rows[0].c, error: null });
             }
 
             const orderSql = state.orderCol ? `ORDER BY ${state.orderCol} ${state.orderAsc ? 'ASC' : 'DESC'}` : '';
