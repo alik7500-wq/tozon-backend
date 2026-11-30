@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-02A.2` — Рабочее продление lease (`fn_renew_call_ai_lease`, heartbeat с отменой `AbortController` без гарантии остановки/списания у внешнего провайдера, очистка таймеров во всех исходах) и согласованный порядок блокировок / авторитетная проверка прав в БД (`082_gap02a_2_call_ai_lease_and_lock_order.sql`)
-- **Статус:** `DONE` (`082_gap02a_2_lease_and_locks.test.js` 3/3 + `081_gap02a_1_call_ai_hardening.test.js` 5/5 + `080_gap02a_call_ai_queue.test.js` 4/4 + `moizvonki.test.js` 7/7 + `076_gap08_task_due_time.test.js` 4/4 + `070_r09_1_consistency.test.js` 6/6 = 29/29 `PASS` в PGlite/моках; 2-процессная проверка на реальном PostgreSQL, живой Moizvonki, OpenAI и RU/TJ выборка `A49` — `NOT_RUN` / `BLOCKED`)
+- **ID задачи:** `GAP-02B` — Интерфейс ИИ-анализа звонков в карточке лида (`CallAiTab.jsx`, `LeadDrawer.jsx`, `F-20` / `A48`): честные статусы, постановка только по реальному звонку с устойчивым `idempotency_key`, интерактивные ссылки `fragment_ref`, `uncertainties`/`limitations_json`, редактируемая форма подтверждения задачи по GAP-08 (`Asia/Dushanbe`), безопасный polling и защита от устаревших ответов/403
+- **Статус:** `DONE` (`CallAiTab.test.jsx` 4/4 + `TasksPageDueTime.test.jsx` 3/3 + `CrmRulesPanel.test.jsx` 2/2 = 9/9 `PASS` в jsdom + `vite build` `PASS`; backend SHA `0643ab8f6a455396eec08ded43afa6121e73497a` не изменялся; живая приёмка `GAP-02C` с реальными звонками и RU/TJ выборкой `A49` — `NOT_RUN` / `BLOCKED`)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
