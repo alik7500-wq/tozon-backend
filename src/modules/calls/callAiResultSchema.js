@@ -174,14 +174,70 @@ export const CALL_AI_JSON_SCHEMA = {
   }
 };
 
-export function validateCallAiResult(raw) {
+function invalidOutputError(message) {
+  const err = new Error(message);
+  err.code = 'INVALID_AI_OUTPUT';
+  err.kind = 'PERMANENT';
+  return err;
+}
+
+export function validateCallAiResult(raw, { transcriptSegments = null, audioDurationSeconds = null } = {}) {
   const parsed = CallAiStructuredOutputSchema.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    const err = new Error(`Невалидная структура ответа ИИ: ${issue?.path?.join('.') || 'root'} (${issue?.message || 'schema mismatch'})`);
-    err.code = 'INVALID_AI_OUTPUT';
-    err.kind = 'PERMANENT';
-    throw err;
+    throw invalidOutputError(`Невалидная структура ответа ИИ: ${issue?.path?.join('.') || 'root'} (${issue?.message || 'schema mismatch'})`);
   }
-  return parsed.data;
+
+  const data = parsed.data;
+  const fragmentIds = new Set();
+  let prevStart = -1;
+
+  for (const frag of data.fragments) {
+    if (fragmentIds.has(frag.ref_id)) {
+      throw invalidOutputError(`Дублирующийся ref_id фрагмента: ${frag.ref_id}`);
+    }
+    fragmentIds.add(frag.ref_id);
+
+    if (frag.start_sec !== null && frag.end_sec !== null) {
+      if (frag.end_sec < frag.start_sec) {
+        throw invalidOutputError(`Некорректные границы времени фрагмента ${frag.ref_id}`);
+      }
+      if (frag.start_sec < prevStart) {
+        throw invalidOutputError(`Нарушен порядок времени фрагмента ${frag.ref_id}`);
+      }
+      prevStart = frag.start_sec;
+    }
+    if (
+      typeof audioDurationSeconds === 'number' &&
+      Number.isFinite(audioDurationSeconds) &&
+      frag.end_sec !== null &&
+      frag.end_sec > audioDurationSeconds + 1
+    ) {
+      throw invalidOutputError(`Время фрагмента ${frag.ref_id} выходит за длительность аудио`);
+    }
+  }
+
+  if (Array.isArray(transcriptSegments) && transcriptSegments.length > 0) {
+    const segIds = new Set(transcriptSegments.map((s) => s.ref_id));
+    for (const frag of data.fragments) {
+      if (!segIds.has(frag.ref_id)) {
+        throw invalidOutputError(`Фрагмент ${frag.ref_id} отсутствует в реальных сегментах расшифровки`);
+      }
+    }
+  }
+
+  const assertRefExists = (refId, area) => {
+    if (refId !== null && refId !== undefined && !fragmentIds.has(refId)) {
+      throw invalidOutputError(`Несуществующая ссылка fragment_ref (${refId}) в разделе ${area}`);
+    }
+  };
+
+  for (const n of data.needs) assertRefExists(n.fragment_ref, 'needs');
+  for (const a of data.agreements) assertRefExists(a.fragment_ref, 'agreements');
+  for (const o of data.objections) assertRefExists(o.fragment_ref, 'objections');
+  if (data.suggested_next_step) assertRefExists(data.suggested_next_step.fragment_ref, 'suggested_next_step');
+  for (const c of data.checklist) assertRefExists(c.fragment_ref, 'checklist');
+  for (const u of data.uncertainties) assertRefExists(u.fragment_ref, 'uncertainties');
+
+  return data;
 }

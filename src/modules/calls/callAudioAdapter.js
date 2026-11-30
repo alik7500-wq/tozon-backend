@@ -65,6 +65,58 @@ export function validateSafeRecordingUrl(rawUrl, { allowedHosts = getAllowedHost
   return url;
 }
 
+async function releaseResponseBody(response) {
+  try {
+    if (response?.body && typeof response.body.cancel === 'function') {
+      await response.body.cancel();
+    }
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+async function readBoundedStream(response, maxBytes, abortController) {
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => {});
+          abortController.abort();
+          const err = new Error(`Размер аудиозаписи превышает лимит (${maxBytes} байт)`);
+          err.code = 'AUDIO_TOO_LARGE';
+          err.kind = 'PERMANENT';
+          throw err;
+        }
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks, totalBytes);
+    } catch (err) {
+      await reader.cancel().catch(() => {});
+      abortController.abort();
+      throw err;
+    }
+  }
+
+  // Fallback for mock responses that only implement arrayBuffer()
+  const arrayBuf = await response.arrayBuffer();
+  const buffer = Buffer.from(arrayBuf);
+  if (buffer.byteLength > maxBytes) {
+    abortController.abort();
+    const err = new Error(`Размер аудиозаписи превышает лимит (${maxBytes} байт)`);
+    err.code = 'AUDIO_TOO_LARGE';
+    err.kind = 'PERMANENT';
+    throw err;
+  }
+  return buffer;
+}
+
 export async function fetchVerifiedCallRecording({
   recordingUrl,
   durationSeconds = null,
@@ -92,15 +144,18 @@ export async function fetchVerifiedCallRecording({
   }
 
   const safeUrl = validateSafeRecordingUrl(recordingUrl, { allowedHosts });
+  const abortController = new AbortController();
+  const timeoutId = setTimeout(() => abortController.abort(new Error('Audio download timeout')), timeoutMs);
 
   let response;
   try {
     response = await fetcher(safeUrl.href, {
       method: 'GET',
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs)
+      signal: abortController.signal
     });
   } catch (e) {
+    clearTimeout(timeoutId);
     const isRedirect = String(e?.message || '').toLowerCase().includes('redirect');
     const err = new Error(isRedirect ? 'Редирект при загрузке записи запрещён' : 'Ошибка или таймаут загрузки аудиозаписи');
     err.code = isRedirect ? 'AUDIO_UNSAFE_URL' : 'AUDIO_DOWNLOAD_ERROR';
@@ -108,61 +163,66 @@ export async function fetchVerifiedCallRecording({
     throw err;
   }
 
-  if (response.status >= 300 && response.status < 400) {
-    const err = new Error('Редирект при загрузке записи запрещён');
-    err.code = 'AUDIO_UNSAFE_URL';
-    err.kind = 'PERMANENT';
-    throw err;
-  }
+  try {
+    if (response.status >= 300 && response.status < 400) {
+      await releaseResponseBody(response);
+      abortController.abort();
+      const err = new Error('Редирект при загрузке записи запрещён');
+      err.code = 'AUDIO_UNSAFE_URL';
+      err.kind = 'PERMANENT';
+      throw err;
+    }
 
-  if (!response.ok) {
-    const err = new Error(`Не удалось скачать аудиозапись (HTTP ${response.status})`);
-    err.code = 'AUDIO_DOWNLOAD_ERROR';
-    err.kind = response.status >= 500 || response.status === 429 ? 'TRANSIENT' : 'PERMANENT';
-    throw err;
-  }
+    if (!response.ok) {
+      await releaseResponseBody(response);
+      abortController.abort();
+      const err = new Error(`Не удалось скачать аудиозапись (HTTP ${response.status})`);
+      err.code = 'AUDIO_DOWNLOAD_ERROR';
+      err.kind = response.status >= 500 || response.status === 429 ? 'TRANSIENT' : 'PERMANENT';
+      throw err;
+    }
 
-  const contentTypeRaw = String(response.headers?.get?.('content-type') || '').split(';')[0].trim().toLowerCase();
-  const pathLower = safeUrl.pathname.toLowerCase();
-  const matchedExt = [...ALLOWED_EXTENSIONS].find((ext) => pathLower.endsWith(ext)) || null;
-  let ext = ALLOWED_AUDIO_MIMES.get(contentTypeRaw) || null;
-  if (!ext && contentTypeRaw === 'application/octet-stream' && matchedExt) {
-    ext = matchedExt;
-  }
-  if (!ext) {
-    const err = new Error(`Неподдерживаемый формат аудио: ${contentTypeRaw || 'unknown'}`);
-    err.code = 'AUDIO_UNSUPPORTED_FORMAT';
-    err.kind = 'PERMANENT';
-    throw err;
-  }
+    const contentTypeRaw = String(response.headers?.get?.('content-type') || '').split(';')[0].trim().toLowerCase();
+    const pathLower = safeUrl.pathname.toLowerCase();
+    const matchedExt = [...ALLOWED_EXTENSIONS].find((ext) => pathLower.endsWith(ext)) || null;
+    let ext = ALLOWED_AUDIO_MIMES.get(contentTypeRaw) || null;
+    if (!ext && contentTypeRaw === 'application/octet-stream' && matchedExt) {
+      ext = matchedExt;
+    }
+    if (!ext) {
+      await releaseResponseBody(response);
+      abortController.abort();
+      const err = new Error(`Неподдерживаемый формат аудио: ${contentTypeRaw || 'unknown'}`);
+      err.code = 'AUDIO_UNSUPPORTED_FORMAT';
+      err.kind = 'PERMANENT';
+      throw err;
+    }
 
-  const contentLenHeader = Number(response.headers?.get?.('content-length') || 0);
-  if (Number.isFinite(contentLenHeader) && contentLenHeader > maxBytes) {
-    const err = new Error(`Размер аудиозаписи превышает лимит (${maxBytes} байт)`);
-    err.code = 'AUDIO_TOO_LARGE';
-    err.kind = 'PERMANENT';
-    throw err;
-  }
+    const contentLenHeader = Number(response.headers?.get?.('content-length') || 0);
+    if (Number.isFinite(contentLenHeader) && contentLenHeader > maxBytes) {
+      await releaseResponseBody(response);
+      abortController.abort();
+      const err = new Error(`Размер аудиозаписи превышает лимит (${maxBytes} байт)`);
+      err.code = 'AUDIO_TOO_LARGE';
+      err.kind = 'PERMANENT';
+      throw err;
+    }
 
-  const arrayBuf = await response.arrayBuffer();
-  const buffer = Buffer.from(arrayBuf);
-  if (buffer.byteLength === 0) {
-    const err = new Error('Пустой файл аудиозаписи');
-    err.code = 'NO_RECORDING';
-    err.kind = 'PERMANENT';
-    throw err;
-  }
-  if (buffer.byteLength > maxBytes) {
-    const err = new Error(`Размер аудиозаписи превышает лимит (${maxBytes} байт)`);
-    err.code = 'AUDIO_TOO_LARGE';
-    err.kind = 'PERMANENT';
-    throw err;
-  }
+    const buffer = await readBoundedStream(response, maxBytes, abortController);
+    if (buffer.byteLength === 0) {
+      const err = new Error('Пустой файл аудиозаписи');
+      err.code = 'NO_RECORDING';
+      err.kind = 'PERMANENT';
+      throw err;
+    }
 
-  return {
-    buffer,
-    contentType: contentTypeRaw || 'audio/mpeg',
-    byteLength: buffer.byteLength,
-    filename: `call${ext}`
-  };
+    return {
+      buffer,
+      contentType: contentTypeRaw || 'audio/mpeg',
+      byteLength: buffer.byteLength,
+      filename: `call${ext}`
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }

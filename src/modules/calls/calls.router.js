@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { protect, restrictTo, checkPermission } from '../../middleware/auth.middleware.js';
@@ -6,9 +7,23 @@ import { AppError } from '../../shared/errors/errorHandler.js';
 import { parseRequiredBigInt } from '../../utils/idNormalizer.js';
 import { settings, identity, request, history, phone, privileged } from './moizvonki.js';
 import { getServiceDB, getDB } from '../../db/connection.js';
-import { TasksRepository } from '../tasks/tasks.repository.js';
+import { normalizeTaskDueFields } from '../tasks/tasks.repository.js';
 import { isCallAiConfigured } from './callAiResultSchema.js';
 import { CallAiWorkerService } from './callAiWorker.service.js';
+
+const ALLOWED_CONFIRM_TASK_TYPES = new Set(['CALL', 'MEETING', 'SHOWING', 'FOLLOW_UP', 'OTHER']);
+
+function computeEnqueueFingerprint({ actorUserId, leadId, externalCallId, communicationId }) {
+  return crypto
+    .createHash('sha256')
+    .update(JSON.stringify({
+      actor_user_id: Number(actorUserId),
+      lead_id: Number(leadId),
+      external_call_id: externalCallId || null,
+      communication_id: communicationId ? Number(communicationId) : null
+    }))
+    .digest('hex');
+}
 
 const getSafeDB = () => {
   try { return getServiceDB(); } catch { return getDB(); }
@@ -178,6 +193,35 @@ router.post('/leads/:id/ai-analyses', async (req, res, next) => {
       }
     }
 
+    const requestFingerprint = computeEnqueueFingerprint({
+      actorUserId: req.user.id,
+      leadId: lead.id,
+      externalCallId,
+      communicationId
+    });
+    const rawKey = req.body?.idempotency_key ? String(req.body.idempotency_key).trim() : null;
+
+    if (rawKey) {
+      const { data: existingByKey, error: keyErr } = await db
+        .from('call_ai_analyses')
+        .select('*')
+        .eq('idempotency_key', rawKey)
+        .maybeSingle();
+      if (keyErr) throw keyErr;
+      if (existingByKey) {
+        // Verify access to the ACTUAL analysis.lead_id before returning anything!
+        await accessibleLeadById(req, existingByKey.lead_id, true);
+        if (existingByKey.request_fingerprint && existingByKey.request_fingerprint !== requestFingerprint) {
+          return res.status(409).json({
+            status: 'error',
+            code: 'IDEMPOTENCY_CONFLICT',
+            message: 'Ключ идемпотентности уже использован для другого запроса анализа'
+          });
+        }
+        return res.status(200).json({ status: 'success', data: { analysis: existingByKey, alreadyQueued: true } });
+      }
+    }
+
     // Deduplicate active or already-completed analyses for the same call/communication
     if (externalCallId) {
       const { data: existing } = await db
@@ -217,9 +261,7 @@ router.post('/leads/:id/ai-analyses', async (req, res, next) => {
 
     const status = !aiConfigured ? 'NOT_CONFIGURED' : !hasVerifiedRecording ? 'NO_RECORDING' : 'QUEUED';
     const errorCode = status === 'NOT_CONFIGURED' ? 'NOT_CONFIGURED' : status === 'NO_RECORDING' ? 'NO_RECORDING' : null;
-    const idempotencyKey = req.body?.idempotency_key
-      ? String(req.body.idempotency_key).trim()
-      : `ai_call_${lead.id}_${externalCallId || communicationId || Date.now()}`;
+    const idempotencyKey = rawKey || `ai_call_${lead.id}_${externalCallId || communicationId || Date.now()}`;
 
     const { data, error } = await db
       .from('call_ai_analyses')
@@ -229,6 +271,7 @@ router.post('/leads/:id/ai-analyses', async (req, res, next) => {
         communication_id: communicationId,
         external_call_id: externalCallId,
         requested_by: req.user.id,
+        request_fingerprint: requestFingerprint,
         status,
         error_code: errorCode,
         checklist_version: 'v1.0',
@@ -239,13 +282,45 @@ router.post('/leads/:id/ai-analyses', async (req, res, next) => {
 
     if (error) {
       if (error.code === '23505') {
-        const { data: dup } = await db
+        const { data: dupByKey } = await db
           .from('call_ai_analyses')
           .select('*')
           .eq('idempotency_key', idempotencyKey)
           .maybeSingle();
-        if (dup) {
-          return res.status(200).json({ status: 'success', data: { analysis: dup, alreadyQueued: true } });
+        if (dupByKey) {
+          await accessibleLeadById(req, dupByKey.lead_id, true);
+          if (dupByKey.request_fingerprint && dupByKey.request_fingerprint !== requestFingerprint) {
+            return res.status(409).json({
+              status: 'error',
+              code: 'IDEMPOTENCY_CONFLICT',
+              message: 'Ключ идемпотентности уже использован для другого запроса анализа'
+            });
+          }
+          return res.status(200).json({ status: 'success', data: { analysis: dupByKey, alreadyQueued: true } });
+        }
+        if (externalCallId) {
+          const { data: dupCall } = await db
+            .from('call_ai_analyses')
+            .select('*')
+            .eq('lead_id', lead.id)
+            .eq('external_call_id', externalCallId)
+            .in('status', ['QUEUED', 'PROCESSING', 'READY'])
+            .maybeSingle();
+          if (dupCall) {
+            return res.status(200).json({ status: 'success', data: { analysis: dupCall, alreadyQueued: true } });
+          }
+        }
+        if (communicationId) {
+          const { data: dupComm } = await db
+            .from('call_ai_analyses')
+            .select('*')
+            .eq('lead_id', lead.id)
+            .eq('communication_id', communicationId)
+            .in('status', ['QUEUED', 'PROCESSING', 'READY'])
+            .maybeSingle();
+          if (dupComm) {
+            return res.status(200).json({ status: 'success', data: { analysis: dupComm, alreadyQueued: true } });
+          }
         }
       }
       throw error;
@@ -300,53 +375,72 @@ router.post('/ai-analyses/:analysisId/confirm-task', async (req, res, next) => {
     if (error) throw error;
     if (!analysis) throw new AppError('Анализ не найден', 404);
 
-    // Re-verify lead, project, and write permissions before confirming recommendation
+    // Pre-check lead, project, and write permissions before task validation/RPC
     const lead = await accessibleLeadById(req, analysis.lead_id, true);
 
-    if (analysis.status !== 'READY') {
-      throw new AppError('Подтверждение задачи доступно только для завершённого анализа (READY)', 400);
+    const taskType = String(req.body?.type || analysis.suggested_next_step_json?.type || 'CALL').trim().toUpperCase();
+    if (!ALLOWED_CONFIRM_TASK_TYPES.has(taskType)) {
+      throw new AppError(`Недопустимый тип задачи: ${taskType}`, 400);
     }
 
-    if (analysis.confirmed_task_id) {
-      return res.json({ status: 'success', data: { analysis, alreadyConfirmed: true } });
+    const title = String(
+      req.body?.title || analysis.suggested_next_step_json?.title || `Следующий шаг по ИИ-анализу: ${lead.full_name}`
+    ).trim();
+    if (!title) {
+      throw new AppError('Укажите заголовок задачи', 400);
     }
 
-    const task = await TasksRepository.create({
-      lead_id: lead.id,
-      assigned_user_id: lead.responsible_user_id || req.user.id,
-      created_by: req.user.id,
-      type: req.body?.type || analysis.suggested_next_step_json?.type || 'CALL',
-      title: req.body?.title || analysis.suggested_next_step_json?.title || `Следующий шаг по ИИ-анализу: ${lead.full_name}`,
-      due_at: req.body?.due_at || new Date(Date.now() + 2 * 3600000).toISOString(),
-      due_date_only: false,
-      timezone: 'Asia/Dushanbe',
-      rule_key: 'AI_CONFIRMED_STEP',
-      idempotency_key: `ai_task_${analysis.id}`
+    const hasExplicitDueInput =
+      req.body?.due_at !== undefined || req.body?.due_date !== undefined || req.body?.due_date_only !== undefined;
+    const normalizedDue = normalizeTaskDueFields(
+      hasExplicitDueInput
+        ? {
+            due_at: req.body?.due_at,
+            due_date: req.body?.due_date,
+            due_date_only: req.body?.due_date_only,
+            timezone: req.body?.timezone || 'Asia/Dushanbe'
+          }
+        : {
+            due_at: new Date(Date.now() + 2 * 3600000).toISOString(),
+            due_date_only: false,
+            timezone: 'Asia/Dushanbe'
+          },
+      null,
+      { isCreate: true }
+    );
+
+    const isGlobalAdmin = req.user?.role === 'ADMIN' && req.user?.all_projects_access !== false;
+    const { data: rpcRes, error: rpcErr } = await db.rpc('fn_confirm_call_ai_task', {
+      p_analysis_id: analysisId,
+      p_actor_user_id: Number(req.user.id),
+      p_actor_role: String(req.user.role || ''),
+      p_actor_all_projects: isGlobalAdmin || req.user?.all_projects_access === true,
+      p_task_type: taskType,
+      p_title: title,
+      p_due_at: normalizedDue.due_at,
+      p_due_date: normalizedDue.due_date,
+      p_due_date_only: normalizedDue.due_date_only,
+      p_timezone: normalizedDue.timezone || 'Asia/Dushanbe'
     });
 
-    const { data: updated } = await db
-      .from('call_ai_analyses')
-      .update({
-        confirmed_task_id: task.id,
-        confirmed_by: req.user.id,
-        confirmed_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', analysis.id)
-      .is('confirmed_task_id', null)
-      .select()
-      .maybeSingle();
-
-    if (!updated) {
-      const { data: latest } = await db
-        .from('call_ai_analyses')
-        .select('*')
-        .eq('id', analysis.id)
-        .maybeSingle();
-      return res.status(200).json({ status: 'success', data: { analysis: latest || analysis, alreadyConfirmed: true } });
+    if (rpcErr) {
+      throw new AppError(`Ошибка подтверждения задачи: ${rpcErr.message}`, 500);
+    }
+    if (!rpcRes || rpcRes.ok === false) {
+      throw new AppError(rpcRes?.message || 'Не удалось подтвердить задачу', rpcRes?.status || 400);
     }
 
-    res.status(201).json({ status: 'success', data: { task, analysis: updated, analysisId: analysis.id } });
+    if (rpcRes.already_confirmed) {
+      return res.status(200).json({
+        status: 'success',
+        data: { analysis: rpcRes.analysis, task: rpcRes.task, alreadyConfirmed: true }
+      });
+    }
+
+    res.status(201).json({
+      status: 'success',
+      data: { task: rpcRes.task, analysis: rpcRes.analysis, analysisId: rpcRes.analysis?.id || analysisId }
+    });
   } catch (error) { next(error); }
 });
 

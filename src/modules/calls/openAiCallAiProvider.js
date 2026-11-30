@@ -89,7 +89,7 @@ export function createOpenAiCallAiProvider({
 
       const transcriptText = String(transcription?.text || '').trim();
       const rawSegments = Array.isArray(transcription?.segments) ? transcription.segments : [];
-      const segments = rawSegments.map((seg, idx) => ({
+      let segments = rawSegments.map((seg, idx) => ({
         ref_id: `seg_${idx + 1}`,
         start_sec: typeof seg.start === 'number' ? Number(seg.start.toFixed(2)) : null,
         end_sec: typeof seg.end === 'number' ? Number(seg.end.toFixed(2)) : null,
@@ -110,9 +110,14 @@ export function createOpenAiCallAiProvider({
         throw err;
       }
 
-      const numberedSegments = segments.length > 0
-        ? segments.map((s) => `[${s.ref_id} ${s.start_sec ?? '?'}s-${s.end_sec ?? '?'}s] ${s.text}`).join('\n')
-        : `[seg_1] ${transcriptText}`;
+      // If provider returned no timed segments, create one consistent segment without inventing timestamps
+      if (segments.length === 0) {
+        segments = [{ ref_id: 'seg_1', start_sec: null, end_sec: null, text: transcriptText }];
+      }
+
+      const numberedSegments = segments
+        .map((s) => `[${s.ref_id}${s.start_sec !== null && s.end_sec !== null ? ` ${s.start_sec}s-${s.end_sec}s` : ' без-таймкода'}] ${s.text}`)
+        .join('\n');
 
       let completion;
       try {
@@ -168,7 +173,10 @@ export function createOpenAiCallAiProvider({
         throw err;
       }
 
-      const validated = validateCallAiResult(parsedJson);
+      const validated = validateCallAiResult(parsedJson, {
+        transcriptSegments: segments,
+        audioDurationSeconds: typeof transcription?.duration === 'number' ? transcription.duration : null
+      });
       return {
         modelName: `${transcriptionModel}+${analysisModel}`,
         providerRequestId: completion?.id || transcription?._request_id || null,

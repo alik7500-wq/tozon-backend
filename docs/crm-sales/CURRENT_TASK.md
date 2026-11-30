@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-02A` — Backend очереди ИИ-анализа звонков (`F-20`): миграция `080_gap02a_call_ai_queue.sql`, безопасный аудио-адаптер, OpenAI-адаптер, постоянная очередь с lease/retry/intermediate-save, строгая проверка прав и разовый CLI
-- **Статус:** `DONE` (`080_gap02a_call_ai_queue.test.js` 4/4 + `moizvonki.test.js` 7/7 + `060_crm_sales_completion_foundation.test.js` 1/1 + `077_gap07_compatible_rollback.test.js` 2/2 = 14/14 `PASS` в PGlite/Supertest; реальный PostgreSQL, живой Moizvonki и контрольная выборка RU/TJ (`A49`) — `NOT_RUN` / `BLOCKED`)
+- **ID задачи:** `GAP-02A.1` — Безопасность и завершённость backend ИИ-анализа звонков (`081_gap02a_1_call_ai_hardening.sql`): проверка прав по `idempotency_key` + `request_fingerprint` (`403`/`409`), транзакционная RPC подтверждения задачи (`fn_confirm_call_ai_task`), завершение жизненного цикла lease (`fn_renew_call_ai_lease`, переход зависших последних попыток в `FAILED` / восстановление `ai_completed_at`), потоковое ограничение загрузки аудио и проверка `fragment_ref` по реальным `transcript_segments`
+- **Статус:** `DONE` (`081_gap02a_1_call_ai_hardening.test.js` 5/5 + `080_gap02a_call_ai_queue.test.js` 4/4 + `moizvonki.test.js` 7/7 + `076_gap08_task_due_time.test.js` 4/4 + `060_crm_sales_completion_foundation.test.js` 1/1 + `077_gap07_compatible_rollback.test.js` 2/2 = 23/23 `PASS` в PGlite/Supertest; реальный PostgreSQL/PostgREST, живой Moizvonki, OpenAI и RU/TJ выборка `A49` — `NOT_RUN` / `BLOCKED`)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**

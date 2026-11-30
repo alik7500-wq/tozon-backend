@@ -113,6 +113,17 @@ function createPgliteAdapter(db) {
         );
         return { data: res.rows[0].res, error: null };
       }
+      if (fnName === 'fn_confirm_call_ai_task') {
+        const res = await db.query(
+          `SELECT public.fn_confirm_call_ai_task($1, $2, $3, $4, $5, $6, $7::timestamptz, $8, $9, $10) AS res`,
+          [
+            params.p_analysis_id, params.p_actor_user_id, params.p_actor_role,
+            params.p_actor_all_projects, params.p_task_type, params.p_title,
+            params.p_due_at, params.p_due_date, params.p_due_date_only, params.p_timezone
+          ]
+        );
+        return { data: res.rows[0].res, error: null };
+      }
       if (fnName === 'fn_test_expire_call_ai_lease') {
         await db.query(
           `UPDATE public.call_ai_analyses SET lease_expires_at = NOW() - interval '1 minute' WHERE id = $1`,
@@ -154,20 +165,24 @@ vi.mock('../../leads/leads.repository.js', () => ({
   }
 }));
 
-vi.mock('../../tasks/tasks.repository.js', () => ({
-  TasksRepository: {
-    async create(payload) {
-      const existing = await mockState.db.query(`SELECT * FROM public.tasks WHERE idempotency_key = $1`, [payload.idempotency_key]);
-      if (existing.rows[0]) return existing.rows[0];
-      const res = await mockState.db.query(
-        `INSERT INTO public.tasks (lead_id, assigned_user_id, created_by, type, title, due_date, status, idempotency_key)
-         VALUES ($1, $2, $3, $4, $5, $6, 'OPEN', $7) RETURNING *`,
-        [payload.lead_id, payload.assigned_user_id, payload.created_by, payload.type, payload.title, payload.due_at, payload.idempotency_key]
-      );
-      return res.rows[0];
+vi.mock('../../tasks/tasks.repository.js', async () => {
+  const actual = await vi.importActual('../../tasks/tasks.repository.js');
+  return {
+    ...actual,
+    TasksRepository: {
+      async create(payload) {
+        const existing = await mockState.db.query(`SELECT * FROM public.tasks WHERE idempotency_key = $1`, [payload.idempotency_key]);
+        if (existing.rows[0]) return existing.rows[0];
+        const res = await mockState.db.query(
+          `INSERT INTO public.tasks (lead_id, assigned_user_id, created_by, type, title, due_date, status, idempotency_key)
+           VALUES ($1, $2, $3, $4, $5, $6, 'OPEN', $7) RETURNING *`,
+          [payload.lead_id, payload.assigned_user_id, payload.created_by, payload.type, payload.title, payload.due_at, payload.idempotency_key]
+        );
+        return res.rows[0];
+      }
     }
-  }
-}));
+  };
+});
 
 vi.mock('../moizvonki.js', async () => {
   const actual = await vi.importActual('../moizvonki.js');
@@ -234,7 +249,8 @@ describe('GAP-02A: Call AI Analysis Queue, Security, Adapters & Confirmation (08
       CREATE TABLE public.tasks (
         id BIGSERIAL PRIMARY KEY, lead_id BIGINT REFERENCES public.leads(id), assigned_user_id BIGINT, created_by BIGINT,
         type TEXT NOT NULL DEFAULT 'CALL', priority TEXT DEFAULT 'NORMAL', title TEXT NOT NULL, description TEXT,
-        due_date TEXT, status TEXT NOT NULL DEFAULT 'OPEN', idempotency_key VARCHAR(255) UNIQUE
+        due_at TIMESTAMPTZ, due_date TEXT, due_date_only BOOLEAN DEFAULT FALSE, timezone TEXT DEFAULT 'Asia/Dushanbe',
+        rule_key TEXT, status TEXT NOT NULL DEFAULT 'OPEN', idempotency_key VARCHAR(255) UNIQUE
       );
       CREATE TABLE public.lead_assignment_history (id BIGSERIAL PRIMARY KEY, lead_id BIGINT NOT NULL, to_user_id BIGINT);
       CREATE TABLE public.lead_distribution_settings (id BIGSERIAL PRIMARY KEY, enabled BOOLEAN DEFAULT FALSE);
@@ -244,6 +260,7 @@ describe('GAP-02A: Call AI Analysis Queue, Security, Adapters & Confirmation (08
     await db.exec(readFileSync('src/db/migrations/060_crm_sales_completion_foundation.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/066_user_project_access.sql', 'utf8'));
     await db.exec(readFileSync('src/db/migrations/080_gap02a_call_ai_queue.sql', 'utf8'));
+    await db.exec(readFileSync('src/db/migrations/081_gap02a_1_call_ai_hardening.sql', 'utf8'));
 
     await db.exec(`
       INSERT INTO public.users (id, name, role, all_projects_access) VALUES
@@ -505,12 +522,15 @@ describe('GAP-02A: Call AI Analysis Queue, Security, Adapters & Confirmation (08
       modelName: 'whisper-1+gpt-4o-mini',
       providerRequestId: 'req_saved_once',
       transcriptText: 'Расшифровка',
-      transcriptSegments: [],
+      transcriptSegments: [
+        { ref_id: 'seg_1', start_sec: 0, end_sec: 12.5, text: 'Интересует двушка, но волнует срок сдачи.' },
+        { ref_id: 'seg_2', start_sec: 12.5, end_sec: 25.0, text: 'Отправьте расчёт рассрочки на WhatsApp.' }
+      ],
       structured: VALID_STRUCTURED
     }));
     await CallAiWorkerService.runOnce({
       ignoreEnabled: true,
-      resolveRecording: async () => ({ found: true, recordingUrl: 'https://demo.moizvonki.ru/4.mp3', durationSeconds: 10 }),
+      resolveRecording: async () => ({ found: true, recordingUrl: 'https://demo.moizvonki.ru/4.mp3', durationSeconds: 25 }),
       downloadRecording: async () => ({ buffer: Buffer.from('abc'), contentType: 'audio/mpeg', byteLength: 3, filename: 'call.mp3' }),
       aiProvider: { analyzeCallAudio: aiSpy },
       injectFault: 'AFTER_AI_BEFORE_READY'
@@ -524,7 +544,7 @@ describe('GAP-02A: Call AI Analysis Queue, Security, Adapters & Confirmation (08
     await db.exec(`UPDATE public.call_ai_analyses SET next_retry_at = NOW() - interval '1 second' WHERE id = 4`);
     await CallAiWorkerService.runOnce({
       ignoreEnabled: true,
-      resolveRecording: async () => ({ found: true, recordingUrl: 'https://demo.moizvonki.ru/4.mp3', durationSeconds: 10 }),
+      resolveRecording: async () => ({ found: true, recordingUrl: 'https://demo.moizvonki.ru/4.mp3', durationSeconds: 25 }),
       downloadRecording: async () => ({ buffer: Buffer.from('abc'), contentType: 'audio/mpeg', byteLength: 3, filename: 'call.mp3' }),
       aiProvider: { analyzeCallAudio: aiSpy }
     });
@@ -534,8 +554,9 @@ describe('GAP-02A: Call AI Analysis Queue, Security, Adapters & Confirmation (08
     // 4e. Lease loss before READY -> does not overwrite!
     await db.exec(`INSERT INTO public.call_ai_analyses (id, lead_id, external_call_id, status) VALUES (5, 101, 'c_lease', 'QUEUED')`);
     const leaseRes = await CallAiWorkerService.runOnce({
+      batchSize: 1,
       ignoreEnabled: true,
-      resolveRecording: async () => ({ found: true, recordingUrl: 'https://demo.moizvonki.ru/5.mp3', durationSeconds: 10 }),
+      resolveRecording: async () => ({ found: true, recordingUrl: 'https://demo.moizvonki.ru/5.mp3', durationSeconds: 25 }),
       downloadRecording: async () => ({ buffer: Buffer.from('abc'), contentType: 'audio/mpeg', byteLength: 3, filename: 'call.mp3' }),
       aiProvider: { analyzeCallAudio: aiSpy },
       injectFault: 'EXPIRE_LEASE_BEFORE_READY'

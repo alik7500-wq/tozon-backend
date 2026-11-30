@@ -73,13 +73,17 @@ export async function defaultResolveVerifiedRecording(db, analysis) {
 }
 
 function buildCompletionPayload(resultPayload, audioMeta) {
-  const structured = validateCallAiResult(resultPayload.structured);
+  const transcriptSegments = resultPayload.transcriptSegments || [];
+  const structured = validateCallAiResult(resultPayload.structured, {
+    transcriptSegments,
+    audioDurationSeconds: audioMeta?.duration_seconds ?? resultPayload.audioMeta?.duration_seconds ?? null
+  });
   return {
     model_name: resultPayload.modelName || null,
     provider_request_id: resultPayload.providerRequestId || null,
     summary: structured.summary,
     transcript_text: resultPayload.transcriptText,
-    transcript_segments_json: resultPayload.transcriptSegments || [],
+    transcript_segments_json: transcriptSegments,
     needs_json: structured.needs,
     agreements_json: structured.agreements,
     objections_json: structured.objections,
@@ -87,6 +91,7 @@ function buildCompletionPayload(resultPayload, audioMeta) {
     checklist_json: structured.checklist,
     fragments_json: structured.fragments,
     uncertainties_json: structured.uncertainties,
+    limitations_json: structured.limitations,
     audio_meta_json: audioMeta || resultPayload.audioMeta || null,
     result_payload_json: resultPayload
   };
@@ -157,7 +162,10 @@ export class CallAiWorkerService {
           providerRequestId: aiResult.providerRequestId || null,
           transcriptText: aiResult.transcriptText,
           transcriptSegments: aiResult.transcriptSegments || [],
-          structured: validateCallAiResult(aiResult.structured),
+          structured: validateCallAiResult(aiResult.structured, {
+            transcriptSegments: aiResult.transcriptSegments || [],
+            audioDurationSeconds: audioMeta.duration_seconds
+          }),
           audioMeta
         };
 
@@ -283,20 +291,26 @@ export class CallAiWorkerService {
       logTechnical('info', { action: 'MANUAL_CALL_AI_RUN_ONCE', actorUserId, workerId });
     }
 
-    const { data: claimed, error: claimErr } = await db.rpc('fn_claim_call_ai_batch', {
-      p_worker_id: workerId,
-      p_batch_size: batchSize,
-      p_lease_seconds: leaseSeconds,
-      p_ignore_enabled: isManualOverride
-    });
-    if (claimErr) {
-      throw new AppError(`Не удалось захватить задания ИИ-анализа: ${claimErr.message}`, 503);
-    }
+    const summary = { ...empty, claimed: 0 };
+    const maxItems = Math.max(1, Math.min(Number(batchSize) || 5, 50));
 
-    const rows = Array.isArray(claimed) ? claimed : [];
-    const summary = { ...empty, claimed: rows.length };
+    // Claim 1 item right before processing it so later items never sit idle with a ticking lease
+    for (let i = 0; i < maxItems; i++) {
+      const { data: claimed, error: claimErr } = await db.rpc('fn_claim_call_ai_batch', {
+        p_worker_id: workerId,
+        p_batch_size: 1,
+        p_lease_seconds: leaseSeconds,
+        p_ignore_enabled: isManualOverride
+      });
+      if (claimErr) {
+        throw new AppError(`Не удалось захватить задания ИИ-анализа: ${claimErr.message}`, 503);
+      }
 
-    for (const row of rows) {
+      const rows = Array.isArray(claimed) ? claimed : [];
+      if (rows.length === 0) break;
+
+      const row = rows[0];
+      summary.claimed += 1;
       const res = await CallAiWorkerService.processClaimedAnalysis(db, row, {
         aiProvider,
         resolveRecording,
