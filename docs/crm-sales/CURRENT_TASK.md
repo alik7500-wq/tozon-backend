@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-02B` — Интерфейс ИИ-анализа звонков в карточке лида (`CallAiTab.jsx`, `LeadDrawer.jsx`, `F-20` / `A48`): честные статусы, постановка только по реальному звонку с устойчивым `idempotency_key`, интерактивные ссылки `fragment_ref`, `uncertainties`/`limitations_json`, редактируемая форма подтверждения задачи по GAP-08 (`Asia/Dushanbe`), безопасный polling и защита от устаревших ответов/403
-- **Статус:** `DONE` (`CallAiTab.test.jsx` 4/4 + `TasksPageDueTime.test.jsx` 3/3 + `CrmRulesPanel.test.jsx` 2/2 = 9/9 `PASS` в jsdom + `vite build` `PASS`; backend SHA `0643ab8f6a455396eec08ded43afa6121e73497a` не изменялся; живая приёмка `GAP-02C` с реальными звонками и RU/TJ выборкой `A49` — `NOT_RUN` / `BLOCKED`)
+- **ID задачи:** `GAP-02B.1` — Устойчивый жизненный цикл вкладки «ИИ-звонки» (`CallAiTab.jsx`): сброс операций и поколение контекста при смене лида/пользователя/вкладки, немедленная инвалидация и очистка при актуальном `401`/`403` без влияния старых запросов на новый контекст, единый координатор обновлений с отменой (`AbortController`) и очередью без потери обновления
+- **Статус:** `DONE` (`CallAiTab.test.jsx` 7/7 + `TasksPageDueTime.test.jsx` 3/3 + `CrmRulesPanel.test.jsx` 2/2 = 12/12 `PASS` в jsdom + `vite build` `PASS`; backend не изменялся; живая приёмка `GAP-02C` с реальными звонками и RU/TJ выборкой `A49` — `NOT_RUN` / `BLOCKED`)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
