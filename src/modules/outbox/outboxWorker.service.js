@@ -1,6 +1,7 @@
 import { getServiceDB, getDB } from '../../db/connection.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
 import { calculateSalesSlaDeadline, normalizeToSalesWorkingWindow } from '../leads/leadSla.service.js';
+import { ALLOWED_RULE_ACTIONS, evaluateRuleConditions } from '../automation/crmRuleEvaluator.js';
 
 const getSafeDB = () => {
   try { return getServiceDB(); } catch { return getDB(); }
@@ -15,7 +16,7 @@ export const SUPPORTED_OUTBOX_EVENTS = new Set([
   'COMMUNICATION_LOGGED'
 ]);
 
-const SUPPORTED_RULE_ACTIONS = new Set(['CREATE_TASK', 'IN_APP_NOTIFICATION']);
+const SUPPORTED_RULE_ACTIONS = new Set(ALLOWED_RULE_ACTIONS);
 
 class OutboxPermanentError extends Error {
   constructor(code, message) {
@@ -44,35 +45,6 @@ function logTechnical(level, payload) {
   const safe = { ts: new Date().toISOString(), ...payload };
   if (level === 'warn') console.warn('[outbox-worker]', safe);
   else console.info('[outbox-worker]', safe);
-}
-
-function evaluateRuleConditions(rule, event, lead) {
-  if (rule.project_id && Number(rule.project_id) !== Number(lead.interested_project_id)) {
-    return { matched: false, reason: 'PROJECT_MISMATCH' };
-  }
-  const leadSource = String(lead.source_code || lead.source || '').toUpperCase();
-  if (rule.source_code && String(rule.source_code).toUpperCase() !== leadSource) {
-    return { matched: false, reason: 'SOURCE_MISMATCH' };
-  }
-  const cond = rule.conditions_json || {};
-  const currentStage = String(lead.stage || lead.status || 'NEW').toUpperCase();
-  if (cond.stage && String(cond.stage).toUpperCase() !== currentStage) {
-    return { matched: false, reason: 'STAGE_MISMATCH' };
-  }
-  if (cond.min_budget_minor !== undefined && Number(lead.budget_max_minor || 0) < Number(cond.min_budget_minor)) {
-    return { matched: false, reason: 'BUDGET_BELOW_MIN' };
-  }
-  const payload = event.payload_json || {};
-  if (cond.channel && String(cond.channel).toUpperCase() !== String(payload.channel || '').toUpperCase()) {
-    return { matched: false, reason: 'CHANNEL_MISMATCH' };
-  }
-  if (cond.outcome && String(cond.outcome).toUpperCase() !== String(payload.outcome || '').toUpperCase()) {
-    return { matched: false, reason: 'OUTCOME_MISMATCH' };
-  }
-  if (cond.comm_event_type && String(cond.comm_event_type).toUpperCase() !== String(payload.comm_event_type || '').toUpperCase()) {
-    return { matched: false, reason: 'COMM_EVENT_TYPE_MISMATCH' };
-  }
-  return { matched: true };
 }
 
 function buildRuleActionEffects(rule, event, lead, tasks, notifications) {
