@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-02B.1` — Устойчивый жизненный цикл вкладки «ИИ-звонки» (`CallAiTab.jsx`): сброс операций и поколение контекста при смене лида/пользователя/вкладки, немедленная инвалидация и очистка при актуальном `401`/`403` без влияния старых запросов на новый контекст, единый координатор обновлений с отменой (`AbortController`) и очередью без потери обновления
-- **Статус:** `DONE` (`CallAiTab.test.jsx` 7/7 + `TasksPageDueTime.test.jsx` 3/3 + `CrmRulesPanel.test.jsx` 2/2 = 12/12 `PASS` в jsdom + `vite build` `PASS`; backend не изменялся; живая приёмка `GAP-02C` с реальными звонками и RU/TJ выборкой `A49` — `NOT_RUN` / `BLOCKED`)
+- **ID задачи:** `GAP-02C` — Сквозная приёмка ИИ-анализа звонков (`F-20`, `A48`–`A49`)
+- **Статус:** `PARTIAL / BLOCKED_ENV` (PGlite/моки `080`–`082` + `moizvonki` 19/19 `PASS`; jsdom `CallAiTab.test.jsx` 7/7 + `vite build` `PASS`; реальный PostgreSQL/PostgREST `verify-gap02c-call-ai-pg.mjs` — `NOT_RUN`; живой Chrome E2E — `BLOCKED` [`DevToolsActivePort`]; живые Moizvonki/OpenAI и сверка RU/TJ `A49` — `BLOCKED`; подробности в [GAP_02C_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/GAP_02C_ACCEPTANCE_REPORT.md))
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
