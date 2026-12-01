@@ -29,8 +29,16 @@ const getSafeDB = () => {
   try { return getServiceDB(); } catch { return getDB(); }
 };
 
+export function createCallsRouter({
+  getDb = getSafeDB,
+  protectMw = protect,
+  restrictToMw = restrictTo,
+  checkPermissionMw = checkPermission,
+  leadsRepo = LeadsRepository,
+  moizvonkiHistory = history
+} = {}) {
 const router = express.Router();
-router.use(protect);
+router.use(protectMw);
 router.use(rateLimit({
   windowMs: 60000,
   limit: 30,
@@ -47,7 +55,7 @@ async function verifyProjectAccess(req, lead) {
   if (!lead?.interested_project_id) {
     return false;
   }
-  const db = getSafeDB();
+  const db = getDb();
   const { data: accessRow, error } = await db
     .from('user_project_access')
     .select('can_view')
@@ -71,7 +79,7 @@ async function accessibleLeadById(req, rawLeadId, write = false) {
     throw new AppError('Недостаточно прав для работы со звонками', 403);
   }
 
-  const lead = await LeadsRepository.findById(parseRequiredBigInt(rawLeadId, 'id'));
+  const lead = await leadsRepo.findById(parseRequiredBigInt(rawLeadId, 'id'));
   if (!lead) throw new AppError('Клиент не найден', 404);
 
   if (!privileged(req.user) && String(lead.responsible_user_id) !== String(req.user.id)) {
@@ -92,7 +100,7 @@ async function accessibleLead(req, write = false) {
 router.get('/leads/:id', async (req, res, next) => {
   try {
     const lead = await accessibleLead(req);
-    const data = await history(req.user, [lead.phone, lead.secondary_phone]);
+    const data = await moizvonkiHistory(req.user, [lead.phone, lead.secondary_phone]);
     res.set('Cache-Control', 'no-store').json({ status: 'success', data });
   } catch (error) { next(error); }
 });
@@ -110,14 +118,14 @@ router.post('/leads/:id/dial', async (req, res, next) => {
 });
 
 // F-20: Diagnostics & manual single-batch worker run (worker disabled by default)
-router.get('/ai-analyses/diagnostics', restrictTo('ADMIN', 'DIRECTOR'), checkPermission('settings.view'), async (_req, res, next) => {
+router.get('/ai-analyses/diagnostics', restrictToMw('ADMIN', 'DIRECTOR'), checkPermissionMw('settings.view'), async (_req, res, next) => {
   try {
     const data = await CallAiWorkerService.getDiagnostics();
     res.json({ status: 'success', data });
   } catch (error) { next(error); }
 });
 
-router.post('/ai-analyses/run-once', restrictTo('ADMIN'), checkPermission('settings.manage'), async (req, res, next) => {
+router.post('/ai-analyses/run-once', restrictToMw('ADMIN'), checkPermissionMw('settings.manage'), async (req, res, next) => {
   try {
     const rawIgnoreEnabled = req.body?.ignore_enabled;
     if (rawIgnoreEnabled !== undefined && typeof rawIgnoreEnabled !== 'boolean') {
@@ -137,7 +145,7 @@ router.post('/ai-analyses/run-once', restrictTo('ADMIN'), checkPermission('setti
 router.get('/leads/:id/ai-analyses', async (req, res, next) => {
   try {
     const lead = await accessibleLead(req);
-    const db = getSafeDB();
+    const db = getDb();
     const aiConfigured = isCallAiConfigured();
     const { data, error } = await db
       .from('call_ai_analyses')
@@ -153,7 +161,7 @@ router.get('/leads/:id/ai-analyses', async (req, res, next) => {
 router.get('/ai-analyses/:analysisId', async (req, res, next) => {
   try {
     const analysisId = parseRequiredBigInt(req.params.analysisId, 'analysisId');
-    const db = getSafeDB();
+    const db = getDb();
     const { data: analysis, error } = await db
       .from('call_ai_analyses')
       .select('*')
@@ -171,7 +179,7 @@ router.get('/ai-analyses/:analysisId', async (req, res, next) => {
 router.post('/leads/:id/ai-analyses', async (req, res, next) => {
   try {
     const lead = await accessibleLead(req, true);
-    const db = getSafeDB();
+    const db = getDb();
     const aiConfigured = isCallAiConfigured();
 
     let communicationId = null;
@@ -251,7 +259,7 @@ router.post('/leads/:id/ai-analyses', async (req, res, next) => {
     // Never trust client-supplied recording_url; verify recording from Moizvonki call history
     let hasVerifiedRecording = false;
     if (aiConfigured && externalCallId && process.env.MOIZVONKI_ENABLED === 'true') {
-      const hist = await history(req.user, [lead.phone, lead.secondary_phone]);
+      const hist = await moizvonkiHistory(req.user, [lead.phone, lead.secondary_phone]);
       const matched = (hist.calls || []).find((c) => String(c.id) === externalCallId);
       if (!matched) {
         throw new AppError('Запись звонка не найдена у провайдера для данного клиента', 404);
@@ -336,7 +344,7 @@ router.post('/ai-analyses/:analysisId/flag', async (req, res, next) => {
       throw new AppError('Отметка ошибок ИИ доступна только руководителю или администратору', 403);
     }
     const analysisId = parseRequiredBigInt(req.params.analysisId, 'analysisId');
-    const db = getSafeDB();
+    const db = getDb();
     const { data: existing, error: fetchErr } = await db
       .from('call_ai_analyses')
       .select('*')
@@ -366,7 +374,7 @@ router.post('/ai-analyses/:analysisId/flag', async (req, res, next) => {
 router.post('/ai-analyses/:analysisId/confirm-task', async (req, res, next) => {
   try {
     const analysisId = parseRequiredBigInt(req.params.analysisId, 'analysisId');
-    const db = getSafeDB();
+    const db = getDb();
     const { data: analysis, error } = await db
       .from('call_ai_analyses')
       .select('*')
@@ -444,4 +452,7 @@ router.post('/ai-analyses/:analysisId/confirm-task', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
-export default router;
+return router;
+}
+
+export default createCallsRouter();

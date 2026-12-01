@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-02C.1` — Завершение воспроизводимого приёмочного стенда ИИ-звонков (`verify-gap02c-call-ai-pg.mjs` — все 9 сценариев + PostgREST `service_role`/`anon`/`authenticated` с выходом `2` без среды; `verify-gap02c-browser-e2e.mjs` — Playwright headless Chromium без `DevToolsActivePort`)
-- **Статус:** `PARTIAL` (стенд реализован; доступные PGlite/моки `080`–`082` + `moizvonki` 19/19 `PASS`; фактический прогон PG+PostgREST и Playwright Chromium — `NOT_RUN` [`exit 2`]; живые Moizvonki/OpenAI/RU-TJ `A49` — `BLOCKED`; подробности в [GAP_02C_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/GAP_02C_ACCEPTANCE_REPORT.md))
+- **ID задачи:** `GAP-02C.2` — Исправление и фактический запуск приёмочного стенда ИИ-звонков (`verify-gap02c-browser-e2e.mjs` на реальном `createCallsRouter` + `CallAiWorkerService` + `PGlite` + Vite + Playwright Chromium; `verify-gap02c-call-ai-pg.mjs` — `fn_set_user_project_access`, восстановление через `CallAiWorkerService`, SQL-триггер отката, non-suppressed cleanup)
+- **Статус:** `PARTIAL` (Playwright Headless Chromium E2E `PASS` [`taskCount: 1`]; Call AI PGlite `080`–`082` + `moizvonki` `19/19 PASS`; фактический прогон PG+PostgREST `NOT_RUN` [`exit 2`]; живые Moizvonki/OpenAI/RU-TJ `A49` `BLOCKED`; подробности в [GAP_02C_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/GAP_02C_ACCEPTANCE_REPORT.md))
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
