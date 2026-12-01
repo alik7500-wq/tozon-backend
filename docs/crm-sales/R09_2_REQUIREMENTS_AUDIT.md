@@ -173,7 +173,7 @@
 - **Реализация:** `taskDueTime.js`, `TasksPage.jsx` (режимы «Дата и время» / «Только дата», редактирование, валидация до отправки без подмены `09:00`), `tasks.repository.js` (`normalizeTaskDueFields`, 400-валидация, `18:00 Asia/Dushanbe`).
 - **Доказательство:** `TasksPageDueTime.test.jsx` (3/3 `PASS`, включая `TZ=America/New_York`), `076_gap08_task_due_time.test.js` (4/4 `PASS`), `client vite build` (`PASS`).
 
-### `GAP-09` (`P1`) — **Стенд реализован (`GAP-09A`)**, живой замер `N-02` (`A52`) — `NOT_RUN`
-- **Реализация:** `server/src/scripts/load-test-gap09-n02.mjs` (2 backend-процесса на `app.js`, общая тестовая PostgreSQL + PostgREST, `>=10` сессий, параметризуемый объём с честным запретом `2x` без baseline, раздельные Warmup/Measurement, проверка дублей/ACL/вместимости/cleanup), `load_test_gap09_n02.test.js` (4/4 `PASS`), `GAP_09_LOAD_TEST_REPORT.md`.
+### `GAP-09` (`P1`) — **Стенд реализован (`GAP-09A.1`)**, живой замер `N-02` (`A52`) — `NOT_RUN`
+- **Реализация:** `server/src/scripts/load-test-gap09-n02.mjs` (2 backend-процесса, PostgreSQL+PostgREST consistency check, 9 канонических этапов, `SIGNED` deals, `nextCursor`, A->B `/updates`, раздельные метрики по каждому endpoint, каноническая вместимость, фактический `outboxDuplicateEffects`, non-skipped воркеры, `SYNTHETIC_BENCHMARK`/`PARTIAL` без `--baseline-leads`), `load_test_gap09_n02.test.js` (4/4 `PASS`), `GAP_09_LOAD_TEST_REPORT.md`.
 - **Зависимости:** Staging-среда (`R09.4` — `TEST_DATABASE_URL`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_SERVICE_ROLE_KEY`).
 - **Задача для исполнителя:** Выполнить `load-test-gap09-n02.mjs` на staging с фактическим `--baseline-leads` и зафиксировать замеры P95.

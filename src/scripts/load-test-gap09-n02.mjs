@@ -1,23 +1,22 @@
 /**
- * Reproducible 2-process PostgreSQL + PostgREST Load Test Harness for GAP-09A (N-02 / A52).
+ * Reproducible 2-process PostgreSQL + PostgREST Load Test Harness for GAP-09A.1 (N-02 / A52).
  *
- * Measures N-02 target SLAs under concurrent load:
- *   - 2 independent backend Node.js processes sharing one isolated test PostgreSQL + PostgREST
- *   - >= 10 parallel user sessions (configurable via LOAD_SESSIONS)
- *   - Parameterized synthetic dataset (projects, managers with capacity & project ACLs,
- *     leads across all funnel stages with >20/column & multi-page list, tasks,
- *     communications, stage history, deals, outbox events)
- *   - Explicit 2x baseline caveat: production row counts are NOT present in repo, so
- *     dataset size is parameterized (LOAD_BASE_LEADS * LOAD_SCALE) and 2x is NOT claimed
- *     as verified against production until baseline counts are supplied via --baseline-leads.
- *   - Separate Warmup and Measurement phases, separate Export metrics, separate webhook->DB
- *     and DB->UI (/updates) latency tracking, and post-load correctness invariants
- *     (no duplicates, no ACL leaks, no manager capacity overflow).
+ * Implements:
+ *   - 2 independent backend Node.js processes running real `server/src/app.js`
+ *     with explicit test env (TEST_DATABASE_URL, TEST_SUPABASE_URL, TEST_SUPABASE_SERVICE_ROLE_KEY)
+ *   - >= 10 parallel user sessions balanced across both backend processes
+ *   - Canonical 9 stages (`leadDomain.js`), real `SIGNED` deals (with synthetic building/unit),
+ *     valid `lead_communications`, `lead_stage_history`, `tasks`, `crm_outbox_events`, `user_project_access`
+ *   - Verified seeded row counts and immediate ID tracking for partial-seed cleanup
+ *   - Separate per-endpoint metrics (list page1, nextCursor, filters, board, per-column load-more,
+ *     card detail, stats, performance, webhook->DB, A->B /updates propagation, distribution, outbox, export)
+ *   - Post-load DB invariants: webhook dedup, ACL/scope checks, canonical manager capacity,
+ *     actual outbox duplicate effects check, non-skipped worker verification, and non-suppressed cleanup
  *
  * Safety:
- *   - Refuses production ref `yeslzrrcwgcqfxhgbrqk` and requires NODE_ENV=test.
- *   - Exits with code 2 (NOT_RUN) without fake numbers when test PostgreSQL/PostgREST env is absent.
- *   - Never uses PGlite as proof of PostgreSQL performance or 2-process concurrency.
+ *   - Never runs against production (`yeslzrrcwgcqfxhgbrqk`), requires `NODE_ENV=test` in workers
+ *   - Exits with code 2 (NOT_RUN) without fake measurements when test PG/PostgREST env is absent
+ *   - No `process.exit()` before `finally` cleanup completes
  */
 import os from 'node:os';
 import { execSync, spawn } from 'node:child_process';
@@ -27,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import postgres from 'postgres';
+import { CANONICAL_STAGES } from '../modules/leads/leadDomain.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -43,6 +43,14 @@ export const N02_CRITERIA = Object.freeze({
   minUserSessions: 10
 });
 
+function parsePositiveInt(rawValue, name, minValue) {
+  const num = Number(rawValue);
+  if (!Number.isInteger(num) || num < minValue) {
+    throw new Error(`Invalid parameter ${name}: expected integer >= ${minValue}, got "${rawValue}"`);
+  }
+  return num;
+}
+
 export function parseLoadConfig(env = process.env, argv = process.argv.slice(2)) {
   const argMap = new Map();
   for (let i = 0; i < argv.length; i += 1) {
@@ -53,27 +61,32 @@ export function parseLoadConfig(env = process.env, argv = process.argv.slice(2))
     }
   }
 
-  const baseLeads = Math.max(100, Number(argMap.get('base-leads') || env.LOAD_BASE_LEADS || 500));
-  const scale = Math.max(1, Number(argMap.get('scale') || env.LOAD_SCALE || 2));
-  const baselineKnown = Boolean(argMap.get('baseline-leads') || env.LOAD_BASELINE_LEADS);
-  const sessions = Math.max(10, Number(argMap.get('sessions') || env.LOAD_SESSIONS || 10));
-  const backendProcesses = Math.max(2, Number(argMap.get('backends') || env.LOAD_BACKENDS || 2));
-  const warmupMs = Math.max(1000, Number(argMap.get('warmup-ms') || env.LOAD_WARMUP_MS || 5000));
-  const measureMs = Math.max(2000, Number(argMap.get('measure-ms') || env.LOAD_MEASURE_MS || 15000));
-  const requestTimeoutMs = Math.max(1000, Number(argMap.get('timeout-ms') || env.LOAD_REQUEST_TIMEOUT_MS || 8000));
-  const projectsCount = Math.max(2, Number(argMap.get('projects') || env.LOAD_PROJECTS || 4));
-  const managersCount = Math.max(4, Number(argMap.get('managers') || env.LOAD_MANAGERS || 12));
-  const managerCapacity = Math.max(10, Number(argMap.get('capacity') || env.LOAD_MANAGER_CAPACITY || 120));
+  const rawBaseline = argMap.get('baseline-leads') ?? env.LOAD_BASELINE_LEADS;
+  const baselineVolumeKnown = rawBaseline !== undefined && rawBaseline !== null && String(rawBaseline).trim() !== '';
+  const baseLeads = baselineVolumeKnown
+    ? parsePositiveInt(rawBaseline, '--baseline-leads', 10)
+    : parsePositiveInt(argMap.get('base-leads') ?? env.LOAD_BASE_LEADS ?? 500, '--base-leads', 10);
+
+  const scale = parsePositiveInt(argMap.get('scale') ?? env.LOAD_SCALE ?? 2, '--scale', 1);
+  const sessions = parsePositiveInt(argMap.get('sessions') ?? env.LOAD_SESSIONS ?? 10, '--sessions', 10);
+  const backendProcesses = parsePositiveInt(argMap.get('backends') ?? env.LOAD_BACKENDS ?? 2, '--backends', 2);
+  const warmupMs = parsePositiveInt(argMap.get('warmup-ms') ?? env.LOAD_WARMUP_MS ?? 5000, '--warmup-ms', 500);
+  const measureMs = parsePositiveInt(argMap.get('measure-ms') ?? env.LOAD_MEASURE_MS ?? 15000, '--measure-ms', 1000);
+  const requestTimeoutMs = parsePositiveInt(argMap.get('timeout-ms') ?? env.LOAD_REQUEST_TIMEOUT_MS ?? 8000, '--timeout-ms', 500);
+  const projectsCount = parsePositiveInt(argMap.get('projects') ?? env.LOAD_PROJECTS ?? 4, '--projects', 2);
+  const managersCount = parsePositiveInt(argMap.get('managers') ?? env.LOAD_MANAGERS ?? 12, '--managers', 4);
+  const managerCapacity = parsePositiveInt(argMap.get('capacity') ?? env.LOAD_MANAGER_CAPACITY ?? 150, '--capacity', 10);
   const outPath = argMap.get('out') || env.LOAD_REPORT_OUT || null;
 
   return {
     baseLeads,
     scale,
     totalLeads: baseLeads * scale,
-    baselineVolumeKnown: baselineKnown,
-    scaleCaveat: baselineKnown
-      ? 'Scaled from explicitly supplied baseline volume'
-      : 'Production baseline row counts are unknown in repo; using parameterized synthetic baseLeads * scale (2x NOT claimed vs production)',
+    baselineVolumeKnown,
+    benchmarkMode: baselineVolumeKnown ? 'SCALED_FROM_BASELINE' : 'SYNTHETIC_BENCHMARK',
+    scaleCaveat: baselineVolumeKnown
+      ? `Scaled ${scale}x from supplied baseline (${baseLeads} -> ${baseLeads * scale} leads)`
+      : 'Production baseline row counts are unknown in repo; treated as SYNTHETIC_BENCHMARK (full N-02/A52 acceptance remains PARTIAL)',
     sessions,
     backendProcesses,
     warmupMs,
@@ -145,13 +158,40 @@ export function summarizeLatencies(samples, errors = 0, timeouts = 0, durationMs
   };
 }
 
-export function evaluateN02Pass(measurement, invariants) {
-  const readGroups = ['list_and_filters', 'board_and_columns', 'counters_and_analytics'];
-  const readP95Ok = readGroups.every((g) => {
-    const stat = measurement[g];
+export const MANDATORY_METRIC_KEYS = Object.freeze([
+  'leads_list_page1',
+  'leads_list_next_cursor',
+  'leads_list_filtered',
+  'leads_board',
+  'leads_board_column_more',
+  'lead_card_detail',
+  'leads_stats',
+  'leads_performance',
+  'updates_event_a_to_b',
+  'webhook_to_db',
+  'distribution_pool_run_once',
+  'outbox_run_once',
+  'export_separate'
+]);
+
+export const READ_API_METRIC_KEYS = Object.freeze([
+  'leads_list_page1',
+  'leads_list_next_cursor',
+  'leads_list_filtered',
+  'leads_board',
+  'leads_board_column_more',
+  'lead_card_detail',
+  'leads_stats',
+  'leads_performance'
+]);
+
+export function evaluateN02Pass(measurement, invariants, config = { baselineVolumeKnown: true }) {
+  const allMandatoryNonZero = MANDATORY_METRIC_KEYS.every((k) => (measurement[k]?.count || 0) > 0);
+  const readP95Ok = READ_API_METRIC_KEYS.every((k) => {
+    const stat = measurement[k];
     return stat && stat.count > 0 && stat.p95_ms !== null && stat.p95_ms <= N02_CRITERIA.readApiP95MsMax;
   });
-  const updatesStat = measurement.updates_polling;
+  const updatesStat = measurement.updates_event_a_to_b;
   const updatesOk = Boolean(
     updatesStat &&
     updatesStat.count > 0 &&
@@ -159,17 +199,29 @@ export function evaluateN02Pass(measurement, invariants) {
     updatesStat.p95_ms <= N02_CRITERIA.pollingEventP95MsMax
   );
   const noHttpErrors = Object.values(measurement).every((s) => (s?.errors || 0) === 0 && (s?.timeouts || 0) === 0);
+  const workersProcessed = (
+    (invariants.distributionAssignedCount || 0) > 0 &&
+    (invariants.outboxProcessedCount || 0) > 0
+  );
   const invariantsOk = (
     invariants.duplicateWebhookLeads === 0 &&
+    invariants.webhookResponseMismatches === 0 &&
     invariants.accessViolations === 0 &&
     invariants.capacityViolations === 0 &&
     invariants.outboxDuplicateEffects === 0 &&
-    invariants.cleanupErrors.length === 0
+    invariants.cleanupErrors.length === 0 &&
+    workersProcessed
   );
 
+  const technicalPass = allMandatoryNonZero && readP95Ok && updatesOk && noHttpErrors && invariantsOk;
+  const acceptanceStatus = !technicalPass
+    ? 'FAIL'
+    : (config.baselineVolumeKnown ? 'PASS' : 'PARTIAL');
+
   return {
-    passed: readP95Ok && updatesOk && noHttpErrors && invariantsOk,
-    checks: { readP95Ok, updatesOk, noHttpErrors, invariantsOk }
+    passed: technicalPass,
+    acceptanceStatus,
+    checks: { allMandatoryNonZero, readP95Ok, updatesOk, noHttpErrors, workersProcessed, invariantsOk }
   };
 }
 
@@ -191,7 +243,8 @@ function collectRuntimeMetadata(config) {
     backendSha: safeGitSha(serverRoot),
     frontendSha: safeGitSha(path.join(repoRoot, 'client')),
     criteria: N02_CRITERIA,
-    volumeConfig: config
+    volumeConfig: config,
+    uiLatencyNote: 'updates_event_a_to_b measures Process A write -> Process B /api/leads/updates visibility; browser UI render latency must be measured separately in real browser.'
   };
 }
 
@@ -200,6 +253,10 @@ async function runBackendWorkerProcess(port, jwtSecret, webhookSecret) {
   process.env.PORT = String(port);
   process.env.JWT_SECRET = jwtSecret;
   process.env.WEBHOOK_SECRET = webhookSecret;
+  // Explicitly mirror test DB/PostgREST vars before connection.js is imported
+  process.env.SUPABASE_URL = process.env.TEST_SUPABASE_URL;
+  process.env.SUPABASE_KEY = process.env.TEST_SUPABASE_KEY || process.env.TEST_SUPABASE_SERVICE_ROLE_KEY;
+  process.env.SUPABASE_SERVICE_ROLE_KEY = process.env.TEST_SUPABASE_SERVICE_ROLE_KEY || process.env.TEST_SUPABASE_KEY;
   process.env.INSTAGRAM_LIVE_SYNC_ENABLED = 'false';
   process.env.MOIZVONKI_ENABLED = 'false';
   process.env.CALL_AI_WORKER_ENABLED = 'false';
@@ -216,8 +273,9 @@ async function runBackendWorkerProcess(port, jwtSecret, webhookSecret) {
 
   process.send?.({ type: 'READY', port: server.address().port });
 
-  process.on('SIGTERM', () => server.close(() => process.exit(0)));
-  process.on('SIGINT', () => server.close(() => process.exit(0)));
+  const shutdown = () => server.close(() => process.exit(0));
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 function spawnBackendProcess(port, envExtras) {
@@ -246,27 +304,25 @@ function spawnBackendProcess(port, envExtras) {
   });
 }
 
-async function timedFetch(url, options, timeoutMs) {
-  const started = performance.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { ...options, signal: controller.signal });
-    await res.arrayBuffer();
-    const elapsed = performance.now() - started;
-    return { ok: res.ok, status: res.status, elapsed, timedOut: false };
-  } catch (err) {
-    const elapsed = performance.now() - started;
-    return {
-      ok: false,
-      status: 0,
-      elapsed,
-      timedOut: err?.name === 'AbortError',
-      error: err?.message || 'FETCH_ERROR'
-    };
-  } finally {
-    clearTimeout(timer);
-  }
+async function stopAndAwaitChildren(children) {
+  await Promise.all(children.map((child) => new Promise((resolve) => {
+    if (!child || child.exitCode !== null || child.killed) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch { /* ignore */ }
+      resolve();
+    }, 5000);
+    child.once('exit', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try { child.kill('SIGTERM'); } catch {
+      clearTimeout(timer);
+      resolve();
+    }
+  })));
 }
 
 async function timedJsonFetch(url, options, timeoutMs) {
@@ -275,7 +331,9 @@ async function timedJsonFetch(url, options, timeoutMs) {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...options, signal: controller.signal });
-    const body = await res.json().catch(() => null);
+    const text = await res.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch { body = null; }
     const elapsed = performance.now() - started;
     return { ok: res.ok, status: res.status, body, elapsed, timedOut: false };
   } catch (err) {
@@ -293,19 +351,50 @@ async function timedJsonFetch(url, options, timeoutMs) {
   }
 }
 
-async function seedSyntheticDataset(sql, runId, config) {
-  const projectIds = [];
+async function verifyPgPostgrestConsistency(sql, projectId) {
+  const baseUrl = process.env.TEST_SUPABASE_URL.replace(/\/$/, '');
+  const key = process.env.TEST_SUPABASE_SERVICE_ROLE_KEY || process.env.TEST_SUPABASE_KEY;
+  const res = await fetch(`${baseUrl}/rest/v1/projects?id=eq.${projectId}&select=id,name`, {
+    headers: { apikey: key, Authorization: `Bearer ${key}` }
+  });
+  if (!res.ok) {
+    throw new Error(`PostgREST consistency check failed with HTTP ${res.status}`);
+  }
+  const rows = await res.json();
+  const [{ c: pgCount }] = await sql`SELECT COUNT(*)::int AS c FROM public.projects WHERE id = ${projectId}`;
+  if (!Array.isArray(rows) || rows.length !== pgCount) {
+    throw new Error(`PostgreSQL (${pgCount}) and PostgREST (${rows?.length}) see different data for project ${projectId}`);
+  }
+}
+
+async function seedSyntheticDataset(sql, runId, config, tracker) {
   for (let i = 0; i < config.projectsCount; i += 1) {
     const [p] = await sql`
       INSERT INTO public.projects (name)
       VALUES (${`GAP09_LOAD_${runId}_Project_${i + 1}`})
       RETURNING id
     `;
-    projectIds.push(Number(p.id));
+    tracker.projectIds.push(Number(p.id));
+  }
+  if (tracker.projectIds.length !== config.projectsCount) {
+    throw new Error(`Expected ${config.projectsCount} projects, inserted ${tracker.projectIds.length}`);
+  }
+
+  // Verify PG <-> PostgREST point to the same database instance
+  await verifyPgPostgrestConsistency(sql, tracker.projectIds[0]);
+
+  // Seed one building + unit per project for valid SIGNED deals
+  for (let i = 0; i < tracker.projectIds.length; i += 1) {
+    const pid = tracker.projectIds[i];
+    const [b] = await sql`
+      INSERT INTO public.buildings (project_id, name)
+      VALUES (${pid}, ${`GAP09_${runId}_B_${i + 1}`})
+      RETURNING id
+    `;
+    tracker.buildingIds.push(Number(b.id));
   }
 
   const passwordHash = '$2b$10$gap09syntheticplaceholderhash000000000000000000000000';
-  const managerUsers = [];
   for (let i = 0; i < config.managersCount; i += 1) {
     const role = i === 0 ? 'ADMIN' : (i === 1 ? 'DIRECTOR' : 'SALES_MANAGER');
     const allProjects = i < 2;
@@ -324,7 +413,7 @@ async function seedSyntheticDataset(sql, runId, config) {
       )
       RETURNING id, role, all_projects_access
     `;
-    const assignedProjectId = projectIds[i % projectIds.length];
+    const assignedProjectId = tracker.projectIds[i % tracker.projectIds.length];
     if (!allProjects) {
       await sql`
         INSERT INTO public.user_project_access (user_id, project_id, can_view)
@@ -332,111 +421,218 @@ async function seedSyntheticDataset(sql, runId, config) {
         ON CONFLICT (user_id, project_id) DO UPDATE SET can_view = TRUE
       `;
     }
-    managerUsers.push({
+    tracker.managerUsers.push({
       id: Number(u.id),
       role: u.role,
       allProjects,
       allowedProjectId: assignedProjectId
     });
   }
+  if (tracker.managerUsers.length !== config.managersCount) {
+    throw new Error(`Expected ${config.managersCount} users, inserted ${tracker.managerUsers.length}`);
+  }
 
-  const stages = ['NEW', 'CONTACTED', 'QUALIFIED', 'APARTMENT_SELECTION', 'NEGOTIATION', 'RESERVED', 'SIGNED', 'LOST'];
-  const leadIds = [];
+  const salesReps = tracker.managerUsers.filter((u) => u.role === 'SALES_MANAGER');
+  const stageCodes = CANONICAL_STAGES.map((s) => s.code);
+  const legacyStatusMap = Object.fromEntries(CANONICAL_STAGES.map((s) => [s.code, s.legacyStatus]));
+
   const batchSize = 250;
-  const salesReps = managerUsers.filter((u) => u.role === 'SALES_MANAGER');
-
+  const signedLeadsMeta = [];
   for (let offset = 0; offset < config.totalLeads; offset += batchSize) {
     const count = Math.min(batchSize, config.totalLeads - offset);
     const rows = [];
     for (let k = 0; k < count; k += 1) {
       const idx = offset + k;
-      // Ensure big columns (> 20) in NEW/CONTACTED/QUALIFIED and multi-page list
+      // Keep >=30 leads in NEW/IN_PROGRESS/NEGOTIATION for multi-page & per-column load-more
       const stage = idx < Math.floor(config.totalLeads * 0.45)
-        ? stages[idx % 3]
-        : stages[idx % stages.length];
-      const projectId = projectIds[idx % projectIds.length];
-      // Leave 15% in pool (responsible_user_id = NULL) for RoundRobin distribution load
-      const rep = (idx % 7 === 0) ? null : salesReps[idx % salesReps.length];
+        ? stageCodes[idx % 3]
+        : stageCodes[idx % stageCodes.length];
+      const projectId = tracker.projectIds[idx % tracker.projectIds.length];
+      // Leave ~15% unassigned in pool for distribution load
+      const rep = (idx % 7 === 0 && stage !== 'SIGNED') ? null : salesReps[idx % salesReps.length];
       rows.push({
         full_name: `GAP09_${runId}_Lead_${idx + 1}`,
         phone: `+992990${String(idx).padStart(6, '0')}`,
         source: idx % 2 === 0 ? 'INSTAGRAM' : 'WEBSITE',
-        status: stage === 'SIGNED' ? 'WON' : stage,
+        status: legacyStatusMap[stage],
         stage,
         interested_project_id: projectId,
         responsible_user_id: rep ? rep.id : null,
+        lost_reason: stage === 'LOST' ? 'PRICE' : null,
         notes: `Synthetic load record ${runId} #${idx + 1}`
       });
     }
     const inserted = await sql`
-      INSERT INTO public.leads ${sql(rows, 'full_name', 'phone', 'source', 'status', 'stage', 'interested_project_id', 'responsible_user_id', 'notes')}
-      RETURNING id
+      INSERT INTO public.leads ${sql(rows, 'full_name', 'phone', 'source', 'status', 'stage', 'interested_project_id', 'responsible_user_id', 'lost_reason', 'notes')}
+      RETURNING id, stage, interested_project_id, responsible_user_id
     `;
-    for (const r of inserted) leadIds.push(Number(r.id));
+    for (const r of inserted) {
+      const lid = Number(r.id);
+      tracker.leadIds.push(lid);
+      if (r.stage === 'SIGNED') {
+        signedLeadsMeta.push({
+          leadId: lid,
+          projectId: Number(r.interested_project_id),
+          userId: Number(r.responsible_user_id || salesReps[0].id)
+        });
+      }
+    }
+  }
+  if (tracker.leadIds.length !== config.totalLeads) {
+    throw new Error(`Expected ${config.totalLeads} leads, inserted ${tracker.leadIds.length}`);
   }
 
-  // Seed tasks, communications, stage history, and outbox events for realistic joins/workers
-  const sampleLeadIds = leadIds.slice(0, Math.min(leadIds.length, 300));
+  // Confirm SIGNED leads with synthetic units + SIGNED deals
+  const nowIso = new Date().toISOString();
+  for (let i = 0; i < signedLeadsMeta.length; i += 1) {
+    const m = signedLeadsMeta[i];
+    const bIdx = tracker.projectIds.indexOf(m.projectId);
+    const buildingId = tracker.buildingIds[Math.max(0, bIdx)];
+    const [unit] = await sql`
+      INSERT INTO public.units (building_id, unit_number, floor, rooms, area_sqm, status)
+      VALUES (${buildingId}, ${`G09-${runId}-${i + 1}`}, 1, 2, 65.0, 'SOLD')
+      RETURNING id
+    `;
+    tracker.unitIds.push(Number(unit.id));
+    const [deal] = await sql`
+      INSERT INTO public.deals (
+        contract_number, lead_id, unit_id, responsible_user_id,
+        status, payment_type, currency, base_price_minor, discount_minor, final_price_minor,
+        deal_date, signed_at, created_at, updated_at
+      ) VALUES (
+        ${`G09-${runId}-${i + 1}`}, ${m.leadId}, ${unit.id}, ${m.userId},
+        'SIGNED', 'FULL', 'TJS', 50000000, 0, 50000000,
+        ${nowIso.slice(0, 10)}, ${nowIso}, ${nowIso}, ${nowIso}
+      )
+      RETURNING id
+    `;
+    tracker.dealIds.push(Number(deal.id));
+  }
+
+  // Seed tasks, valid lead_communications, lead_stage_history, and crm_outbox_events
+  const sampleLeadIds = tracker.leadIds.slice(0, Math.min(tracker.leadIds.length, 250));
   if (sampleLeadIds.length > 0) {
     const taskRows = sampleLeadIds.map((lid, idx) => ({
       lead_id: lid,
       assigned_user_id: salesReps[idx % salesReps.length].id,
-      created_by: managerUsers[0].id,
+      created_by: tracker.managerUsers[0].id,
       type: 'CALL',
       priority: 'NORMAL',
       title: `GAP09_${runId}_Task_${idx + 1}`,
       status: 'OPEN'
     }));
-    await sql`INSERT INTO public.tasks ${sql(taskRows, 'lead_id', 'assigned_user_id', 'created_by', 'type', 'priority', 'title', 'status')}`;
+    const insTasks = await sql`
+      INSERT INTO public.tasks ${sql(taskRows, 'lead_id', 'assigned_user_id', 'created_by', 'type', 'priority', 'title', 'status')}
+      RETURNING id
+    `;
+    for (const t of insTasks) tracker.taskIds.push(Number(t.id));
 
-    const commRows = sampleLeadIds.slice(0, 150).map((lid, idx) => ({
+    const commRows = sampleLeadIds.slice(0, 120).map((lid, idx) => ({
       lead_id: lid,
+      actor_user_id: salesReps[idx % salesReps.length].id,
       channel: 'CALL',
       direction: 'INBOUND',
-      summary: `GAP09_${runId}_Comm_${idx + 1}`,
-      created_by: salesReps[idx % salesReps.length].id
+      event_type: 'CONNECTED_CALL',
+      is_manual: true,
+      project_id: tracker.projectIds[idx % tracker.projectIds.length],
+      outcome: 'INTERESTED',
+      notes: `GAP09_${runId}_Comm_${idx + 1}`,
+      idempotency_key: `gap09-comm-${runId}-${idx}`
     }));
-    await sql`INSERT INTO public.lead_communications ${sql(commRows, 'lead_id', 'channel', 'direction', 'summary', 'created_by')}.catch(() => {})`;
-  }
+    const insComms = await sql`
+      INSERT INTO public.lead_communications ${sql(commRows, 'lead_id', 'actor_user_id', 'channel', 'direction', 'event_type', 'is_manual', 'project_id', 'outcome', 'notes', 'idempotency_key')}
+      RETURNING id
+    `;
+    for (const c of insComms) tracker.commIds.push(Number(c.id));
 
-  return { projectIds, managerUsers, leadIds };
+    const histRows = sampleLeadIds.slice(0, 120).map((lid, idx) => ({
+      lead_id: lid,
+      from_stage: 'NEW',
+      to_stage: 'IN_PROGRESS',
+      actor_user_id: salesReps[idx % salesReps.length].id,
+      reason: `GAP09_${runId}_Hist_${idx + 1}`
+    }));
+    const insHist = await sql`
+      INSERT INTO public.lead_stage_history ${sql(histRows, 'lead_id', 'from_stage', 'to_stage', 'actor_user_id', 'reason')}
+      RETURNING id
+    `;
+    for (const h of insHist) tracker.stageHistoryIds.push(Number(h.id));
+
+    // Seed pending outbox events so outbox/run-once actually processes real rows
+    const outboxRows = sampleLeadIds.slice(0, 40).map((lid, idx) => ({
+      event_key: `gap09-outbox-${runId}-${idx}`,
+      event_type: 'LEAD_CREATED',
+      entity_type: 'LEAD',
+      entity_id: lid,
+      project_id: tracker.projectIds[idx % tracker.projectIds.length],
+      payload_json: JSON.stringify({ leadId: lid, runId }),
+      status: 'PENDING',
+      available_at: nowIso
+    }));
+    const insOutbox = await sql`
+      INSERT INTO public.crm_outbox_events ${sql(outboxRows, 'event_key', 'event_type', 'entity_type', 'entity_id', 'project_id', 'payload_json', 'status', 'available_at')}
+      RETURNING id
+    `;
+    for (const o of insOutbox) tracker.outboxIds.push(Number(o.id));
+  }
 }
 
-async function cleanupSyntheticDataset(sql, seeded) {
+async function cleanupSyntheticDataset(sql, runId, tracker) {
   const cleanupErrors = [];
-  if (!seeded) return cleanupErrors;
-  try {
-    if (seeded.leadIds?.length) {
-      await sql`DELETE FROM public.tasks WHERE lead_id = ANY(${seeded.leadIds})`;
-      await sql`DELETE FROM public.lead_communications WHERE lead_id = ANY(${seeded.leadIds})`.catch(() => {});
-      await sql`DELETE FROM public.lead_stage_history WHERE lead_id = ANY(${seeded.leadIds})`.catch(() => {});
-      await sql`DELETE FROM public.leads WHERE id = ANY(${seeded.leadIds})`;
+  const runStep = async (label, fn) => {
+    try {
+      await fn();
+    } catch (err) {
+      cleanupErrors.push(`${label}: ${err?.message || String(err)}`);
     }
-    if (seeded.managerUsers?.length) {
-      const userIds = seeded.managerUsers.map((u) => u.id);
-      await sql`DELETE FROM public.user_project_access WHERE user_id = ANY(${userIds})`;
-      await sql`DELETE FROM public.users WHERE id = ANY(${userIds})`;
-    }
-    if (seeded.projectIds?.length) {
-      await sql`DELETE FROM public.projects WHERE id = ANY(${seeded.projectIds})`;
-    }
-  } catch (err) {
-    cleanupErrors.push(err?.message || String(err));
+  };
+
+  // Include webhook-created leads & related outbox/notifications
+  const webhookRows = await sql`
+    SELECT id FROM public.leads WHERE full_name LIKE ${`GAP09_${runId}_%`}
+  `.catch((err) => {
+    cleanupErrors.push(`select_webhook_leads: ${err?.message || String(err)}`);
+    return [];
+  });
+  const allLeadIds = Array.from(new Set([
+    ...tracker.leadIds,
+    ...webhookRows.map((r) => Number(r.id))
+  ]));
+
+  if (allLeadIds.length) {
+    await runStep('delete_notifications', () => sql`DELETE FROM public.user_notifications WHERE entity_id = ANY(${allLeadIds})`);
+    await runStep('delete_outbox_by_leads', () => sql`DELETE FROM public.crm_outbox_events WHERE entity_id = ANY(${allLeadIds}) OR id = ANY(${tracker.outboxIds.length ? tracker.outboxIds : [-1]})`);
+    await runStep('delete_automation_exec', () => sql`DELETE FROM public.crm_automation_executions WHERE entity_id = ANY(${allLeadIds})`);
+    await runStep('delete_deals', () => sql`DELETE FROM public.deals WHERE lead_id = ANY(${allLeadIds})`);
+    await runStep('delete_tasks', () => sql`DELETE FROM public.tasks WHERE lead_id = ANY(${allLeadIds})`);
+    await runStep('delete_comms', () => sql`DELETE FROM public.lead_communications WHERE lead_id = ANY(${allLeadIds})`);
+    await runStep('delete_stage_history', () => sql`DELETE FROM public.lead_stage_history WHERE lead_id = ANY(${allLeadIds})`);
+    await runStep('delete_assign_history', () => sql`DELETE FROM public.lead_assignment_history WHERE lead_id = ANY(${allLeadIds})`);
+    await runStep('delete_leads', () => sql`DELETE FROM public.leads WHERE id = ANY(${allLeadIds})`);
+  }
+  if (tracker.unitIds.length) {
+    await runStep('delete_units', () => sql`DELETE FROM public.units WHERE id = ANY(${tracker.unitIds})`);
+  }
+  if (tracker.buildingIds.length) {
+    await runStep('delete_buildings', () => sql`DELETE FROM public.buildings WHERE id = ANY(${tracker.buildingIds})`);
+  }
+  if (tracker.managerUsers.length) {
+    const userIds = tracker.managerUsers.map((u) => u.id);
+    await runStep('delete_user_project_access', () => sql`DELETE FROM public.user_project_access WHERE user_id = ANY(${userIds})`);
+    await runStep('delete_users', () => sql`DELETE FROM public.users WHERE id = ANY(${userIds})`);
+  }
+  if (tracker.projectIds.length) {
+    await runStep('delete_projects', () => sql`DELETE FROM public.projects WHERE id = ANY(${tracker.projectIds})`);
   }
   return cleanupErrors;
 }
 
 function makeMetricsBucket() {
-  return {
-    list_and_filters: { samples: [], errors: 0, timeouts: 0 },
-    board_and_columns: { samples: [], errors: 0, timeouts: 0 },
-    counters_and_analytics: { samples: [], errors: 0, timeouts: 0 },
-    updates_polling: { samples: [], errors: 0, timeouts: 0 },
-    webhook_to_db: { samples: [], errors: 0, timeouts: 0 },
-    distribution_and_writes: { samples: [], errors: 0, timeouts: 0 },
-    outbox_background: { samples: [], errors: 0, timeouts: 0 },
-    export_separate: { samples: [], errors: 0, timeouts: 0 }
-  };
+  const bucket = {};
+  for (const key of MANDATORY_METRIC_KEYS) {
+    bucket[key] = { samples: [], errors: 0, timeouts: 0 };
+  }
+  return bucket;
 }
 
 function recordResult(bucket, key, res) {
@@ -448,109 +644,183 @@ function recordResult(bucket, key, res) {
   bucket[key].samples.push(res.elapsed);
 }
 
-async function runPhase({ durationMs, sessions, baseUrls, tokens, seeded, webhookSecret, timeoutMs, runId }) {
+async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webhookSecret, timeoutMs, runId }) {
   const bucket = makeMetricsBucket();
   const phaseStart = performance.now();
   const deadline = phaseStart + durationMs;
   let seq = 0;
   let accessViolations = 0;
+  let webhookResponseMismatches = 0;
+  let distributionAssignedCount = 0;
+  let outboxProcessedCount = 0;
+
+  const sampleCardLeadIds = tracker.leadIds.slice(0, 20);
 
   const sessionWorkers = Array.from({ length: sessions }, async (_, sessionIdx) => {
-    const user = seeded.managerUsers[sessionIdx % seeded.managerUsers.length];
+    const user = tracker.managerUsers[sessionIdx % tracker.managerUsers.length];
     const token = tokens.get(user.id);
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-    let cursor = new Date().toISOString();
 
     while (performance.now() < deadline) {
       const opIdx = seq++;
-      const baseUrl = baseUrls[opIdx % baseUrls.length];
+      const baseA = baseUrls[opIdx % baseUrls.length];
+      const baseB = baseUrls[(opIdx + 1) % baseUrls.length];
 
-      // 1. List & pagination & filters
-      const pageNum = (opIdx % 3) + 1;
-      const listRes = await timedJsonFetch(
-        `${baseUrl}/api/leads?page=${pageNum}&limit=25&stage=NEW`,
-        { headers },
-        timeoutMs
-      );
-      recordResult(bucket, 'list_and_filters', listRes);
+      // 1. List page 1 + nextCursor pagination
+      const listRes = await timedJsonFetch(`${baseA}/api/leads?limit=25`, { headers }, timeoutMs);
+      recordResult(bucket, 'leads_list_page1', listRes);
       if (listRes.ok && !user.allProjects && Array.isArray(listRes.body?.data?.leads)) {
-        const leak = listRes.body.data.leads.some((l) => Number(l.interested_project_id) !== user.allowedProjectId);
-        if (leak) accessViolations += 1;
+        if (listRes.body.data.leads.some((l) => Number(l.interested_project_id) !== user.allowedProjectId)) {
+          accessViolations += 1;
+        }
+      }
+      const nextCursor = listRes.body?.data?.nextCursor;
+      if (nextCursor) {
+        const page2Res = await timedJsonFetch(
+          `${baseB}/api/leads?limit=25&cursor=${encodeURIComponent(nextCursor)}`,
+          { headers },
+          timeoutMs
+        );
+        recordResult(bucket, 'leads_list_next_cursor', page2Res);
+        if (page2Res.ok && !user.allProjects && Array.isArray(page2Res.body?.data?.leads)) {
+          if (page2Res.body.data.leads.some((l) => Number(l.interested_project_id) !== user.allowedProjectId)) {
+            accessViolations += 1;
+          }
+        }
       }
 
-      // 2. Board & independent column load
-      const boardRes = await timedFetch(`${baseUrl}/api/leads/board?perStageLimit=20`, { headers }, timeoutMs);
-      recordResult(bucket, 'board_and_columns', boardRes);
-
-      // 3. Counters & analytics
-      const statsRes = await timedFetch(`${baseUrl}/api/leads/stats`, { headers }, timeoutMs);
-      recordResult(bucket, 'counters_and_analytics', statsRes);
-      if (opIdx % 4 === 0) {
-        const perfRes = await timedFetch(`${baseUrl}/api/leads/performance`, { headers }, timeoutMs);
-        recordResult(bucket, 'counters_and_analytics', perfRes);
-      }
-
-      // 4. Updates polling across processes
-      const updRes = await timedJsonFetch(
-        `${baseUrl}/api/leads/updates?since=${encodeURIComponent(cursor)}`,
+      // 2. Filtered list
+      const filtRes = await timedJsonFetch(
+        `${baseA}/api/leads?stage=NEW&projectId=${user.allowedProjectId}&limit=25`,
         { headers },
         timeoutMs
       );
-      recordResult(bucket, 'updates_polling', updRes);
-      if (updRes.ok && updRes.body?.data?.cursor) {
-        cursor = updRes.body.data.cursor;
+      recordResult(bucket, 'leads_list_filtered', filtRes);
+
+      // 3. Board + per-column load-more using column nextCursor
+      const boardRes = await timedJsonFetch(`${baseA}/api/leads/board?perStageLimit=20`, { headers }, timeoutMs);
+      recordResult(bucket, 'leads_board', boardRes);
+      const cols = boardRes.body?.data?.boardColumns || {};
+      if (boardRes.ok && !user.allProjects) {
+        for (const col of Object.values(cols)) {
+          if ((col?.leads || []).some((l) => Number(l.interested_project_id) !== user.allowedProjectId)) {
+            accessViolations += 1;
+          }
+        }
+      }
+      const colEntry = Object.entries(cols).find(([, c]) => Boolean(c?.nextCursor));
+      if (colEntry) {
+        const [stageCode, colData] = colEntry;
+        const colMoreRes = await timedJsonFetch(
+          `${baseB}/api/leads?stage=${encodeURIComponent(stageCode)}&cursor=${encodeURIComponent(colData.nextCursor)}&limit=20`,
+          { headers },
+          timeoutMs
+        );
+        recordResult(bucket, 'leads_board_column_more', colMoreRes);
       }
 
-      // 5. Webhook -> DB + distribution + outbox (admin/director sessions)
+      // 4. Card detail & history (ADMIN/DIRECTOR or own lead)
+      if (user.allProjects && sampleCardLeadIds.length > 0) {
+        const cardId = sampleCardLeadIds[opIdx % sampleCardLeadIds.length];
+        const cardRes = await timedJsonFetch(`${baseA}/api/leads/${cardId}`, { headers }, timeoutMs);
+        recordResult(bucket, 'lead_card_detail', cardRes);
+      }
+
+      // 5. Counters & analytics separately
+      const statsRes = await timedJsonFetch(`${baseA}/api/leads/stats`, { headers }, timeoutMs);
+      recordResult(bucket, 'leads_stats', statsRes);
+      if (opIdx % 4 === 0) {
+        const perfRes = await timedJsonFetch(`${baseB}/api/leads/performance`, { headers }, timeoutMs);
+        recordResult(bucket, 'leads_performance', perfRes);
+      }
+
+      // 6. A -> B updates propagation: Process A writes unique lead, Process B polls /updates until that leadId appears
       if (sessionIdx === 0 && opIdx % 3 === 0) {
-        const idemKey = `gap09-${runId}-${opIdx}`;
+        const sinceIso = new Date(Date.now() - 2000).toISOString();
+        const createRes = await timedJsonFetch(
+          `${baseUrls[0]}/api/leads`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              full_name: `GAP09_${runId}_UPD_${opIdx}`,
+              phone: `+992992${String(opIdx).padStart(6, '0')}`,
+              source: 'WEBSITE',
+              interested_project_id: tracker.projectIds[0]
+            })
+          },
+          timeoutMs
+        );
+        const createdId = Number(createRes.body?.data?.lead?.id || createRes.body?.data?.id || 0);
+        if (createRes.ok && createdId > 0) {
+          const tWrite = performance.now();
+          let found = false;
+          for (let attempt = 0; attempt < 15 && performance.now() < deadline + 2000; attempt += 1) {
+            const updRes = await timedJsonFetch(
+              `${baseUrls[1 % baseUrls.length]}/api/leads/updates?since=${encodeURIComponent(sinceIso)}`,
+              { headers },
+              timeoutMs
+            );
+            if (updRes.ok && Array.isArray(updRes.body?.data?.leads)) {
+              if (updRes.body.data.leads.some((l) => Number(l.id) === createdId)) {
+                bucket.updates_event_a_to_b.samples.push(performance.now() - tWrite);
+                found = true;
+                break;
+              }
+            }
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          if (!found) bucket.updates_event_a_to_b.errors += 1;
+        }
+      }
+
+      // 7. Webhook -> DB + duplicate check across both processes
+      if (sessionIdx === 0 && opIdx % 3 === 1) {
+        const idemKey = `gap09-wh-${runId}-${opIdx}`;
         const whPayload = JSON.stringify({
           full_name: `GAP09_${runId}_WH_${opIdx}`,
           phone: `+992991${String(opIdx).padStart(6, '0')}`,
           source: 'INSTAGRAM',
           idempotency_key: idemKey
         });
-        const whRes = await timedFetch(
+        const wh1 = await timedJsonFetch(
           `${baseUrls[0]}/api/leads/webhook`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-webhook-secret': webhookSecret },
-            body: whPayload
-          },
+          { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-webhook-secret': webhookSecret }, body: whPayload },
           timeoutMs
         );
-        recordResult(bucket, 'webhook_to_db', whRes);
-        // Repeat with same idempotency_key to verify dedup under load
-        await timedFetch(
+        recordResult(bucket, 'webhook_to_db', wh1);
+        const wh2 = await timedJsonFetch(
           `${baseUrls[1 % baseUrls.length]}/api/leads/webhook`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-webhook-secret': webhookSecret },
-            body: whPayload
-          },
+          { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-webhook-secret': webhookSecret }, body: whPayload },
           timeoutMs
         );
+        if (!wh1.ok || !wh2.ok || wh2.body?.data?.duplicate !== true || Number(wh1.body?.data?.leadId) !== Number(wh2.body?.data?.leadId)) {
+          webhookResponseMismatches += 1;
+        }
       }
 
-      if (user.role === 'ADMIN' && opIdx % 5 === 0) {
-        const distRes = await timedFetch(
-          `${baseUrl}/api/leads/distribution/pool-run-once`,
-          { method: 'POST', headers, body: '{}' },
+      // 8. Distribution & Outbox with real `ignore_enabled: true`
+      if (user.role === 'ADMIN' && opIdx % 4 === 0) {
+        const distRes = await timedJsonFetch(
+          `${baseA}/api/leads/distribution/pool-run-once`,
+          { method: 'POST', headers, body: JSON.stringify({ ignore_enabled: true, batch_size: 25 }) },
           timeoutMs
         );
-        recordResult(bucket, 'distribution_and_writes', distRes);
+        recordResult(bucket, 'distribution_pool_run_once', distRes);
+        distributionAssignedCount += Number(distRes.body?.data?.assigned || distRes.body?.data?.processed || 0);
 
-        const outboxRes = await timedFetch(
-          `${baseUrl}/api/outbox/run-once`,
-          { method: 'POST', headers, body: JSON.stringify({ forceOverride: true }) },
+        const outboxRes = await timedJsonFetch(
+          `${baseB}/api/outbox/run-once`,
+          { method: 'POST', headers, body: JSON.stringify({ ignore_enabled: true, batch_size: 25 }) },
           timeoutMs
         );
-        recordResult(bucket, 'outbox_background', outboxRes);
+        recordResult(bucket, 'outbox_run_once', outboxRes);
+        outboxProcessedCount += Number(outboxRes.body?.data?.processed || outboxRes.body?.data?.succeeded || 0);
       }
 
-      // 6. Export measured separately from normal reads
+      // 9. Export measured separately
       if (sessionIdx === 1 && opIdx % 6 === 0) {
-        const expRes = await timedFetch(`${baseUrl}/api/leads/export?format=csv`, { headers }, timeoutMs);
+        const expRes = await timedJsonFetch(`${baseA}/api/leads/export?format=csv`, { headers }, timeoutMs);
         recordResult(bucket, 'export_separate', expRes);
       }
     }
@@ -558,12 +828,18 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, seeded, webhoo
 
   await Promise.all(sessionWorkers);
   const actualDurationMs = performance.now() - phaseStart;
-
   const summary = {};
   for (const [k, v] of Object.entries(bucket)) {
     summary[k] = summarizeLatencies(v.samples, v.errors, v.timeouts, actualDurationMs);
   }
-  return { summary, actualDurationMs: Number(actualDurationMs.toFixed(1)), accessViolations };
+  return {
+    summary,
+    actualDurationMs: Number(actualDurationMs.toFixed(1)),
+    accessViolations,
+    webhookResponseMismatches,
+    distributionAssignedCount,
+    outboxProcessedCount
+  };
 }
 
 async function main() {
@@ -577,6 +853,7 @@ async function main() {
     return;
   }
 
+  let exitCode = 1;
   const config = parseLoadConfig();
   const safety = checkEnvironmentSafety();
   if (!safety.ok) {
@@ -585,7 +862,8 @@ async function main() {
       reason: safety.reason,
       metadata: collectRuntimeMetadata(config)
     }, null, 2));
-    process.exit(safety.exitCode);
+    process.exitCode = safety.exitCode;
+    return;
   }
 
   const runId = crypto.randomBytes(4).toString('hex');
@@ -597,13 +875,25 @@ async function main() {
   });
 
   const children = [];
-  let seeded = null;
+  const tracker = {
+    projectIds: [],
+    buildingIds: [],
+    unitIds: [],
+    dealIds: [],
+    managerUsers: [],
+    leadIds: [],
+    taskIds: [],
+    commIds: [],
+    stageHistoryIds: [],
+    outboxIds: []
+  };
+  let cleanupDone = false;
   const cleanupErrors = [];
 
   try {
-    seeded = await seedSyntheticDataset(sql, runId, config);
+    await seedSyntheticDataset(sql, runId, config, tracker);
     const tokens = new Map();
-    for (const u of seeded.managerUsers) {
+    for (const u of tracker.managerUsers) {
       tokens.set(u.id, jwt.sign({ id: u.id, role: u.role }, jwtSecret, { expiresIn: '1h' }));
     }
 
@@ -613,7 +903,11 @@ async function main() {
       const worker = await spawnBackendProcess(basePort + i, {
         NODE_ENV: 'test',
         JWT_SECRET: jwtSecret,
-        WEBHOOK_SECRET: webhookSecret
+        WEBHOOK_SECRET: webhookSecret,
+        TEST_DATABASE_URL: process.env.TEST_DATABASE_URL,
+        TEST_SUPABASE_URL: process.env.TEST_SUPABASE_URL,
+        TEST_SUPABASE_KEY: process.env.TEST_SUPABASE_KEY || process.env.TEST_SUPABASE_SERVICE_ROLE_KEY,
+        TEST_SUPABASE_SERVICE_ROLE_KEY: process.env.TEST_SUPABASE_SERVICE_ROLE_KEY || process.env.TEST_SUPABASE_KEY
       });
       children.push(worker.child);
       baseUrls.push(`http://127.0.0.1:${worker.port}`);
@@ -624,7 +918,7 @@ async function main() {
       sessions: config.sessions,
       baseUrls,
       tokens,
-      seeded,
+      tracker,
       webhookSecret,
       timeoutMs: config.requestTimeoutMs,
       runId: `${runId}_w`
@@ -635,13 +929,13 @@ async function main() {
       sessions: config.sessions,
       baseUrls,
       tokens,
-      seeded,
+      tracker,
       webhookSecret,
       timeoutMs: config.requestTimeoutMs,
       runId: `${runId}_m`
     });
 
-    // Post-load DB invariants
+    // Post-load DB invariants (before stopping children / cleanup)
     const [{ c: dupCount }] = await sql`
       SELECT COUNT(*)::int AS c FROM (
         SELECT phone FROM public.leads
@@ -649,34 +943,55 @@ async function main() {
         GROUP BY phone HAVING COUNT(*) > 1
       ) t
     `;
+
+    // Canonical capacity check matching 072_r09_2_gap01_1
     const [{ c: capViolations }] = await sql`
       SELECT COUNT(*)::int AS c FROM (
-        SELECT l.responsible_user_id, COUNT(*)::int AS active_cnt, u.max_active_leads
-        FROM public.leads l
-        JOIN public.users u ON u.id = l.responsible_user_id
-        WHERE l.responsible_user_id = ANY(${seeded.managerUsers.map((u) => u.id)})
-          AND COALESCE(l.stage, l.status) NOT IN ('SIGNED', 'WON', 'LOST')
-        GROUP BY l.responsible_user_id, u.max_active_leads
-        HAVING u.max_active_leads IS NOT NULL AND COUNT(*) > u.max_active_leads
+        SELECT u.id, u.max_active_leads, (
+          SELECT COUNT(*)::int FROM public.leads l
+          WHERE l.responsible_user_id = u.id
+            AND l.archived_at IS NULL
+            AND l.status <> 'LOST'
+            AND COALESCE(l.stage, l.status) NOT IN ('LOST', 'SIGNED')
+            AND NOT EXISTS (SELECT 1 FROM public.deals d WHERE d.lead_id = l.id AND d.status = 'SIGNED')
+        ) AS open_count
+        FROM public.users u
+        WHERE u.id = ANY(${tracker.managerUsers.map((u) => u.id)})
+          AND u.is_active = 1
+          AND u.is_sales_rep IS TRUE
+      ) t
+      WHERE max_active_leads IS NOT NULL AND open_count > max_active_leads
+    `;
+
+    // Actual DB check for outbox duplicate effects on our seeded outbox rows
+    const [{ c: outboxDupCount }] = await sql`
+      SELECT COUNT(*)::int AS c FROM (
+        SELECT event_key FROM public.crm_outbox_events
+        WHERE id = ANY(${tracker.outboxIds.length ? tracker.outboxIds : [-1]})
+          AND status = 'PROCESSED'
+        GROUP BY event_key HAVING COUNT(*) > 1
       ) t
     `;
 
-    // Cleanup before verdict so cleanupErrors are included
-    const errs = await cleanupSyntheticDataset(sql, seeded);
-    cleanupErrors.push(...errs);
-    seeded = null;
+    await stopAndAwaitChildren(children);
+    cleanupErrors.push(...await cleanupSyntheticDataset(sql, runId, tracker));
+    cleanupDone = true;
 
     const invariants = {
       duplicateWebhookLeads: dupCount,
+      webhookResponseMismatches: warmup.webhookResponseMismatches + measurement.webhookResponseMismatches,
       accessViolations: warmup.accessViolations + measurement.accessViolations,
       capacityViolations: capViolations,
-      outboxDuplicateEffects: 0,
+      outboxDuplicateEffects: outboxDupCount,
+      distributionAssignedCount: warmup.distributionAssignedCount + measurement.distributionAssignedCount,
+      outboxProcessedCount: warmup.outboxProcessedCount + measurement.outboxProcessedCount,
       cleanupErrors
     };
-    const verdict = evaluateN02Pass(measurement.summary, invariants);
 
+    const verdict = evaluateN02Pass(measurement.summary, invariants, config);
     const report = {
-      status: verdict.passed ? 'PASS' : 'FAIL',
+      status: verdict.acceptanceStatus,
+      technicalPass: verdict.passed,
       verdict,
       invariants,
       metadata: collectRuntimeMetadata(config),
@@ -687,16 +1002,14 @@ async function main() {
     const jsonText = JSON.stringify(report, null, 2);
     if (config.outPath) writeFileSync(config.outPath, jsonText, 'utf8');
     console.log(jsonText);
-    process.exit(verdict.passed ? 0 : 1);
+    exitCode = verdict.passed ? 0 : 1;
   } finally {
-    for (const c of children) {
-      try { c.kill('SIGTERM'); } catch { /* ignore */ }
-    }
-    if (seeded) {
-      const errs = await cleanupSyntheticDataset(sql, seeded);
-      cleanupErrors.push(...errs);
+    await stopAndAwaitChildren(children);
+    if (!cleanupDone) {
+      cleanupErrors.push(...await cleanupSyntheticDataset(sql, runId, tracker));
     }
     await sql.end({ timeout: 5 }).catch(() => {});
+    process.exitCode = exitCode;
   }
 }
 
@@ -704,6 +1017,6 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
   main().catch((err) => {
     console.error(JSON.stringify({ status: 'FAIL', error: err?.message || String(err) }));
-    process.exit(1);
+    process.exitCode = 1;
   });
 }

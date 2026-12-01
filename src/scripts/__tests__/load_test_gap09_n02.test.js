@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   N02_CRITERIA,
+  MANDATORY_METRIC_KEYS,
   parseLoadConfig,
   checkEnvironmentSafety,
   computePercentile,
@@ -8,7 +9,28 @@ import {
   evaluateN02Pass
 } from '../load-test-gap09-n02.mjs';
 
-describe('GAP-09A Load Test Harness (N-02 / A52)', () => {
+function makeAllPassingMetrics() {
+  const fast = summarizeLatencies([10, 20, 30, 40, 50], 0, 0, 1000);
+  const out = {};
+  for (const k of MANDATORY_METRIC_KEYS) {
+    out[k] = fast;
+  }
+  out.export_separate = summarizeLatencies([2100], 0, 0, 1000);
+  return out;
+}
+
+const CLEAN_INVARIANTS = {
+  duplicateWebhookLeads: 0,
+  webhookResponseMismatches: 0,
+  accessViolations: 0,
+  capacityViolations: 0,
+  outboxDuplicateEffects: 0,
+  distributionAssignedCount: 5,
+  outboxProcessedCount: 5,
+  cleanupErrors: []
+};
+
+describe('GAP-09A.1 Load Test Harness (N-02 / A52)', () => {
   it('enforces exact N-02 criteria from TZ without altering thresholds', () => {
     expect(N02_CRITERIA).toEqual({
       readApiP95MsMax: 1500,
@@ -35,51 +57,54 @@ describe('GAP-09A Load Test Harness (N-02 / A52)', () => {
     expect(prod.reason).toMatch(/FATAL_PRODUCTION_REFERENCE_DETECTED/);
   });
 
-  it('parameterizes volume and refuses to claim 2x vs production when baseline is unknown', () => {
-    const cfg = parseLoadConfig({}, []);
-    expect(cfg.baselineVolumeKnown).toBe(false);
-    expect(cfg.scale).toBe(2);
-    expect(cfg.sessions).toBeGreaterThanOrEqual(10);
-    expect(cfg.backendProcesses).toBeGreaterThanOrEqual(2);
-    expect(cfg.scaleCaveat).toMatch(/2x NOT claimed vs production/i);
+  it('scales --baseline-leads * --scale, validates numeric args, and marks unknown baseline as SYNTHETIC_BENCHMARK / PARTIAL', () => {
+    const synth = parseLoadConfig({}, []);
+    expect(synth.baselineVolumeKnown).toBe(false);
+    expect(synth.benchmarkMode).toBe('SYNTHETIC_BENCHMARK');
+    expect(synth.totalLeads).toBe(1000);
 
-    const withBaseline = parseLoadConfig({}, ['--baseline-leads', '1200', '--scale', '2']);
-    expect(withBaseline.baselineVolumeKnown).toBe(true);
+    const scaled = parseLoadConfig({}, ['--baseline-leads', '1200', '--scale', '2']);
+    expect(scaled.baselineVolumeKnown).toBe(true);
+    expect(scaled.benchmarkMode).toBe('SCALED_FROM_BASELINE');
+    expect(scaled.baseLeads).toBe(1200);
+    expect(scaled.totalLeads).toBe(2400);
+
+    expect(() => parseLoadConfig({}, ['--sessions', '3'])).toThrow(/Invalid parameter --sessions/);
+    expect(() => parseLoadConfig({}, ['--baseline-leads', 'abc'])).toThrow(/Invalid parameter --baseline-leads/);
+
+    const partialResult = evaluateN02Pass(makeAllPassingMetrics(), CLEAN_INVARIANTS, synth);
+    expect(partialResult.passed).toBe(true);
+    expect(partialResult.acceptanceStatus).toBe('PARTIAL');
+
+    const fullResult = evaluateN02Pass(makeAllPassingMetrics(), CLEAN_INVARIANTS, scaled);
+    expect(fullResult.passed).toBe(true);
+    expect(fullResult.acceptanceStatus).toBe('PASS');
   });
 
-  it('computes P50/P95/P99 and rejects PASS when correctness invariants fail despite fast latencies', () => {
-    const samples = Array.from({ length: 100 }, (_, i) => i + 1); // 1..100ms
-    const summary = summarizeLatencies(samples, 0, 0, 1000);
-    expect(computePercentile(samples, 50)).toBe(50);
+  it('evaluates each mandatory endpoint separately and fails on skipped workers, cleanup errors, or slow single endpoint', () => {
+    const metrics = makeAllPassingMetrics();
+    metrics.lead_card_detail = summarizeLatencies([1600], 0, 0, 1000);
+    const slowCard = evaluateN02Pass(metrics, CLEAN_INVARIANTS, { baselineVolumeKnown: true });
+    expect(slowCard.passed).toBe(false);
+    expect(slowCard.checks.readP95Ok).toBe(false);
+
+    const skippedWorker = evaluateN02Pass(
+      makeAllPassingMetrics(),
+      { ...CLEAN_INVARIANTS, outboxProcessedCount: 0 },
+      { baselineVolumeKnown: true }
+    );
+    expect(skippedWorker.passed).toBe(false);
+    expect(skippedWorker.checks.workersProcessed).toBe(false);
+
+    const cleanupFail = evaluateN02Pass(
+      makeAllPassingMetrics(),
+      { ...CLEAN_INVARIANTS, cleanupErrors: ['delete_leads: FK error'] },
+      { baselineVolumeKnown: true }
+    );
+    expect(cleanupFail.passed).toBe(false);
+    expect(cleanupFail.checks.invariantsOk).toBe(false);
+
+    const samples = Array.from({ length: 100 }, (_, i) => i + 1);
     expect(computePercentile(samples, 95)).toBe(95);
-    expect(computePercentile(samples, 99)).toBe(99);
-    expect(summary.p95_ms).toBe(95);
-
-    const fastMetrics = {
-      list_and_filters: summary,
-      board_and_columns: summary,
-      counters_and_analytics: summary,
-      updates_polling: summary,
-      export_separate: summarizeLatencies([2100], 0, 0, 1000)
-    };
-
-    const cleanPass = evaluateN02Pass(fastMetrics, {
-      duplicateWebhookLeads: 0,
-      accessViolations: 0,
-      capacityViolations: 0,
-      outboxDuplicateEffects: 0,
-      cleanupErrors: []
-    });
-    expect(cleanPass.passed).toBe(true);
-
-    const dirtyFail = evaluateN02Pass(fastMetrics, {
-      duplicateWebhookLeads: 0,
-      accessViolations: 1,
-      capacityViolations: 0,
-      outboxDuplicateEffects: 0,
-      cleanupErrors: []
-    });
-    expect(dirtyFail.passed).toBe(false);
-    expect(dirtyFail.checks.invariantsOk).toBe(false);
   });
 });

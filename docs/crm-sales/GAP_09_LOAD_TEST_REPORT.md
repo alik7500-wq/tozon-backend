@@ -1,8 +1,8 @@
-# GAP-09A: Нагрузочный стенд и отчёт по `N-02` и `A52`
+# GAP-09A.1: Нагрузочный стенд и отчёт по `N-02` и `A52`
 
 - **Дата:** 2026-12-01
-- **Статус `GAP-09A`:** `PARTIAL` (воспроизводимый 2-процессный нагрузочный стенд реализован и проверен unit-тестами, пробный запуск без тестовой PostgreSQL честно вернул `NOT_RUN`, exit code `2`)
-- **Контрольный Backend (`alik7500-wq/tozon-backend`, ветка `feat/crm-sales-completion`):** база `88221ae74674e00845b5fe957132413a54095d9b`
+- **Статус `GAP-09A.1`:** `PARTIAL` (достоверность стенда исправлена и проверена unit-тестами `4/4 PASS`; пробный запуск без тестовой PostgreSQL/PostgREST честно вернул `NOT_RUN`, exit code `2`)
+- **Контрольный Backend (`alik7500-wq/tozon-backend`, ветка `feat/crm-sales-completion`):** база `a69338cf40e67f3d1605565064c72e878e3d0955`
 - **Контрольный Frontend (`alik7500-wq/tozon-crm`, ветка `a00`):** `34870040106d21a26a7b5c03bb62190c31fe0381`
 - **Ограничение среды:** `main`, `production` (`yeslzrrcwgcqfxhgbrqk`) и реальные внешние отправки не изменялись; `PGlite` не используется как доказательство производительности PostgreSQL или конкурентности двух backend-процессов.
 
@@ -20,31 +20,22 @@
 | Приёмка `A52` (`P1`) | Выполнение критериев `N-02` либо подтверждённый `BLOCKED`/`FAIL`, без ложного `PASS` | `A52` |
 
 ### Явное ограничение по объёму `2x`
-В репозитории отсутствуют фактические количественные метрики текущей production-базы (число лидов, задач, коммуникаций, сделок). Поэтому объём в [load-test-gap09-n02.mjs](file:///d:/tozon-crm/server/src/scripts/load-test-gap09-n02.mjs) параметризуется через `LOAD_BASE_LEADS * LOAD_SCALE` (по умолчанию `500 * 2 = 1000` лидов, `4` проекта, `12` пользователей с разными `user_project_access` и `max_active_leads`). До передачи фактического baseline (`--baseline-leads`) флаг `baselineVolumeKnown` равен `false`, и кратность `2x` к production **не объявляется достигнутой**.
+В репозитории отсутствуют фактические количественные метрики текущей production-базы. В [load-test-gap09-n02.mjs](file:///d:/tozon-crm/server/src/scripts/load-test-gap09-n02.mjs) параметр `--baseline-leads <N>` реально задаёт базу, от которой умножается `--scale` (`totalLeads = baseLeads * scale`). При отсутствии `--baseline-leads` прогон помечается как `SYNTHETIC_BENCHMARK` (`baselineVolumeKnown: false`), а полная приёмка `N-02`/`A52` остаётся `PARTIAL` (без объявления `PASS`).
 
 ---
 
-## 2. Архитектура стенда ([load-test-gap09-n02.mjs](file:///d:/tozon-crm/server/src/scripts/load-test-gap09-n02.mjs))
+## 2. Архитектура и исправления достоверности (`GAP-09A.1`)
 
-1. **Изоляция и безопасность:** обязательны `TEST_DATABASE_URL`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_SERVICE_ROLE_KEY`; при обнаружении `yeslzrrcwgcqfxhgbrqk` или отсутствии тестовой БД скрипт завершается с кодом `2` (`NOT_RUN`) без фиктивных замеров.
-2. **Два независимых backend-процесса:** запускаются 2 дочерних Node.js-процесса с реальным `server/src/app.js` (`NODE_ENV=test`) на разных портах, подключённых к общей тестовой PostgreSQL + PostgREST. Внешние каналы (`INSTAGRAM_LIVE_SYNC_ENABLED=false`, `MOIZVONKI_ENABLED=false`, `CALL_AI_WORKER_ENABLED=false`, `TELEGRAM_BOT_ENABLED=false`) отключены.
-3. **Раздельные фазы:**
-   - **Warmup** (`LOAD_WARMUP_MS`, по умолчанию `5000 ms`) — прогрев без смешивания с основным замером.
-   - **Measurement** (`LOAD_MEASURE_MS`, по умолчанию `15000 ms`) — измерение `P50 / P95 / P99 / max / RPS / errors / timeouts` раздельно по группам:
-     - `list_and_filters` (`GET /api/leads?page=...&limit=25&stage=NEW`);
-     - `board_and_columns` (`GET /api/leads/board?perStageLimit=20`);
-     - `counters_and_analytics` (`GET /api/leads/stats`, `GET /api/leads/performance`);
-     - `updates_polling` (`GET /api/leads/updates?since=...` между процессами);
-     - `webhook_to_db` (`POST /api/leads/webhook` с повторами по `idempotency_key`);
-     - `distribution_and_writes` (`POST /api/leads/distribution/pool-run-once`);
-     - `outbox_background` (`POST /api/outbox/run-once`);
-     - `export_separate` (`GET /api/leads/export?format=csv` — отдельно от обычного чтения).
+1. **Реальная схема данных:** 9 канонических этапов (`CANONICAL_STAGES` из `leadDomain.js`), подтверждение `SIGNED` синтетическими `buildings` + `units` + `deals(status='SIGNED')`, корректные колонки `lead_communications`, `lead_stage_history`, `tasks`, `crm_outbox_events` без `.catch(() => {})` и с проверкой количества вставленных строк и трекингом ID даже при частичной ошибке.
+2. **Изоляция и согласованность:** явная передача `TEST_DATABASE_URL`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_KEY`, `TEST_SUPABASE_SERVICE_ROLE_KEY` и `NODE_ENV=test` дочерним процессам до импорта `connection.js`; проверка согласованности PostgreSQL и PostgREST до старта нагрузки; отсутствие `process.exit()` до завершения `finally` (сначала остановка и ожидание дочерних процессов, затем очистка всех созданных сущностей, включая webhook-лиды, outbox, уведомления).
+3. **Раздельные метрики по каждому обязательному endpoint:** `leads_list_page1`, `leads_list_next_cursor` (через `nextCursor`), `leads_list_filtered`, `leads_board`, `leads_board_column_more` (догрузка колонки по `nextCursor`), `lead_card_detail`, `leads_stats`, `leads_performance`, `updates_event_a_to_b` (запись уникального лида через процесс A и измерение появления именно этого `leadId` в `/api/leads/updates` через процесс B; отдельно отмечено, что замер задержки до UI выполняется только в реальном браузере), `webhook_to_db`, `distribution_pool_run_once` (`ignore_enabled: true`), `outbox_run_once` (`ignore_enabled: true`) и `export_separate`.
 4. **Инварианты корректности (скорость без корректности ≠ `PASS`):**
-   - `duplicateWebhookLeads === 0`
-   - `accessViolations === 0` (отсутствие лидов чужих проектов у ограниченных менеджеров)
-   - `capacityViolations === 0` (отсутствие превышения `max_active_leads`)
-   - `outboxDuplicateEffects === 0`
-   - `cleanupErrors.length === 0` (удаление всех синтетических записей по `runId` в `finally`)
+   - `duplicateWebhookLeads === 0` и `webhookResponseMismatches === 0` (проверка обоих ответов webhook и ровно одного лида в БД);
+   - `accessViolations === 0` (проверка scope на списке и доске);
+   - `capacityViolations === 0` (канонический SQL-подсчёт из миграции `072` с исключением `LOST`/`SIGNED` и `deals.status='SIGNED'`);
+   - `outboxDuplicateEffects === 0` (проверка по фактическим записям `crm_outbox_events` в БД);
+   - `distributionAssignedCount > 0` и `outboxProcessedCount > 0` (воркеры реально обработали события, а не вернули `skipped`);
+   - `cleanupErrors.length === 0` (ошибки очистки не подавляются).
 
 ---
 
