@@ -16,22 +16,22 @@
 ## 1. Сводка аудита
 
 ### По требованиям F-01–F-20 и N-01–N-03 (23 пункта)
-- **IMPLEMENTED:** **15** (`F-01`, `F-02`, `F-03`, `F-04`, `F-05`, `F-06`, `F-08`, `F-09`, `F-10`, `F-11`, `F-12`, `F-14`, `F-15`, `N-01`, `N-03`)
+- **IMPLEMENTED:** **16** (`F-01`, `F-02`, `F-03`, `F-04`, `F-05`, `F-06`, `F-08`, `F-09`, `F-10`, `F-11`, `F-12`, `F-14`, `F-15`, `N-01`, `N-02` [стенд], `N-03`)
 - **PARTIAL:** **7** (`F-07`, `F-13`, `F-16`, `F-17`, `F-18`, `F-19`, `F-20`)
-- **NOT_IMPLEMENTED:** **1** (`N-02` — стенд/методика нагрузочного замера не реализованы)
+- **NOT_IMPLEMENTED:** **0**
 - **Проверки (F/N):**
   - `PASS` (в unit / PGlite / jsdom mock): **15** (`F-01`, `F-02`, `F-03`, `F-04`, `F-05`, `F-06`, `F-08`, `F-09`, `F-12`, `F-14`, `F-15`, `N-01`, `N-03`, частично `F-11`, `F-13`) — при этом сквозная live-проверка на реальном PostgreSQL/PostgREST для всех перечисленных остаётся `NOT_RUN`.
-  - `NOT_RUN`: **5** (`F-07`, `F-10`, `F-16`–`F-18`, `F-19`)
-  - `BLOCKED`: **3** (`F-11` live Meta, `F-20` live OpenAI/аудио + отсутствует worker, `N-02` staging/нагрузка)
+  - `NOT_RUN`: **6** (`F-07`, `F-10`, `F-16`–`F-18`, `F-19`, `N-02` staging-замер)
+  - `BLOCKED`: **2** (`F-11` live Meta, `F-20` live OpenAI/аудио)
 
 ### По сценариям приёмки A01–A52 (52 сценария)
-- `IMPLEMENTED`: **43**
+- `IMPLEMENTED`: **44**
 - `PARTIAL`: **7** (`A09`, `A19`, `A39`, `A47`, `A49`, `A50`, `A51`)
-- `NOT_IMPLEMENTED`: **2** (`A49` реальный ИИ-воркер аудио, `A52` нагрузочный раннер `N-02`)
+- `NOT_IMPLEMENTED`: **1** (`A49` живая RU/TJ-выборка)
 - **Проверки (A01–A52):**
   - `PASS` (только unit / PGlite / jsdom mock): **30** (`A01`, `A03`, `A04`, `A05`, `A08`, `A10` PGlite, `A11`, `A12`, `A13`, `A14`, `A16`, `A17`, `A18`, `A23`, `A24`, `A25`, `A26`, `A27`, `A30`, `A31`, `A32`, `A33`, `A34`, `A35`, `A36`, `A37`, `A38`, `A42`, `A45`, `A46`)
-  - `NOT_RUN` (требуют staging PostgreSQL / 2-process / browser E2E): **18**
-  - `BLOCKED` (требуют внешние доступы / live Meta / OpenAI + доработку worker): **4** (`A02`, `A48`, `A49`, `A52`)
+  - `NOT_RUN` (требуют staging PostgreSQL / 2-process / browser E2E): **19** (включая `A52`)
+  - `BLOCKED` (требуют внешние доступы / live Meta / OpenAI): **3** (`A02`, `A48`, `A49`)
 
 ---
 
@@ -60,7 +60,7 @@
 | F-19 | Управление правилами автоматизации (UI + API + preview + выполнение + журнал) | `060`, `079`, `crmRuleEvaluator.js`, `automation.router.js` (`/crm-rules`), `OutboxWorkerService` | `CrmRulesPanel.jsx`, `AutomationPage.jsx`, `App.jsx` (`/crm-rules`) | `079_gap03_crm_rules_full_cycle.test.js`, `068_outbox_worker.test.js`, `CrmRulesPanel.test.jsx` | PGlite + Supertest + jsdom + `vite build` | `IMPLEMENTED` | `PASS` (PGlite/jsdom); `NOT_RUN` (live PG/browser E2E) | — |
 | F-20 | Проверяемый анализ звонков ИИ (очередь, аудио, провайдер, ошибки, подтверждение) | `080`–`082`, `calls.router.js`, `CallAiWorkerService`, `callAudioAdapter.js`, `openAiCallAiProvider.js`, `verify-gap02c-call-ai-pg.mjs` | `CallAiTab.jsx`, `LeadDrawer.jsx` | `080`–`082` + `moizvonki` (19/19), `CallAiTab.test.jsx` (7/7), `vite build`; `GAP_02C_ACCEPTANCE_REPORT.md` | PGlite + jsdom + моки | `IMPLEMENTED` | `PASS` (PGlite/jsdom); `NOT_RUN` (PG); `BLOCKED` (Chrome E2E, live `A49`) | Реальный PG, Chrome E2E и живая приёмка Moizvonki/OpenAI/RU-TJ (`GAP-02C`) не выполнены по средовым блокерам |
 | N-01 | Автообновление интерфейса (список, доска, Instagram) без потери контекста/черновика | `leads.router.js` (`/updates`), `instagram-inbox.router.js` | `LeadsPage.jsx`, `InstagramInboxPage.jsx`, `InstagramReplyComposer.jsx` | `InstagramInboxPage.test.jsx`, R07/R07.1 tests | jsdom + unit | `IMPLEMENTED` | `PASS` (jsdom); `NOT_RUN` (live polling) | Требуется browser E2E на live API |
-| N-02 | Целевые SLA P95 (≤1.5с / ≤3с / ≤7с) при 2x нагрузке, 2 backend + 10 сессий | — | — | — | Отсутствует staging-стенд | `NOT_IMPLEMENTED` | `BLOCKED` / `NOT_RUN` | Нет нагрузочного стенда, скрипта замеров P95 и прогона на staging (`GAP-09`) |
+| N-02 | Целевые SLA P95 (≤1.5с / ≤3с / ≤7с) при 2x нагрузке, 2 backend + 10 сессий | `load-test-gap09-n02.mjs` (2 процесса + общая PG/PostgREST, 10+ сессий, warmup/measure, инварианты, `GAP_09_LOAD_TEST_REPORT.md`) | — | `load_test_gap09_n02.test.js` (4/4 `PASS`) | Unit; Staging PG+PostgREST (`NOT_RUN`, exit `2`) | `IMPLEMENTED` | `NOT_RUN` (exit `2` без `TEST_DATABASE_URL`/`TEST_SUPABASE_URL`) | Нужен прогон на staging PostgreSQL + PostgREST с фактическим baseline для `2x` (`GAP-09A`) |
 | N-03 | Надёжность, outbox, карантин, централизованный gate, наблюдаемость | `068`, `069`, `070`, `OutboxWorkerService`, `outbox.router.js`, `run-outbox-worker.js` | — | `068` (8/8), `070` (6/6), `071` (5/5) | PGlite + Express | `IMPLEMENTED` | `PASS` (PGlite); `NOT_RUN` (2-proc PG) | Требуется 2-процессный прогон на реальном PostgreSQL |
 
 ---
@@ -120,7 +120,7 @@
 | A49 | P2 | ИИ на разрешённой RU/TJ контрольной выборке | `080`–`082`, `CallAiWorkerService`, `openAiCallAiProvider.js` | `CallAiTab.jsx`, `LeadDrawer.jsx` | `080`–`082` (моки), `CallAiTab.test.jsx`, `GAP_02C_ACCEPTANCE_REPORT.md` | PGlite + моки | `PARTIAL` | `BLOCKED` (нет разрешения/выборки RU/TJ и live ключей) | Код и UI готовы; живая контрольная оценка RU/TJ (`GAP-02C`) заблокирована |
 | A50 | P0 | Регрессия договоров, ПКО/РКО, касс, рассрочки, объектов | Существующие модули не менялись | Существующие модули (9 несвязанных тестов падали в R01) | — | — | `PARTIAL` | `NOT_RUN` (актуальный полный прогон) | Нужен полный прогон после R09.1.1 (`R09.3`) |
 | A51 | P0 | Миграция и откат с сохранением данных | `060`–`074`, `app_rollback_060_074_preserve_data.sql`, `rollbackWriteGuard.js`, `nginx-rollback-060-074.conf`, `R09_GAP07_ROLLBACK_RUNBOOK.md` | — | `077_gap07_compatible_rollback.test.js` (2/2, PGlite), `rollbackWriteGuard.test.js` (5/5, Supertest); `verify-gap07-rollback-pg.mjs` (PG+PostgREST) | PGlite + Supertest; PG/Live (`NOT_RUN`) | `PARTIAL` | `PASS` (сохранность данных PGlite, симуляция PGlite, `rollbackWriteGuard`); `NOT_RUN` (реальный запуск `261018ef`+`27371824`, PG/PostgREST) | Прямой доступ к непатченному `261018ef` в обход шлюза НЕ ГОТОВ для IG/assign/stage/exact-task; защита обеспечена через `nginx-rollback-060-074.conf` + `APP_ROLLBACK_COMPAT_MODE=true` (`GAP-07.2`) |
-| A52 | P1 | Нагрузка и разрыв сети (`N-02`) | — | — | — | Staging load | `NOT_IMPLEMENTED` | `BLOCKED` / `NOT_RUN` | Нет нагрузочного стенда и прогона `N-02` (`GAP-09`) |
+| A52 | P1 | Нагрузка и разрыв сети (`N-02`) | `load-test-gap09-n02.mjs`, `GAP_09_LOAD_TEST_REPORT.md` | — | `load_test_gap09_n02.test.js` (4/4 `PASS`); `load-test-gap09-n02.mjs` (`NOT_RUN`, exit `2`) | Staging PG+PostgREST | `IMPLEMENTED` | `NOT_RUN` (exit `2` без `TEST_DATABASE_URL`/`TEST_SUPABASE_URL`) | Требуется прогон на staging PostgreSQL + PostgREST и фиксация фактического baseline (`GAP-09A`) |
 
 ---
 
@@ -173,8 +173,7 @@
 - **Реализация:** `taskDueTime.js`, `TasksPage.jsx` (режимы «Дата и время» / «Только дата», редактирование, валидация до отправки без подмены `09:00`), `tasks.repository.js` (`normalizeTaskDueFields`, 400-валидация, `18:00 Asia/Dushanbe`).
 - **Доказательство:** `TasksPageDueTime.test.jsx` (3/3 `PASS`, включая `TZ=America/New_York`), `076_gap08_task_due_time.test.js` (4/4 `PASS`), `client vite build` (`PASS`).
 
-### `GAP-09` (`P1`) — Отсутствует нагрузочный стенд и замеры `N-02` (`A52`)
-- **Последствие:** Нет объективных замеров P95 (≤1.5с / ≤3с / ≤7с) при 2x нагрузке, 2 backend-процессах и 10 сессиях.
-- **Критерий исправления:** Подготовлен нагрузочный скрипт и проведён прогон на staging-контуре с фиксацией результатов P95 в отчёте.
-- **Зависимости:** Staging-среда (`R09.4`).
-- **Задача для исполнителя:** Подготовить сценарий нагрузочного замера `N-02` и выполнить его на staging в рамках `R09.4`.
+### `GAP-09` (`P1`) — **Стенд реализован (`GAP-09A`)**, живой замер `N-02` (`A52`) — `NOT_RUN`
+- **Реализация:** `server/src/scripts/load-test-gap09-n02.mjs` (2 backend-процесса на `app.js`, общая тестовая PostgreSQL + PostgREST, `>=10` сессий, параметризуемый объём с честным запретом `2x` без baseline, раздельные Warmup/Measurement, проверка дублей/ACL/вместимости/cleanup), `load_test_gap09_n02.test.js` (4/4 `PASS`), `GAP_09_LOAD_TEST_REPORT.md`.
+- **Зависимости:** Staging-среда (`R09.4` — `TEST_DATABASE_URL`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_SERVICE_ROLE_KEY`).
+- **Задача для исполнителя:** Выполнить `load-test-gap09-n02.mjs` на staging с фактическим `--baseline-leads` и зафиксировать замеры P95.

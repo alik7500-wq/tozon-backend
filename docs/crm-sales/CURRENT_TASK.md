@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-02C.2` — Исправление и фактический запуск приёмочного стенда ИИ-звонков (`verify-gap02c-browser-e2e.mjs` на реальном `createCallsRouter` + `CallAiWorkerService` + `PGlite` + Vite + Playwright Chromium; `verify-gap02c-call-ai-pg.mjs` — `fn_set_user_project_access`, восстановление через `CallAiWorkerService`, SQL-триггер отката, non-suppressed cleanup)
-- **Статус:** `PARTIAL` (Playwright Headless Chromium E2E `PASS` [`taskCount: 1`]; Call AI PGlite `080`–`082` + `moizvonki` `19/19 PASS`; фактический прогон PG+PostgREST `NOT_RUN` [`exit 2`]; живые Moizvonki/OpenAI/RU-TJ `A49` `BLOCKED`; подробности в [GAP_02C_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/GAP_02C_ACCEPTANCE_REPORT.md))
+- **ID задачи:** `GAP-09A` — Воспроизводимый нагрузочный стенд TOZON CRM по `N-02` и `A52` ([load-test-gap09-n02.mjs](file:///d:/tozon-crm/server/src/scripts/load-test-gap09-n02.mjs), 2 backend-процесса, общая тестовая PostgreSQL + PostgREST, 10+ сессий, раздельные Warmup/Measurement, инварианты корректности)
+- **Статус:** `PARTIAL` (стенд реализован и проверен unit-тестом `load_test_gap09_n02.test.js` `4/4 PASS`; пробный запуск `load-test-gap09-n02.mjs` без тестовой PostgreSQL/PostgREST честно вернул `NOT_RUN` [`exit 2`]; подробности в [GAP_09_LOAD_TEST_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/GAP_09_LOAD_TEST_REPORT.md))
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
