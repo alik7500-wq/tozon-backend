@@ -227,6 +227,24 @@ export function formatAreaM2(areaX100) {
   return Number(((Number(areaX100) || 0) / 100).toFixed(2));
 }
 
+function sourceFinancials(apartments, source, salesAmountUsd) {
+  const totals = {};
+  for (const key of ["soldAreaM2","paidCashUsd","paidBarterUsd","totalSettledUsd","remainingDebtUsd","overpaidUsd","calculatedCommissionUsd","approvedCommissionUsd","paidCommissionUsd","remainingCommissionUsd"]) {
+    totals[key] = 0;
+  }
+  for (const apartment of apartments) {
+    if (apartment.salesSource !== source) continue;
+    for (const key of Object.keys(totals)) {
+      const value = key === 'soldAreaM2' ? apartment.areaM2 : apartment[key];
+      totals[key] += Math.round((Number(value) || 0) * 100);
+    }
+  }
+  const salesMinor = Math.round((Number(salesAmountUsd) || 0) * 100);
+  const paidPercent = calculatePercent(Math.max(0, totals.totalSettledUsd - totals.overpaidUsd), salesMinor);
+  const debtPercent = calculatePercent(totals.remainingDebtUsd, salesMinor);
+  return { ...Object.fromEntries(Object.entries(totals).map(([key, minor]) => [key, minor / 100])), paidPercent, debtPercent };
+}
+
 export function formatMoneyUsd(amountMinor) {
   return Number(((Number(amountMinor) || 0) / 100).toFixed(2));
 }
@@ -1300,6 +1318,7 @@ export class ApartmentSalesReportService {
           salesSourceLabel: SALES_SOURCE_LABELS.DIRECT,
           soldCount: row.directSoldCount,
           salesAmountUsd: row.directSalesAmountUsd,
+          ...sourceFinancials(row.apartments, SALES_SOURCES.DIRECT, row.directSalesAmountUsd),
           paidDownPaymentUsd: row.directPaidDownPaymentUsd,
           paidDownPaymentPercent: row.directPaidDownPaymentPercent,
         },
@@ -1308,6 +1327,7 @@ export class ApartmentSalesReportService {
           salesSourceLabel: SALES_SOURCE_LABELS.MARKETER,
           soldCount: row.marketerSoldCount,
           salesAmountUsd: row.marketerSalesAmountUsd,
+          ...sourceFinancials(row.apartments, SALES_SOURCES.MARKETER, row.marketerSalesAmountUsd),
           paidDownPaymentUsd: row.marketerPaidDownPaymentUsd,
           paidDownPaymentPercent: row.marketerPaidDownPaymentPercent,
         },
@@ -1316,6 +1336,7 @@ export class ApartmentSalesReportService {
           salesSourceLabel: SALES_SOURCE_LABELS.UNSPECIFIED,
           soldCount: row.unspecifiedSoldCount,
           salesAmountUsd: row.unspecifiedSalesAmountUsd,
+          ...sourceFinancials(row.apartments, SALES_SOURCES.UNSPECIFIED, row.unspecifiedSalesAmountUsd),
           paidDownPaymentUsd: row.unspecifiedPaidDownPaymentUsd,
           paidDownPaymentPercent: row.unspecifiedPaidDownPaymentPercent,
         },
@@ -1390,6 +1411,7 @@ export class ApartmentSalesReportService {
       return publicRow;
     });
 
+    const allSourceApartments = blocks.flatMap(block => block.apartments);
     const totalAreaM2 = formatAreaM2(totalAreaX100);
     const averageAreaM2 = totalSoldCount > 0
       ? formatAreaM2(Math.round(totalAreaX100 / totalSoldCount))
@@ -1644,6 +1666,7 @@ export class ApartmentSalesReportService {
             salesSourceLabel: SALES_SOURCE_LABELS.DIRECT,
             soldCount: totalDirectSoldCount,
             salesAmountUsd: directSalesAmountUsd,
+            ...sourceFinancials(allSourceApartments, SALES_SOURCES.DIRECT, directSalesAmountUsd),
             paidDownPaymentUsd: directPaidDownPaymentUsd,
             paidDownPaymentPercent: directPaidDownPaymentPercent,
           },
@@ -1652,6 +1675,7 @@ export class ApartmentSalesReportService {
             salesSourceLabel: SALES_SOURCE_LABELS.MARKETER,
             soldCount: totalMarketerSoldCount,
             salesAmountUsd: marketerSalesAmountUsd,
+            ...sourceFinancials(allSourceApartments, SALES_SOURCES.MARKETER, marketerSalesAmountUsd),
             paidDownPaymentUsd: marketerPaidDownPaymentUsd,
             paidDownPaymentPercent: marketerPaidDownPaymentPercent,
           },
@@ -1660,6 +1684,7 @@ export class ApartmentSalesReportService {
             salesSourceLabel: SALES_SOURCE_LABELS.UNSPECIFIED,
             soldCount: totalUnspecifiedSoldCount,
             salesAmountUsd: unspecifiedSalesAmountUsd,
+            ...sourceFinancials(allSourceApartments, SALES_SOURCES.UNSPECIFIED, unspecifiedSalesAmountUsd),
             paidDownPaymentUsd: unspecifiedPaidDownPaymentUsd,
             paidDownPaymentPercent: unspecifiedPaidDownPaymentPercent,
           },
@@ -1887,18 +1912,18 @@ export class ApartmentSalesReportService {
           '',
           '',
           item.soldCount,
+          item.salesSource === SALES_SOURCES.DIRECT ? item.soldCount : 0,
+          item.salesSource === SALES_SOURCES.MARKETER ? item.soldCount : 0,
+          item.salesSource === SALES_SOURCES.UNSPECIFIED ? item.soldCount : 0,
           '',
-          '',
-          '',
-          '',
-          '',
+          item.soldAreaM2,
           item.salesAmountUsd,
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
+          item.totalSettledUsd,
+          item.paidPercent,
+          item.remainingDebtUsd,
+          item.debtPercent,
+          item.approvedCommissionUsd,
+          item.remainingCommissionUsd,
           item.paidDownPaymentUsd,
           item.paidDownPaymentPercent
         ]);
@@ -1909,6 +1934,8 @@ export class ApartmentSalesReportService {
         subRow.getCell(4).numFmt = '#,##0';
         subRow.getCell(10).alignment = { vertical: 'middle', horizontal: 'right' };
         subRow.getCell(10).numFmt = '#,##0.00';
+        for (const col of [9, 11, 13, 15, 16]) subRow.getCell(col).numFmt = '#,##0.00';
+        for (const col of [12, 14]) subRow.getCell(col).numFmt = '0.00"%"';
         subRow.getCell(17).alignment = { vertical: 'middle', horizontal: 'right' };
         subRow.getCell(17).numFmt = '#,##0.00';
         subRow.getCell(18).alignment = { vertical: 'middle', horizontal: 'right' };

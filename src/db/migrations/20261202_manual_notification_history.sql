@@ -2,6 +2,7 @@ BEGIN;
 CREATE TABLE IF NOT EXISTS public.manual_notification_history (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   operation_id uuid NOT NULL UNIQUE,
+  project_id bigint REFERENCES public.projects(id),
   client_id bigint NOT NULL REFERENCES public.leads(id),
   deal_id bigint REFERENCES public.deals(id),
   created_by bigint NOT NULL REFERENCES public.users(id),
@@ -15,6 +16,7 @@ CREATE TABLE IF NOT EXISTS public.manual_notification_history (
   CHECK ((status = 'LINK_REQUESTED' AND parent_id IS NULL) OR
          (status = 'MANUALLY_CONFIRMED' AND parent_id IS NOT NULL))
 );
+ALTER TABLE public.manual_notification_history ADD COLUMN IF NOT EXISTS project_id bigint REFERENCES public.projects(id);
 CREATE UNIQUE INDEX IF NOT EXISTS manual_notification_one_confirmation
  ON public.manual_notification_history(parent_id) WHERE parent_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS manual_notification_client_time

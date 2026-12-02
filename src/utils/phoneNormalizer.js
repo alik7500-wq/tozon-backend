@@ -18,34 +18,11 @@ export function normalizePhoneNumber(rawPhone) {
   // Remove spaces, hyphens, parentheses, dots
   let cleaned = trimmed.replace(/[\s\-\(\)\.]/g, '');
 
-  // If starts with 8992 or 00992, standardize to +992
-  if (cleaned.startsWith('00992')) {
-    cleaned = '+' + cleaned.slice(2);
-  } else if (cleaned.startsWith('8992')) {
-    cleaned = '+' + cleaned.slice(1);
-  }
-
-  // If no leading '+', check digits count
-  if (!cleaned.startsWith('+')) {
-    // Digits only
-    const digitsOnly = cleaned.replace(/\D/g, '');
-    
-    if (digitsOnly.length === 9) {
-      // 9-digit local Tajik subscriber number (e.g. 927779757)
-      cleaned = '+992' + digitsOnly;
-    } else if (digitsOnly.length === 12 && digitsOnly.startsWith('992')) {
-      // 12-digit number starting with 992 without '+'
-      cleaned = '+' + digitsOnly;
-    } else if (digitsOnly.length === 10 && digitsOnly.startsWith('0')) {
-      // 10-digit number starting with 0 (e.g. 0927779757)
-      cleaned = '+992' + digitsOnly.slice(1);
-    } else {
-      // Fallback: prepend '+' if digits only
-      cleaned = '+' + digitsOnly;
-    }
-  } else {
-    // Keep '+' and retain only digits after '+'
-    cleaned = '+' + cleaned.slice(1).replace(/\D/g, '');
+  if (/^\+?\d+$/.test(cleaned)) {
+    if (cleaned.startsWith('00')) cleaned = '+' + cleaned.slice(2);
+    else if (/^8992\d{9}$/.test(cleaned)) cleaned = '+' + cleaned.slice(1);
+    else if (/^0?\d{9}$/.test(cleaned)) cleaned = '+992' + cleaned.slice(-9);
+    else if (!cleaned.startsWith('+')) cleaned = '+' + cleaned;
   }
 
   // Specific validation for Tajikistan numbers: +992 followed by 9 digits
@@ -60,7 +37,7 @@ export function normalizePhoneNumber(rawPhone) {
       country: 'TJ',
       error: null
     };
-  } else if (internationalRegex.test(cleaned)) {
+  } else if (internationalRegex.test(cleaned) && !cleaned.startsWith('+992')) {
     return {
       isValid: true,
       normalized: cleaned,
