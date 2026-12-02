@@ -1,0 +1,41 @@
+# Isolated disposable PostgreSQL + PostgREST stack for R09.4A staging verification.
+# Usage:
+#   docker compose -p tozon-r09-4a-staging -f server/docker-compose.r09-4a.yml up -d
+# Teardown (including volumes):
+#   docker compose -p tozon-r09-4a-staging -f server/docker-compose.r09-4a.yml down -v
+
+services:
+  postgres:
+    image: postgres:16.4-alpine
+    container_name: tozon-r09-4a-pg
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: tozon_r09_4a_test_password
+      POSTGRES_DB: tozon_staging_test
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - tozon_r09_4a_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d tozon_staging_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  postgrest:
+    image: postgrest/postgrest:v12.2.3
+    container_name: tozon-r09-4a-pgrst
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGRST_DB_URI: postgres://postgres:tozon_r09_4a_test_password@postgres:5432/tozon_staging_test
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: tozon_r09_4a_staging_jwt_secret_at_least_32_chars
+      PGRST_OPENAPI_SERVER_PROXY_URI: http://127.0.0.1:55433
+    ports:
+      - "127.0.0.1:55433:3000"
+
+volumes:
+  tozon_r09_4a_pgdata:

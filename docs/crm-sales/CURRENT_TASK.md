@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.3` — Общий регрессионный прогон и фиксация оставшихся блокеров выпуска TOZON CRM
-- **Статус:** `DONE` (CRM-sales регрессия полностью `PASS`: backend `25/25` файлов [`107/107`], frontend `10/10` файлов [`44/44`], `vite build` `PASS`, Call AI Chromium E2E `PASS`; исправлен `071_r09_2_gap01_distribution.test.js`; `oxlint` `17 errors`; полный прогон содержит задокументированные pre-existing/env падения; все live/PG/load-блокеры сохранены как `NOT_RUN`/`BLOCKED` — см. [R09_3_REGRESSION_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_3_REGRESSION_REPORT.md))
+- **ID задачи:** `R09.4A` — Подготовка и первичная проверка изолированного staging-контура
+- **Статус:** `PARTIAL` (чистые worktree на `e7a497c` и `3487004` подтвердили `PASS` для `058` [3/3], `InstagramInboxPage` [11/11] и `vite build`; подготовлены [docker-compose.r09-4a.yml](file:///d:/tozon-crm/server/docker-compose.r09-4a.yml) и [verify-r09-4a-staging.mjs](file:///d:/tozon-crm/server/src/scripts/verify-r09-4a-staging.mjs); запуск PostgreSQL+PostgREST — `NOT_RUN` [`exit 2`], т.к. Docker Desktop не поднял `dockerDesktopLinuxEngine` и `postgrest` локально не установлен — см. [R09_4A_STAGING_SETUP_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4A_STAGING_SETUP_REPORT.md))
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
