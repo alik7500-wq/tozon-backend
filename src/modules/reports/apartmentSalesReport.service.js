@@ -229,7 +229,7 @@ export function formatAreaM2(areaX100) {
 
 function sourceFinancials(apartments, source, salesAmountUsd) {
   const totals = {};
-  for (const key of ["soldAreaM2","paidCashUsd","paidBarterUsd","totalSettledUsd","remainingDebtUsd","calculatedCommissionUsd","approvedCommissionUsd","paidCommissionUsd","remainingCommissionUsd"]) {
+  for (const key of ["soldAreaM2","paidCashUsd","paidBarterUsd","totalSettledUsd","remainingDebtUsd","overpaidUsd","calculatedCommissionUsd","approvedCommissionUsd","paidCommissionUsd","remainingCommissionUsd"]) {
     totals[key] = 0;
   }
   for (const apartment of apartments) {
@@ -240,7 +240,7 @@ function sourceFinancials(apartments, source, salesAmountUsd) {
     }
   }
   const salesMinor = Math.round((Number(salesAmountUsd) || 0) * 100);
-  const paidPercent = calculatePercent(totals.totalSettledUsd, salesMinor);
+  const paidPercent = calculatePercent(Math.max(0, totals.totalSettledUsd - totals.overpaidUsd), salesMinor);
   const debtPercent = calculatePercent(totals.remainingDebtUsd, salesMinor);
   return { ...Object.fromEntries(Object.entries(totals).map(([key, minor]) => [key, minor / 100])), paidPercent, debtPercent };
 }
