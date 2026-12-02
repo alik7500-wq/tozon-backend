@@ -1,0 +1,22 @@
+name: Manual messenger backend release gate
+on:
+  pull_request:
+    paths:
+      - 'src/modules/sms/**'
+      - 'src/utils/phoneNormalizer.js'
+      - 'src/db/migrations/20261202_manual_notification_history.sql'
+      - '.github/workflows/manual-messenger-release-gate.yml'
+  push:
+    branches:
+      - feat/manual-messenger-notifications
+jobs:
+  manual-messenger:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --check src/modules/sms/manualNotifications.controller.js
+      - run: npx vitest run src/modules/sms/__tests__/manualNotifications.test.js src/modules/sms/__tests__/smsManualDispatch.test.js
