@@ -1686,6 +1686,8 @@ describe('SmsService Audit Flow & Fail-Closed Rules', () => {
     });
 
     it('12 & 13. Preview and Availability do NOT call SMS provider', async () => {
+      const { LeadsRepository } = await import('../../leads/leads.repository.js');
+      vi.spyOn(LeadsRepository, 'findById').mockResolvedValue({ id: 17, phone: '+992900000001' });
       const mockProvider = { sendSms: vi.fn() };
       const smsService = new SmsService(mockProvider);
 
@@ -1699,7 +1701,7 @@ describe('SmsService Audit Flow & Fail-Closed Rules', () => {
         paymentDate: '2026-09-23'
       });
 
-      await smsService.previewSms({
+      const preview = await smsService.previewSms({
         templateCode: 'PAYMENT_RECEIVED',
         clientId: 17,
         dealId: 24,
@@ -1712,6 +1714,7 @@ describe('SmsService Audit Flow & Fail-Closed Rules', () => {
         paymentId: 50
       });
 
+      expect(preview.phone).toBe('+992900000001');
       expect(mockProvider.sendSms).not.toHaveBeenCalled();
     });
 
