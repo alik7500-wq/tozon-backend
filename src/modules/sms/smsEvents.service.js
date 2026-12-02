@@ -168,6 +168,7 @@ export class SmsEventsService {
       event,
       contract_number: event.contract_number || null,
       isApplicable: true,
+      phone: previewResult.phone || null,
       text: previewResult.text,
       characterCount: previewResult.characterCount,
       smsSegments: previewResult.smsSegments,
