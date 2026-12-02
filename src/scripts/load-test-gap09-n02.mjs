@@ -1,20 +1,18 @@
 /**
- * Reproducible 2-process PostgreSQL + PostgREST Load Test Harness for GAP-09A.1 (N-02 / A52).
+ * Reproducible 2-process PostgreSQL + PostgREST Load Test Harness for GAP-09A.2 (N-02 / A52).
  *
- * Implements:
- *   - 2 independent backend Node.js processes running real `server/src/app.js`
- *     with explicit test env (TEST_DATABASE_URL, TEST_SUPABASE_URL, TEST_SUPABASE_SERVICE_ROLE_KEY)
- *   - >= 10 parallel user sessions balanced across both backend processes
- *   - Canonical 9 stages (`leadDomain.js`), real `SIGNED` deals (with synthetic building/unit),
- *     valid `lead_communications`, `lead_stage_history`, `tasks`, `crm_outbox_events`, `user_project_access`
- *   - Verified seeded row counts and immediate ID tracking for partial-seed cleanup
- *   - Separate per-endpoint metrics (list page1, nextCursor, filters, board, per-column load-more,
- *     card detail, stats, performance, webhook->DB, A->B /updates propagation, distribution, outbox, export)
- *   - Post-load DB invariants: webhook dedup, ACL/scope checks, canonical manager capacity,
- *     actual outbox duplicate effects check, non-skipped worker verification, and non-suppressed cleanup
+ * Aligned with real production contracts:
+ *   - Uses real `public.crm_event_outbox` (enqueued automatically by SQL triggers on
+ *     `leads`, `lead_assignment_history`, `lead_communications` — no duplicate manual inserts)
+ *   - Parses `POST /api/outbox/run-once` contract `{ claimed, done, retried, quarantined, leaseLost, skipped }`
+ *   - Verifies real DB effects & zero duplicates in `tasks(event_ref, rule_key)`,
+ *     `user_notifications(dedupe_key)`, `crm_automation_executions(rule_id, event_key)`, and `crm_event_outbox`
+ *   - Separates `apiBenchmarkStatus` from full `acceptanceStatus` (`N-02`/`A52` PASS requires
+ *     known baseline, `scale >= 2`, browser UI latency, and history verification)
+ *   - Runs a pre-load contract preflight across all endpoints, distribution, and outbox
  *
  * Safety:
- *   - Never runs against production (`yeslzrrcwgcqfxhgbrqk`), requires `NODE_ENV=test` in workers
+ *   - Refuses production ref `yeslzrrcwgcqfxhgbrqk`, requires `NODE_ENV=test` in workers
  *   - Exits with code 2 (NOT_RUN) without fake measurements when test PG/PostgREST env is absent
  *   - No `process.exit()` before `finally` cleanup completes
  */
@@ -40,7 +38,8 @@ export const N02_CRITERIA = Object.freeze({
   pushEventP95MsMax: 3000,
   pollingEventP95MsMax: 7000,
   minBackendProcesses: 2,
-  minUserSessions: 10
+  minUserSessions: 10,
+  requiredScale: 2
 });
 
 function parsePositiveInt(rawValue, name, minValue) {
@@ -76,6 +75,8 @@ export function parseLoadConfig(env = process.env, argv = process.argv.slice(2))
   const projectsCount = parsePositiveInt(argMap.get('projects') ?? env.LOAD_PROJECTS ?? 4, '--projects', 2);
   const managersCount = parsePositiveInt(argMap.get('managers') ?? env.LOAD_MANAGERS ?? 12, '--managers', 4);
   const managerCapacity = parsePositiveInt(argMap.get('capacity') ?? env.LOAD_MANAGER_CAPACITY ?? 150, '--capacity', 10);
+  const hasBrowserUiLatency = (argMap.get('browser-ui-verified') ?? env.LOAD_BROWSER_UI_VERIFIED) === 'true';
+  const hasHistoryVerification = (argMap.get('history-verified') ?? env.LOAD_HISTORY_VERIFIED) === 'true';
   const outPath = argMap.get('out') || env.LOAD_REPORT_OUT || null;
 
   return {
@@ -83,10 +84,13 @@ export function parseLoadConfig(env = process.env, argv = process.argv.slice(2))
     scale,
     totalLeads: baseLeads * scale,
     baselineVolumeKnown,
-    benchmarkMode: baselineVolumeKnown ? 'SCALED_FROM_BASELINE' : 'SYNTHETIC_BENCHMARK',
-    scaleCaveat: baselineVolumeKnown
-      ? `Scaled ${scale}x from supplied baseline (${baseLeads} -> ${baseLeads * scale} leads)`
-      : 'Production baseline row counts are unknown in repo; treated as SYNTHETIC_BENCHMARK (full N-02/A52 acceptance remains PARTIAL)',
+    scaleSatisfies2x: baselineVolumeKnown && scale >= N02_CRITERIA.requiredScale,
+    hasBrowserUiLatency,
+    hasHistoryVerification,
+    benchmarkMode: baselineVolumeKnown && scale >= 2 ? 'SCALED_2X_FROM_BASELINE' : 'API_BENCHMARK_ONLY',
+    scaleCaveat: !baselineVolumeKnown
+      ? 'Production baseline row counts are unknown in repo; full N-02/A52 acceptance remains PARTIAL'
+      : (scale < 2 ? `scale=${scale} does not satisfy 2x requirement` : 'Scaled >= 2x from supplied baseline'),
     sessions,
     backendProcesses,
     warmupMs,
@@ -158,6 +162,19 @@ export function summarizeLatencies(samples, errors = 0, timeouts = 0, durationMs
   };
 }
 
+export function parseOutboxRunOnceResult(body) {
+  const d = body?.data || {};
+  return {
+    skipped: Boolean(d.skipped),
+    reason: d.reason || null,
+    claimed: Number(d.claimed || 0),
+    done: Number(d.done || 0),
+    retried: Number(d.retried || 0),
+    quarantined: Number(d.quarantined || 0),
+    leaseLost: Number(d.leaseLost || 0)
+  };
+}
+
 export const MANDATORY_METRIC_KEYS = Object.freeze([
   'leads_list_page1',
   'leads_list_next_cursor',
@@ -185,7 +202,7 @@ export const READ_API_METRIC_KEYS = Object.freeze([
   'leads_performance'
 ]);
 
-export function evaluateN02Pass(measurement, invariants, config = { baselineVolumeKnown: true }) {
+export function evaluateN02Pass(measurement, invariants, config = {}) {
   const allMandatoryNonZero = MANDATORY_METRIC_KEYS.every((k) => (measurement[k]?.count || 0) > 0);
   const readP95Ok = READ_API_METRIC_KEYS.every((k) => {
     const stat = measurement[k];
@@ -199,29 +216,56 @@ export function evaluateN02Pass(measurement, invariants, config = { baselineVolu
     updatesStat.p95_ms <= N02_CRITERIA.pollingEventP95MsMax
   );
   const noHttpErrors = Object.values(measurement).every((s) => (s?.errors || 0) === 0 && (s?.timeouts || 0) === 0);
+
   const workersProcessed = (
     (invariants.distributionAssignedCount || 0) > 0 &&
-    (invariants.outboxProcessedCount || 0) > 0
+    (invariants.outboxDoneCount || 0) > 0 &&
+    (invariants.outboxEffectsCreated || 0) > 0
   );
+
   const invariantsOk = (
     invariants.duplicateWebhookLeads === 0 &&
     invariants.webhookResponseMismatches === 0 &&
     invariants.accessViolations === 0 &&
     invariants.capacityViolations === 0 &&
     invariants.outboxDuplicateEffects === 0 &&
+    invariants.taskEffectDuplicates === 0 &&
+    invariants.notificationDuplicates === 0 &&
+    invariants.automationExecutionDuplicates === 0 &&
     invariants.cleanupErrors.length === 0 &&
     workersProcessed
   );
 
-  const technicalPass = allMandatoryNonZero && readP95Ok && updatesOk && noHttpErrors && invariantsOk;
-  const acceptanceStatus = !technicalPass
+  const apiBenchmarkPassed = allMandatoryNonZero && readP95Ok && updatesOk && noHttpErrors && invariantsOk;
+  const fullAcceptanceConditionsMet = (
+    apiBenchmarkPassed &&
+    Boolean(config.baselineVolumeKnown) &&
+    Number(config.scale || 0) >= N02_CRITERIA.requiredScale &&
+    Boolean(config.hasBrowserUiLatency) &&
+    Boolean(config.hasHistoryVerification)
+  );
+
+  const apiBenchmarkStatus = apiBenchmarkPassed ? 'PASS' : 'FAIL';
+  const acceptanceStatus = !apiBenchmarkPassed
     ? 'FAIL'
-    : (config.baselineVolumeKnown ? 'PASS' : 'PARTIAL');
+    : (fullAcceptanceConditionsMet ? 'PASS' : 'PARTIAL');
 
   return {
-    passed: technicalPass,
+    passed: apiBenchmarkPassed,
+    apiBenchmarkStatus,
     acceptanceStatus,
-    checks: { allMandatoryNonZero, readP95Ok, updatesOk, noHttpErrors, workersProcessed, invariantsOk }
+    checks: {
+      allMandatoryNonZero,
+      readP95Ok,
+      updatesOk,
+      noHttpErrors,
+      workersProcessed,
+      invariantsOk,
+      baselineVolumeKnown: Boolean(config.baselineVolumeKnown),
+      scale2xMet: Boolean(config.baselineVolumeKnown) && Number(config.scale || 0) >= 2,
+      hasBrowserUiLatency: Boolean(config.hasBrowserUiLatency),
+      hasHistoryVerification: Boolean(config.hasHistoryVerification)
+    }
   };
 }
 
@@ -253,7 +297,6 @@ async function runBackendWorkerProcess(port, jwtSecret, webhookSecret) {
   process.env.PORT = String(port);
   process.env.JWT_SECRET = jwtSecret;
   process.env.WEBHOOK_SECRET = webhookSecret;
-  // Explicitly mirror test DB/PostgREST vars before connection.js is imported
   process.env.SUPABASE_URL = process.env.TEST_SUPABASE_URL;
   process.env.SUPABASE_KEY = process.env.TEST_SUPABASE_KEY || process.env.TEST_SUPABASE_SERVICE_ROLE_KEY;
   process.env.SUPABASE_SERVICE_ROLE_KEY = process.env.TEST_SUPABASE_SERVICE_ROLE_KEY || process.env.TEST_SUPABASE_KEY;
@@ -335,13 +378,14 @@ async function timedJsonFetch(url, options, timeoutMs) {
     let body = null;
     try { body = JSON.parse(text); } catch { body = null; }
     const elapsed = performance.now() - started;
-    return { ok: res.ok, status: res.status, body, elapsed, timedOut: false };
+    return { ok: res.ok, status: res.status, body, text, elapsed, timedOut: false };
   } catch (err) {
     const elapsed = performance.now() - started;
     return {
       ok: false,
       status: 0,
       body: null,
+      text: '',
       elapsed,
       timedOut: err?.name === 'AbortError',
       error: err?.message || 'FETCH_ERROR'
@@ -367,7 +411,7 @@ async function verifyPgPostgrestConsistency(sql, projectId) {
   }
 }
 
-async function seedSyntheticDataset(sql, runId, config, tracker) {
+export async function seedSyntheticDataset(sql, runId, config, tracker) {
   for (let i = 0; i < config.projectsCount; i += 1) {
     const [p] = await sql`
       INSERT INTO public.projects (name)
@@ -377,13 +421,11 @@ async function seedSyntheticDataset(sql, runId, config, tracker) {
     tracker.projectIds.push(Number(p.id));
   }
   if (tracker.projectIds.length !== config.projectsCount) {
-    throw new Error(`Expected ${config.projectsCount} projects, inserted ${tracker.projectIds.length}`);
+    throw new Error(`PREFLIGHT_FAIL: Expected ${config.projectsCount} projects, inserted ${tracker.projectIds.length}`);
   }
 
-  // Verify PG <-> PostgREST point to the same database instance
   await verifyPgPostgrestConsistency(sql, tracker.projectIds[0]);
 
-  // Seed one building + unit per project for valid SIGNED deals
   for (let i = 0; i < tracker.projectIds.length; i += 1) {
     const pid = tracker.projectIds[i];
     const [b] = await sql`
@@ -429,7 +471,7 @@ async function seedSyntheticDataset(sql, runId, config, tracker) {
     });
   }
   if (tracker.managerUsers.length !== config.managersCount) {
-    throw new Error(`Expected ${config.managersCount} users, inserted ${tracker.managerUsers.length}`);
+    throw new Error(`PREFLIGHT_FAIL: Expected ${config.managersCount} users, inserted ${tracker.managerUsers.length}`);
   }
 
   const salesReps = tracker.managerUsers.filter((u) => u.role === 'SALES_MANAGER');
@@ -443,12 +485,10 @@ async function seedSyntheticDataset(sql, runId, config, tracker) {
     const rows = [];
     for (let k = 0; k < count; k += 1) {
       const idx = offset + k;
-      // Keep >=30 leads in NEW/IN_PROGRESS/NEGOTIATION for multi-page & per-column load-more
       const stage = idx < Math.floor(config.totalLeads * 0.45)
         ? stageCodes[idx % 3]
         : stageCodes[idx % stageCodes.length];
       const projectId = tracker.projectIds[idx % tracker.projectIds.length];
-      // Leave ~15% unassigned in pool for distribution load
       const rep = (idx % 7 === 0 && stage !== 'SIGNED') ? null : salesReps[idx % salesReps.length];
       rows.push({
         full_name: `GAP09_${runId}_Lead_${idx + 1}`,
@@ -479,7 +519,7 @@ async function seedSyntheticDataset(sql, runId, config, tracker) {
     }
   }
   if (tracker.leadIds.length !== config.totalLeads) {
-    throw new Error(`Expected ${config.totalLeads} leads, inserted ${tracker.leadIds.length}`);
+    throw new Error(`PREFLIGHT_FAIL: Expected ${config.totalLeads} leads, inserted ${tracker.leadIds.length}`);
   }
 
   // Confirm SIGNED leads with synthetic units + SIGNED deals
@@ -509,7 +549,9 @@ async function seedSyntheticDataset(sql, runId, config, tracker) {
     tracker.dealIds.push(Number(deal.id));
   }
 
-  // Seed tasks, valid lead_communications, lead_stage_history, and crm_outbox_events
+  // Seed tasks, valid lead_communications, lead_stage_history
+  // Note: SQL triggers on `leads` and `lead_communications` automatically enqueue
+  // rows into `public.crm_event_outbox` (do NOT manually duplicate them).
   const sampleLeadIds = tracker.leadIds.slice(0, Math.min(tracker.leadIds.length, 250));
   if (sampleLeadIds.length > 0) {
     const taskRows = sampleLeadIds.map((lid, idx) => ({
@@ -557,27 +599,19 @@ async function seedSyntheticDataset(sql, runId, config, tracker) {
       RETURNING id
     `;
     for (const h of insHist) tracker.stageHistoryIds.push(Number(h.id));
+  }
 
-    // Seed pending outbox events so outbox/run-once actually processes real rows
-    const outboxRows = sampleLeadIds.slice(0, 40).map((lid, idx) => ({
-      event_key: `gap09-outbox-${runId}-${idx}`,
-      event_type: 'LEAD_CREATED',
-      entity_type: 'LEAD',
-      entity_id: lid,
-      project_id: tracker.projectIds[idx % tracker.projectIds.length],
-      payload_json: JSON.stringify({ leadId: lid, runId }),
-      status: 'PENDING',
-      available_at: nowIso
-    }));
-    const insOutbox = await sql`
-      INSERT INTO public.crm_outbox_events ${sql(outboxRows, 'event_key', 'event_type', 'entity_type', 'entity_id', 'project_id', 'payload_json', 'status', 'available_at')}
-      RETURNING id
-    `;
-    for (const o of insOutbox) tracker.outboxIds.push(Number(o.id));
+  // Verify SQL trigger actually created PENDING rows in `public.crm_event_outbox`
+  const [{ c: triggerOutboxCount }] = await sql`
+    SELECT COUNT(*)::int AS c FROM public.crm_event_outbox
+    WHERE aggregate_type = 'lead' AND aggregate_id = ANY(${tracker.leadIds.map(String)})
+  `;
+  if (triggerOutboxCount === 0) {
+    throw new Error('PREFLIGHT_FAIL: SQL triggers did not enqueue any rows in public.crm_event_outbox');
   }
 }
 
-async function cleanupSyntheticDataset(sql, runId, tracker) {
+export async function cleanupSyntheticDataset(sql, runId, tracker) {
   const cleanupErrors = [];
   const runStep = async (label, fn) => {
     try {
@@ -587,22 +621,34 @@ async function cleanupSyntheticDataset(sql, runId, tracker) {
     }
   };
 
-  // Include webhook-created leads & related outbox/notifications
-  const webhookRows = await sql`
-    SELECT id FROM public.leads WHERE full_name LIKE ${`GAP09_${runId}_%`}
-  `.catch((err) => {
+  let webhookRows = [];
+  try {
+    webhookRows = await sql`SELECT id FROM public.leads WHERE full_name LIKE ${`GAP09_${runId}_%`}`;
+  } catch (err) {
     cleanupErrors.push(`select_webhook_leads: ${err?.message || String(err)}`);
-    return [];
-  });
+  }
+
   const allLeadIds = Array.from(new Set([
     ...tracker.leadIds,
     ...webhookRows.map((r) => Number(r.id))
   ]));
+  const allLeadIdStrs = allLeadIds.map(String);
+  const userIds = tracker.managerUsers.map((u) => u.id);
+
+  if (allLeadIds.length || userIds.length) {
+    await runStep('delete_notifications', () => sql`
+      DELETE FROM public.user_notifications
+      WHERE (${allLeadIds.length > 0} AND entity_type = 'lead' AND entity_id = ANY(${allLeadIds.length ? allLeadIds : [-1]}))
+         OR (${userIds.length > 0} AND user_id = ANY(${userIds.length ? userIds : [-1]}))
+    `);
+  }
 
   if (allLeadIds.length) {
-    await runStep('delete_notifications', () => sql`DELETE FROM public.user_notifications WHERE entity_id = ANY(${allLeadIds})`);
-    await runStep('delete_outbox_by_leads', () => sql`DELETE FROM public.crm_outbox_events WHERE entity_id = ANY(${allLeadIds}) OR id = ANY(${tracker.outboxIds.length ? tracker.outboxIds : [-1]})`);
-    await runStep('delete_automation_exec', () => sql`DELETE FROM public.crm_automation_executions WHERE entity_id = ANY(${allLeadIds})`);
+    await runStep('delete_outbox', () => sql`
+      DELETE FROM public.crm_event_outbox
+      WHERE aggregate_type = 'lead' AND aggregate_id = ANY(${allLeadIdStrs})
+    `);
+    await runStep('delete_automation_exec', () => sql`DELETE FROM public.crm_automation_executions WHERE lead_id = ANY(${allLeadIds})`);
     await runStep('delete_deals', () => sql`DELETE FROM public.deals WHERE lead_id = ANY(${allLeadIds})`);
     await runStep('delete_tasks', () => sql`DELETE FROM public.tasks WHERE lead_id = ANY(${allLeadIds})`);
     await runStep('delete_comms', () => sql`DELETE FROM public.lead_communications WHERE lead_id = ANY(${allLeadIds})`);
@@ -616,8 +662,7 @@ async function cleanupSyntheticDataset(sql, runId, tracker) {
   if (tracker.buildingIds.length) {
     await runStep('delete_buildings', () => sql`DELETE FROM public.buildings WHERE id = ANY(${tracker.buildingIds})`);
   }
-  if (tracker.managerUsers.length) {
-    const userIds = tracker.managerUsers.map((u) => u.id);
+  if (userIds.length) {
     await runStep('delete_user_project_access', () => sql`DELETE FROM public.user_project_access WHERE user_id = ANY(${userIds})`);
     await runStep('delete_users', () => sql`DELETE FROM public.users WHERE id = ANY(${userIds})`);
   }
@@ -625,6 +670,87 @@ async function cleanupSyntheticDataset(sql, runId, tracker) {
     await runStep('delete_projects', () => sql`DELETE FROM public.projects WHERE id = ANY(${tracker.projectIds})`);
   }
   return cleanupErrors;
+}
+
+async function runContractPreflight({ sql, baseUrl, tokens, tracker, webhookSecret, timeoutMs, runId }) {
+  const adminUser = tracker.managerUsers.find((u) => u.role === 'ADMIN');
+  const headers = { Authorization: `Bearer ${tokens.get(adminUser.id)}`, 'Content-Type': 'application/json' };
+
+  const assertOk = (step, res) => {
+    if (!res.ok || res.body?.status !== 'success') {
+      throw new Error(`PREFLIGHT_FAIL [${step}]: HTTP ${res.status} (${res.error || res.body?.message || 'invalid response'})`);
+    }
+  };
+
+  // 1. Read endpoints contract check
+  const listRes = await timedJsonFetch(`${baseUrl}/api/leads?limit=5`, { headers }, timeoutMs);
+  assertOk('GET /api/leads', listRes);
+  if (!Array.isArray(listRes.body?.data?.leads)) throw new Error('PREFLIGHT_FAIL [GET /api/leads]: missing data.leads');
+
+  if (listRes.body?.data?.nextCursor) {
+    const p2Res = await timedJsonFetch(`${baseUrl}/api/leads?limit=5&cursor=${encodeURIComponent(listRes.body.data.nextCursor)}`, { headers }, timeoutMs);
+    assertOk('GET /api/leads (nextCursor)', p2Res);
+  }
+
+  const filtRes = await timedJsonFetch(`${baseUrl}/api/leads?stage=NEW&projectId=${tracker.projectIds[0]}&limit=5`, { headers }, timeoutMs);
+  assertOk('GET /api/leads (filtered)', filtRes);
+
+  const boardRes = await timedJsonFetch(`${baseUrl}/api/leads/board?perStageLimit=5`, { headers }, timeoutMs);
+  assertOk('GET /api/leads/board', boardRes);
+
+  const cardRes = await timedJsonFetch(`${baseUrl}/api/leads/${tracker.leadIds[0]}`, { headers }, timeoutMs);
+  assertOk('GET /api/leads/:id', cardRes);
+
+  const statsRes = await timedJsonFetch(`${baseUrl}/api/leads/stats`, { headers }, timeoutMs);
+  assertOk('GET /api/leads/stats', statsRes);
+
+  const perfRes = await timedJsonFetch(`${baseUrl}/api/leads/performance`, { headers }, timeoutMs);
+  assertOk('GET /api/leads/performance', perfRes);
+
+  const updRes = await timedJsonFetch(`${baseUrl}/api/leads/updates?since=${encodeURIComponent(new Date(Date.now() - 60000).toISOString())}`, { headers }, timeoutMs);
+  assertOk('GET /api/leads/updates', updRes);
+
+  const whRes = await timedJsonFetch(`${baseUrl}/api/leads/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-webhook-secret': webhookSecret },
+    body: JSON.stringify({
+      full_name: `GAP09_${runId}_PREFLIGHT_WH`,
+      phone: '+992998000001',
+      source: 'INSTAGRAM',
+      idempotency_key: `gap09-pf-${runId}`
+    })
+  }, timeoutMs);
+  assertOk('POST /api/leads/webhook', whRes);
+
+  const expRes = await timedJsonFetch(`${baseUrl}/api/leads/export?format=csv`, { headers }, timeoutMs);
+  if (!expRes.ok) throw new Error(`PREFLIGHT_FAIL [GET /api/leads/export]: HTTP ${expRes.status}`);
+
+  // 2. One cycle of distribution + outbox with real effect check
+  const distRes = await timedJsonFetch(
+    `${baseUrl}/api/leads/distribution/pool-run-once`,
+    { method: 'POST', headers, body: JSON.stringify({ ignore_enabled: true, batch_size: 10 }) },
+    timeoutMs
+  );
+  assertOk('POST /api/leads/distribution/pool-run-once', distRes);
+
+  const outboxRes = await timedJsonFetch(
+    `${baseUrl}/api/outbox/run-once`,
+    { method: 'POST', headers, body: JSON.stringify({ ignore_enabled: true, batch_size: 10 }) },
+    timeoutMs
+  );
+  assertOk('POST /api/outbox/run-once', outboxRes);
+  const parsedOutbox = parseOutboxRunOnceResult(outboxRes.body);
+  if (parsedOutbox.skipped || parsedOutbox.done <= 0) {
+    throw new Error(`PREFLIGHT_FAIL [POST /api/outbox/run-once]: expected done > 0 and skipped=false, got ${JSON.stringify(parsedOutbox)}`);
+  }
+
+  const [{ c: doneInDb }] = await sql`
+    SELECT COUNT(*)::int AS c FROM public.crm_event_outbox
+    WHERE aggregate_type = 'lead' AND aggregate_id = ANY(${tracker.leadIds.map(String)}) AND status = 'DONE'
+  `;
+  if (doneInDb <= 0) {
+    throw new Error('PREFLIGHT_FAIL [outbox DB]: no DONE rows found in crm_event_outbox after run-once');
+  }
 }
 
 function makeMetricsBucket() {
@@ -652,7 +778,7 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webho
   let accessViolations = 0;
   let webhookResponseMismatches = 0;
   let distributionAssignedCount = 0;
-  let outboxProcessedCount = 0;
+  let outboxDoneCount = 0;
 
   const sampleCardLeadIds = tracker.leadIds.slice(0, 20);
 
@@ -666,7 +792,7 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webho
       const baseA = baseUrls[opIdx % baseUrls.length];
       const baseB = baseUrls[(opIdx + 1) % baseUrls.length];
 
-      // 1. List page 1 + nextCursor pagination
+      // 1. List page 1 + nextCursor
       const listRes = await timedJsonFetch(`${baseA}/api/leads?limit=25`, { headers }, timeoutMs);
       recordResult(bucket, 'leads_list_page1', listRes);
       if (listRes.ok && !user.allProjects && Array.isArray(listRes.body?.data?.leads)) {
@@ -697,7 +823,7 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webho
       );
       recordResult(bucket, 'leads_list_filtered', filtRes);
 
-      // 3. Board + per-column load-more using column nextCursor
+      // 3. Board + per-column load-more
       const boardRes = await timedJsonFetch(`${baseA}/api/leads/board?perStageLimit=20`, { headers }, timeoutMs);
       recordResult(bucket, 'leads_board', boardRes);
       const cols = boardRes.body?.data?.boardColumns || {};
@@ -719,7 +845,7 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webho
         recordResult(bucket, 'leads_board_column_more', colMoreRes);
       }
 
-      // 4. Card detail & history (ADMIN/DIRECTOR or own lead)
+      // 4. Card detail
       if (user.allProjects && sampleCardLeadIds.length > 0) {
         const cardId = sampleCardLeadIds[opIdx % sampleCardLeadIds.length];
         const cardRes = await timedJsonFetch(`${baseA}/api/leads/${cardId}`, { headers }, timeoutMs);
@@ -734,7 +860,7 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webho
         recordResult(bucket, 'leads_performance', perfRes);
       }
 
-      // 6. A -> B updates propagation: Process A writes unique lead, Process B polls /updates until that leadId appears
+      // 6. A -> B updates propagation
       if (sessionIdx === 0 && opIdx % 3 === 0) {
         const sinceIso = new Date(Date.now() - 2000).toISOString();
         const createRes = await timedJsonFetch(
@@ -799,7 +925,7 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webho
         }
       }
 
-      // 8. Distribution & Outbox with real `ignore_enabled: true`
+      // 8. Distribution & Outbox with real `ignore_enabled: true` & `{ claimed, done, ... }`
       if (user.role === 'ADMIN' && opIdx % 4 === 0) {
         const distRes = await timedJsonFetch(
           `${baseA}/api/leads/distribution/pool-run-once`,
@@ -815,7 +941,10 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webho
           timeoutMs
         );
         recordResult(bucket, 'outbox_run_once', outboxRes);
-        outboxProcessedCount += Number(outboxRes.body?.data?.processed || outboxRes.body?.data?.succeeded || 0);
+        const parsed = parseOutboxRunOnceResult(outboxRes.body);
+        if (!parsed.skipped) {
+          outboxDoneCount += parsed.done;
+        }
       }
 
       // 9. Export measured separately
@@ -838,7 +967,7 @@ async function runPhase({ durationMs, sessions, baseUrls, tokens, tracker, webho
     accessViolations,
     webhookResponseMismatches,
     distributionAssignedCount,
-    outboxProcessedCount
+    outboxDoneCount
   };
 }
 
@@ -884,8 +1013,7 @@ async function main() {
     leadIds: [],
     taskIds: [],
     commIds: [],
-    stageHistoryIds: [],
-    outboxIds: []
+    stageHistoryIds: []
   };
   let cleanupDone = false;
   const cleanupErrors = [];
@@ -913,6 +1041,17 @@ async function main() {
       baseUrls.push(`http://127.0.0.1:${worker.port}`);
     }
 
+    // Pre-load full contract check across all endpoints, distribution & outbox
+    await runContractPreflight({
+      sql,
+      baseUrl: baseUrls[0],
+      tokens,
+      tracker,
+      webhookSecret,
+      timeoutMs: config.requestTimeoutMs,
+      runId
+    });
+
     const warmup = await runPhase({
       durationMs: config.warmupMs,
       sessions: config.sessions,
@@ -935,7 +1074,14 @@ async function main() {
       runId: `${runId}_m`
     });
 
-    // Post-load DB invariants (before stopping children / cleanup)
+    const allLeadIdsRows = await sql`
+      SELECT id FROM public.leads WHERE full_name LIKE ${`GAP09_${runId}_%`}
+    `;
+    const allLeadIds = Array.from(new Set([...tracker.leadIds, ...allLeadIdsRows.map((r) => Number(r.id))]));
+    const allLeadIdStrs = allLeadIds.map(String);
+    const userIds = tracker.managerUsers.map((u) => u.id);
+
+    // Post-load DB invariants
     const [{ c: dupCount }] = await sql`
       SELECT COUNT(*)::int AS c FROM (
         SELECT phone FROM public.leads
@@ -944,7 +1090,6 @@ async function main() {
       ) t
     `;
 
-    // Canonical capacity check matching 072_r09_2_gap01_1
     const [{ c: capViolations }] = await sql`
       SELECT COUNT(*)::int AS c FROM (
         SELECT u.id, u.max_active_leads, (
@@ -956,21 +1101,52 @@ async function main() {
             AND NOT EXISTS (SELECT 1 FROM public.deals d WHERE d.lead_id = l.id AND d.status = 'SIGNED')
         ) AS open_count
         FROM public.users u
-        WHERE u.id = ANY(${tracker.managerUsers.map((u) => u.id)})
+        WHERE u.id = ANY(${userIds})
           AND u.is_active = 1
           AND u.is_sales_rep IS TRUE
       ) t
       WHERE max_active_leads IS NOT NULL AND open_count > max_active_leads
     `;
 
-    // Actual DB check for outbox duplicate effects on our seeded outbox rows
     const [{ c: outboxDupCount }] = await sql`
       SELECT COUNT(*)::int AS c FROM (
-        SELECT event_key FROM public.crm_outbox_events
-        WHERE id = ANY(${tracker.outboxIds.length ? tracker.outboxIds : [-1]})
-          AND status = 'PROCESSED'
-        GROUP BY event_key HAVING COUNT(*) > 1
+        SELECT idempotency_key FROM public.crm_event_outbox
+        WHERE aggregate_type = 'lead' AND aggregate_id = ANY(${allLeadIdStrs})
+        GROUP BY idempotency_key HAVING COUNT(*) > 1
       ) t
+    `;
+
+    const [{ c: taskEffectDupCount }] = await sql`
+      SELECT COUNT(*)::int AS c FROM (
+        SELECT lead_id, rule_key, event_ref FROM public.tasks
+        WHERE lead_id = ANY(${allLeadIds}) AND event_ref IS NOT NULL
+        GROUP BY lead_id, rule_key, event_ref HAVING COUNT(*) > 1
+      ) t
+    `;
+
+    const [{ c: notifDupCount }] = await sql`
+      SELECT COUNT(*)::int AS c FROM (
+        SELECT dedupe_key FROM public.user_notifications
+        WHERE entity_type = 'lead' AND entity_id = ANY(${allLeadIds}) AND dedupe_key IS NOT NULL
+        GROUP BY dedupe_key HAVING COUNT(*) > 1
+      ) t
+    `;
+
+    const [{ c: autoExecDupCount }] = await sql`
+      SELECT COUNT(*)::int AS c FROM (
+        SELECT rule_id, event_key FROM public.crm_automation_executions
+        WHERE lead_id = ANY(${allLeadIds})
+        GROUP BY rule_id, event_key HAVING COUNT(*) > 1
+      ) t
+    `;
+
+    const [{ c: outboxEffectsCreated }] = await sql`
+      SELECT (
+        (SELECT COUNT(*)::int FROM public.tasks WHERE lead_id = ANY(${allLeadIds}) AND event_ref IS NOT NULL) +
+        (SELECT COUNT(*)::int FROM public.user_notifications WHERE entity_type = 'lead' AND entity_id = ANY(${allLeadIds})) +
+        (SELECT COUNT(*)::int FROM public.crm_automation_executions WHERE lead_id = ANY(${allLeadIds})) +
+        (SELECT COUNT(*)::int FROM public.crm_event_outbox WHERE aggregate_type = 'lead' AND aggregate_id = ANY(${allLeadIdStrs}) AND status = 'DONE')
+      )::int AS c
     `;
 
     await stopAndAwaitChildren(children);
@@ -983,14 +1159,20 @@ async function main() {
       accessViolations: warmup.accessViolations + measurement.accessViolations,
       capacityViolations: capViolations,
       outboxDuplicateEffects: outboxDupCount,
+      taskEffectDuplicates: taskEffectDupCount,
+      notificationDuplicates: notifDupCount,
+      automationExecutionDuplicates: autoExecDupCount,
       distributionAssignedCount: warmup.distributionAssignedCount + measurement.distributionAssignedCount,
-      outboxProcessedCount: warmup.outboxProcessedCount + measurement.outboxProcessedCount,
+      outboxDoneCount: warmup.outboxDoneCount + measurement.outboxDoneCount,
+      outboxEffectsCreated,
       cleanupErrors
     };
 
     const verdict = evaluateN02Pass(measurement.summary, invariants, config);
     const report = {
       status: verdict.acceptanceStatus,
+      apiBenchmarkStatus: verdict.apiBenchmarkStatus,
+      acceptanceStatus: verdict.acceptanceStatus,
       technicalPass: verdict.passed,
       verdict,
       invariants,

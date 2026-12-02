@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-09A.1` — Исправление достоверности нагрузочного стенда TOZON CRM по `N-02` и `A52` ([load-test-gap09-n02.mjs](file:///d:/tozon-crm/server/src/scripts/load-test-gap09-n02.mjs))
-- **Статус:** `PARTIAL` (достоверность стенда исправлена и проверена unit-тестом `load_test_gap09_n02.test.js` `4/4 PASS`; пробный запуск `load-test-gap09-n02.mjs` без тестовой PostgreSQL/PostgREST честно вернул `NOT_RUN` [`exit 2`]; подробности в [GAP_09_LOAD_TEST_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/GAP_09_LOAD_TEST_REPORT.md))
+- **ID задачи:** `GAP-09A.2` — Согласование нагрузочного стенда с рабочими контрактами (`crm_event_outbox`, триггеры `068`, `OutboxWorkerService.runOnce`, `runContractPreflight`, разделение `apiBenchmarkStatus` и `acceptanceStatus`)
+- **Статус:** `PARTIAL` (контракты согласованы и проверены unit-тестом `load_test_gap09_n02.test.js` `5/5 PASS`; локальная БД недоступна — Docker daemon не запущен, `supabase`/`psql`/`TEST_DATABASE_URL` отсутствуют, `load-test-gap09-n02.mjs` вернул `NOT_RUN` [`exit 2`]; подробности в [GAP_09_LOAD_TEST_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/GAP_09_LOAD_TEST_REPORT.md))
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**

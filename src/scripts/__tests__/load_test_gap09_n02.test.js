@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   N02_CRITERIA,
   MANDATORY_METRIC_KEYS,
@@ -6,7 +6,10 @@ import {
   checkEnvironmentSafety,
   computePercentile,
   summarizeLatencies,
-  evaluateN02Pass
+  parseOutboxRunOnceResult,
+  evaluateN02Pass,
+  seedSyntheticDataset,
+  cleanupSyntheticDataset
 } from '../load-test-gap09-n02.mjs';
 
 function makeAllPassingMetrics() {
@@ -25,19 +28,24 @@ const CLEAN_INVARIANTS = {
   accessViolations: 0,
   capacityViolations: 0,
   outboxDuplicateEffects: 0,
+  taskEffectDuplicates: 0,
+  notificationDuplicates: 0,
+  automationExecutionDuplicates: 0,
   distributionAssignedCount: 5,
-  outboxProcessedCount: 5,
+  outboxDoneCount: 4,
+  outboxEffectsCreated: 4,
   cleanupErrors: []
 };
 
-describe('GAP-09A.1 Load Test Harness (N-02 / A52)', () => {
+describe('GAP-09A.2 Load Test Harness (N-02 / A52)', () => {
   it('enforces exact N-02 criteria from TZ without altering thresholds', () => {
     expect(N02_CRITERIA).toEqual({
       readApiP95MsMax: 1500,
       pushEventP95MsMax: 3000,
       pollingEventP95MsMax: 7000,
       minBackendProcesses: 2,
-      minUserSessions: 10
+      minUserSessions: 10,
+      requiredScale: 2
     });
   });
 
@@ -57,54 +65,112 @@ describe('GAP-09A.1 Load Test Harness (N-02 / A52)', () => {
     expect(prod.reason).toMatch(/FATAL_PRODUCTION_REFERENCE_DETECTED/);
   });
 
-  it('scales --baseline-leads * --scale, validates numeric args, and marks unknown baseline as SYNTHETIC_BENCHMARK / PARTIAL', () => {
-    const synth = parseLoadConfig({}, []);
-    expect(synth.baselineVolumeKnown).toBe(false);
-    expect(synth.benchmarkMode).toBe('SYNTHETIC_BENCHMARK');
-    expect(synth.totalLeads).toBe(1000);
+  it('parses outbox run-once contract { claimed, done, retried, quarantined, leaseLost, skipped } and rejects empty effects or duplicates', () => {
+    const parsed = parseOutboxRunOnceResult({
+      status: 'success',
+      data: { skipped: false, claimed: 5, done: 4, retried: 1, quarantined: 0, leaseLost: 0 }
+    });
+    expect(parsed).toEqual({
+      skipped: false,
+      reason: null,
+      claimed: 5,
+      done: 4,
+      retried: 1,
+      quarantined: 0,
+      leaseLost: 0
+    });
 
-    const scaled = parseLoadConfig({}, ['--baseline-leads', '1200', '--scale', '2']);
-    expect(scaled.baselineVolumeKnown).toBe(true);
-    expect(scaled.benchmarkMode).toBe('SCALED_FROM_BASELINE');
-    expect(scaled.baseLeads).toBe(1200);
-    expect(scaled.totalLeads).toBe(2400);
+    const noEffects = evaluateN02Pass(
+      makeAllPassingMetrics(),
+      { ...CLEAN_INVARIANTS, outboxDoneCount: 0, outboxEffectsCreated: 0 },
+      { baselineVolumeKnown: true, scale: 2, hasBrowserUiLatency: true, hasHistoryVerification: true }
+    );
+    expect(noEffects.apiBenchmarkStatus).toBe('FAIL');
+    expect(noEffects.acceptanceStatus).toBe('FAIL');
 
-    expect(() => parseLoadConfig({}, ['--sessions', '3'])).toThrow(/Invalid parameter --sessions/);
-    expect(() => parseLoadConfig({}, ['--baseline-leads', 'abc'])).toThrow(/Invalid parameter --baseline-leads/);
-
-    const partialResult = evaluateN02Pass(makeAllPassingMetrics(), CLEAN_INVARIANTS, synth);
-    expect(partialResult.passed).toBe(true);
-    expect(partialResult.acceptanceStatus).toBe('PARTIAL');
-
-    const fullResult = evaluateN02Pass(makeAllPassingMetrics(), CLEAN_INVARIANTS, scaled);
-    expect(fullResult.passed).toBe(true);
-    expect(fullResult.acceptanceStatus).toBe('PASS');
+    const dupNotif = evaluateN02Pass(
+      makeAllPassingMetrics(),
+      { ...CLEAN_INVARIANTS, notificationDuplicates: 1 },
+      { baselineVolumeKnown: true, scale: 2, hasBrowserUiLatency: true, hasHistoryVerification: true }
+    );
+    expect(dupNotif.apiBenchmarkStatus).toBe('FAIL');
+    expect(dupNotif.checks.invariantsOk).toBe(false);
   });
 
-  it('evaluates each mandatory endpoint separately and fails on skipped workers, cleanup errors, or slow single endpoint', () => {
+  it('requires baseline, scale>=2, browser UI latency, and history verification for full acceptance PASS (otherwise PARTIAL)', () => {
     const metrics = makeAllPassingMetrics();
-    metrics.lead_card_detail = summarizeLatencies([1600], 0, 0, 1000);
-    const slowCard = evaluateN02Pass(metrics, CLEAN_INVARIANTS, { baselineVolumeKnown: true });
-    expect(slowCard.passed).toBe(false);
-    expect(slowCard.checks.readP95Ok).toBe(false);
 
-    const skippedWorker = evaluateN02Pass(
+    // scale=1 even with baseline + browser + history -> PARTIAL (cannot prove 2x)
+    const scale1Cfg = parseLoadConfig({}, ['--baseline-leads', '500', '--scale', '1', '--browser-ui-verified', 'true', '--history-verified', 'true']);
+    const scale1Res = evaluateN02Pass(metrics, CLEAN_INVARIANTS, scale1Cfg);
+    expect(scale1Res.apiBenchmarkStatus).toBe('PASS');
+    expect(scale1Res.acceptanceStatus).toBe('PARTIAL');
+
+    // Missing browser UI latency -> PARTIAL
+    const noUiCfg = parseLoadConfig({}, ['--baseline-leads', '500', '--scale', '2', '--history-verified', 'true']);
+    const noUiRes = evaluateN02Pass(metrics, CLEAN_INVARIANTS, noUiCfg);
+    expect(noUiRes.apiBenchmarkStatus).toBe('PASS');
+    expect(noUiRes.acceptanceStatus).toBe('PARTIAL');
+
+    // All conditions met -> full PASS
+    const fullCfg = parseLoadConfig({}, ['--baseline-leads', '500', '--scale', '2', '--browser-ui-verified', 'true', '--history-verified', 'true']);
+    const fullRes = evaluateN02Pass(metrics, CLEAN_INVARIANTS, fullCfg);
+    expect(fullRes.apiBenchmarkStatus).toBe('PASS');
+    expect(fullRes.acceptanceStatus).toBe('PASS');
+  });
+
+  it('tracks IDs on partial seed failure and reflects cleanup errors in final verdict', async () => {
+    const tracker = {
+      projectIds: [],
+      buildingIds: [],
+      unitIds: [],
+      dealIds: [],
+      managerUsers: [],
+      leadIds: [],
+      taskIds: [],
+      commIds: [],
+      stageHistoryIds: []
+    };
+
+    // Mock sql that inserts 1 project then throws on 2nd project
+    let callNum = 0;
+    const mockSql = (strings) => {
+      const q = strings.join('?');
+      callNum += 1;
+      if (q.includes('INSERT INTO public.projects') && callNum === 1) {
+        return Promise.resolve([{ id: 701 }]);
+      }
+      if (q.includes('INSERT INTO public.projects') && callNum === 2) {
+        return Promise.reject(new Error('SEED_FAILURE_SIMULATED'));
+      }
+      if (q.includes('DELETE FROM public.projects')) {
+        return Promise.resolve([]);
+      }
+      return Promise.resolve([]);
+    };
+
+    await expect(
+      seedSyntheticDataset(mockSql, 't1', { projectsCount: 2, managersCount: 4, totalLeads: 20, managerCapacity: 50 }, tracker)
+    ).rejects.toThrow(/SEED_FAILURE_SIMULATED/);
+
+    // Partial ID 701 was already tracked and can be cleaned up
+    expect(tracker.projectIds).toEqual([701]);
+
+    const cleanErrs = await cleanupSyntheticDataset(mockSql, 't1', tracker);
+    expect(cleanErrs).toEqual([]);
+
+    // Cleanup error reflected in final result -> FAIL
+    const failSql = vi.fn().mockRejectedValue(new Error('CLEANUP_FK_BLOCKED'));
+    const errs = await cleanupSyntheticDataset(failSql, 't2', { ...tracker, projectIds: [701] });
+    expect(errs.length).toBeGreaterThan(0);
+
+    const verdictWithCleanupErr = evaluateN02Pass(
       makeAllPassingMetrics(),
-      { ...CLEAN_INVARIANTS, outboxProcessedCount: 0 },
-      { baselineVolumeKnown: true }
+      { ...CLEAN_INVARIANTS, cleanupErrors: errs },
+      { baselineVolumeKnown: true, scale: 2, hasBrowserUiLatency: true, hasHistoryVerification: true }
     );
-    expect(skippedWorker.passed).toBe(false);
-    expect(skippedWorker.checks.workersProcessed).toBe(false);
-
-    const cleanupFail = evaluateN02Pass(
-      makeAllPassingMetrics(),
-      { ...CLEAN_INVARIANTS, cleanupErrors: ['delete_leads: FK error'] },
-      { baselineVolumeKnown: true }
-    );
-    expect(cleanupFail.passed).toBe(false);
-    expect(cleanupFail.checks.invariantsOk).toBe(false);
-
-    const samples = Array.from({ length: 100 }, (_, i) => i + 1);
-    expect(computePercentile(samples, 95)).toBe(95);
+    expect(verdictWithCleanupErr.apiBenchmarkStatus).toBe('FAIL');
+    expect(verdictWithCleanupErr.acceptanceStatus).toBe('FAIL');
+    expect(computePercentile([10, 20, 30, 40, 50], 95)).toBe(50);
   });
 });

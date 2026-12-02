@@ -1,8 +1,8 @@
-# GAP-09A.1: Нагрузочный стенд и отчёт по `N-02` и `A52`
+# GAP-09A.2: Нагрузочный стенд и отчёт по `N-02` и `A52`
 
-- **Дата:** 2026-12-01
-- **Статус `GAP-09A.1`:** `PARTIAL` (достоверность стенда исправлена и проверена unit-тестами `4/4 PASS`; пробный запуск без тестовой PostgreSQL/PostgREST честно вернул `NOT_RUN`, exit code `2`)
-- **Контрольный Backend (`alik7500-wq/tozon-backend`, ветка `feat/crm-sales-completion`):** база `a69338cf40e67f3d1605565064c72e878e3d0955`
+- **Дата:** 2026-12-02
+- **Статус `GAP-09A.2`:** `PARTIAL` (стенд согласован с рабочими контрактами `crm_event_outbox`, триггерами `068` и `OutboxWorkerService.runOnce`, усилены unit-тесты `5/5 PASS`; фактический запуск на одноразовой PostgreSQL/PostgREST — `NOT_RUN`, exit code `2`)
+- **Контрольный Backend (`alik7500-wq/tozon-backend`, ветка `feat/crm-sales-completion`):** база `26fa0cca45b76476aa862df79c66def2b649b49d`
 - **Контрольный Frontend (`alik7500-wq/tozon-crm`, ветка `a00`):** `34870040106d21a26a7b5c03bb62190c31fe0381`
 - **Ограничение среды:** `main`, `production` (`yeslzrrcwgcqfxhgbrqk`) и реальные внешние отправки не изменялись; `PGlite` не используется как доказательство производительности PostgreSQL или конкурентности двух backend-процессов.
 
@@ -24,18 +24,12 @@
 
 ---
 
-## 2. Архитектура и исправления достоверности (`GAP-09A.1`)
+## 2. Архитектура и согласование контрактов (`GAP-09A.2`)
 
-1. **Реальная схема данных:** 9 канонических этапов (`CANONICAL_STAGES` из `leadDomain.js`), подтверждение `SIGNED` синтетическими `buildings` + `units` + `deals(status='SIGNED')`, корректные колонки `lead_communications`, `lead_stage_history`, `tasks`, `crm_outbox_events` без `.catch(() => {})` и с проверкой количества вставленных строк и трекингом ID даже при частичной ошибке.
-2. **Изоляция и согласованность:** явная передача `TEST_DATABASE_URL`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_KEY`, `TEST_SUPABASE_SERVICE_ROLE_KEY` и `NODE_ENV=test` дочерним процессам до импорта `connection.js`; проверка согласованности PostgreSQL и PostgREST до старта нагрузки; отсутствие `process.exit()` до завершения `finally` (сначала остановка и ожидание дочерних процессов, затем очистка всех созданных сущностей, включая webhook-лиды, outbox, уведомления).
-3. **Раздельные метрики по каждому обязательному endpoint:** `leads_list_page1`, `leads_list_next_cursor` (через `nextCursor`), `leads_list_filtered`, `leads_board`, `leads_board_column_more` (догрузка колонки по `nextCursor`), `lead_card_detail`, `leads_stats`, `leads_performance`, `updates_event_a_to_b` (запись уникального лида через процесс A и измерение появления именно этого `leadId` в `/api/leads/updates` через процесс B; отдельно отмечено, что замер задержки до UI выполняется только в реальном браузере), `webhook_to_db`, `distribution_pool_run_once` (`ignore_enabled: true`), `outbox_run_once` (`ignore_enabled: true`) и `export_separate`.
-4. **Инварианты корректности (скорость без корректности ≠ `PASS`):**
-   - `duplicateWebhookLeads === 0` и `webhookResponseMismatches === 0` (проверка обоих ответов webhook и ровно одного лида в БД);
-   - `accessViolations === 0` (проверка scope на списке и доске);
-   - `capacityViolations === 0` (канонический SQL-подсчёт из миграции `072` с исключением `LOST`/`SIGNED` и `deals.status='SIGNED'`);
-   - `outboxDuplicateEffects === 0` (проверка по фактическим записям `crm_outbox_events` в БД);
-   - `distributionAssignedCount > 0` и `outboxProcessedCount > 0` (воркеры реально обработали события, а не вернули `skipped`);
-   - `cleanupErrors.length === 0` (ошибки очистки не подавляются).
+1. **Реальная интеграция outbox:** используется рабочая таблица `public.crm_event_outbox` (`idempotency_key`, `aggregate_type`, `aggregate_id`, `payload_json`, статус `DONE`); события `LEAD_CREATED`/`COMMUNICATION_LOGGED` создаются штатными SQL-триггерами (`068_outbox_worker_lease_and_controls.sql`) без ручного дублирования; ответ `POST /api/outbox/run-once` разбирается по контракту `{ claimed, done, retried, quarantined, leaseLost, skipped }`; проверяются фактические эффекты и отсутствие дублей в `tasks(event_ref, rule_key)`, `user_notifications(dedupe_key)`, `crm_automation_executions(rule_id, event_key)` и `crm_event_outbox`.
+2. **Pre-load contract preflight (`runContractPreflight`):** до нагрузки проверяются вставка каждого типа синтетических данных, триггерная постановка в `crm_event_outbox`, по одному запросу каждого используемого endpoint, один цикл распределения и `outbox/run-once` с проверкой `done > 0` и `status = 'DONE'` в БД, а также очистка по реальной схеме всех таблиц.
+3. **Разделение `apiBenchmarkStatus` и `acceptanceStatus`:** полный `acceptanceStatus = 'PASS'` требует `apiBenchmarkStatus === 'PASS'`, `baselineVolumeKnown === true`, `scale >= 2`, `hasBrowserUiLatency === true` (`--browser-ui-verified true`) и `hasHistoryVerification === true` (`--history-verified true`). При `scale=1` или отсутствии браузерного замера UI полная приёмка остаётся `PARTIAL`.
+4. **Безопасность и cleanup:** дочерним процессам передаются `TEST_DATABASE_URL`, `TEST_SUPABASE_URL`, `TEST_SUPABASE_KEY`, `TEST_SUPABASE_SERVICE_ROLE_KEY`, `NODE_ENV=test`; нет `process.exit()` до `finally`; ошибки cleanup не подавляются и переводят итог в `FAIL`.
 
 ---
 
@@ -57,12 +51,13 @@ node server/src/scripts/load-test-gap09-n02.mjs \
 
 ---
 
-## 4. Фактические результаты пробного запуска (2026-12-01)
+## 4. Фактические результаты пробного запуска (2026-12-02)
 
-- **Среда:** `Windows x64`, `12 CPU`, `16077 MB RAM`, `Node v24.18.0`, Docker Desktop daemon не запущен, `TEST_DATABASE_URL` / `TEST_SUPABASE_URL` не заданы.
-- **Unit-тесты стенда ([load_test_gap09_n02.test.js](file:///d:/tozon-crm/server/src/scripts/__tests__/load_test_gap09_n02.test.js)):** `4/4 PASS` (проверены пороги `N-02`, отказ `NOT_RUN` с кодом `2`, блокировка production ref, расчёт `P50/P95/P99`, запрет `PASS` при нарушении инвариантов).
+- **Среда:** `Windows x64`, `12 CPU`, `16077 MB RAM`, `Node v24.18.0`.
+- **Проверка локальной БД:** Docker Desktop daemon не запущен (`open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`), CLI `supabase` / `pg_ctl` / `psql` отсутствуют, переменные `TEST_DATABASE_URL` и `TEST_SUPABASE_URL` не заданы.
+- **Unit-тесты стенда ([load_test_gap09_n02.test.js](file:///d:/tozon-crm/server/src/scripts/__tests__/load_test_gap09_n02.test.js)):** `5/5 PASS`.
 - **Пробный запуск `node server/src/scripts/load-test-gap09-n02.mjs`:**
   - `status`: **`NOT_RUN`**
   - `exitCode`: **`2`**
   - `reason`: `Missing isolated test PostgreSQL + PostgREST configuration (requires TEST_DATABASE_URL, TEST_SUPABASE_URL, TEST_SUPABASE_SERVICE_ROLE_KEY)`
-  - Фиктивные замеры не формировались; `P95` и `A52` остаются в статусе `NOT_RUN` до запуска на staging PostgreSQL + PostgREST.
+  - Вымышленные замеры не приводились; `apiBenchmarkStatus` и `N-02`/`A52` остаются `NOT_RUN` до запуска на одноразовой PostgreSQL + PostgREST.
