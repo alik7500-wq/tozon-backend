@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `GAP-09A.2` — Согласование нагрузочного стенда с рабочими контрактами (`crm_event_outbox`, триггеры `068`, `OutboxWorkerService.runOnce`, `runContractPreflight`, разделение `apiBenchmarkStatus` и `acceptanceStatus`)
-- **Статус:** `PARTIAL` (контракты согласованы и проверены unit-тестом `load_test_gap09_n02.test.js` `5/5 PASS`; локальная БД недоступна — Docker daemon не запущен, `supabase`/`psql`/`TEST_DATABASE_URL` отсутствуют, `load-test-gap09-n02.mjs` вернул `NOT_RUN` [`exit 2`]; подробности в [GAP_09_LOAD_TEST_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/GAP_09_LOAD_TEST_REPORT.md))
+- **ID задачи:** `R09.3` — Общий регрессионный прогон и фиксация оставшихся блокеров выпуска TOZON CRM
+- **Статус:** `DONE` (CRM-sales регрессия полностью `PASS`: backend `25/25` файлов [`107/107`], frontend `10/10` файлов [`44/44`], `vite build` `PASS`, Call AI Chromium E2E `PASS`; исправлен `071_r09_2_gap01_distribution.test.js`; `oxlint` `17 errors`; полный прогон содержит задокументированные pre-existing/env падения; все live/PG/load-блокеры сохранены как `NOT_RUN`/`BLOCKED` — см. [R09_3_REGRESSION_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_3_REGRESSION_REPORT.md))
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
@@ -10,4 +10,4 @@
   - Добавлен полный PGlite-тест цикла `077_gap07_compatible_rollback.test.js` и скрипт для одноразовой PostgreSQL / PostgREST `verify-gap07-rollback-pg.mjs`.
 
 ## Следующая задача
-- `R09.3` — Общий прогон и регрессия backend + frontend (все `P0`-блокеры `GAP-01`, `GAP-05`, `GAP-07`, `GAP-08` закрыты в изолированной среде).
+- `R09.4` — Staging PostgreSQL/PostgREST, 2-процессная проверка (`GAP-01`, `GAP-02C`, `GAP-07`, `GAP-09A.2` `N-02`/`A52`), проверка защищённой точки отката и разрешённые живые каналы (`A02`, `A49`).

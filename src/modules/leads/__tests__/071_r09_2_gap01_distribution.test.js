@@ -163,7 +163,15 @@ import { DistributionSettingsService } from '../distributionSettings.service.js'
 import { LeadPoolWorkerService } from '../leadPoolWorker.service.js';
 import { OutboxWorkerService } from '../../outbox/outboxWorker.service.js';
 
-const WORKING_HOUR_ISO = '2026-11-27T06:00:00.000Z'; // 11:00 Asia/Dushanbe (Friday, after NOW())
+// Always pick the next weekday (Mon-Fri) in the future at 06:00 UTC (11:00 Asia/Dushanbe) so pool_next_retry_at (NOW()) <= p_now
+const WORKING_HOUR_ISO = (() => {
+  const d = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6) {
+    d.setUTCDate(d.getUTCDate() + 1);
+  }
+  d.setUTCHours(6, 0, 0, 0);
+  return d.toISOString();
+})();
 const NIGHT_HOUR_ISO = '2026-11-27T20:00:00.000Z';   // 01:00 Asia/Dushanbe (Saturday night)
 
 describe('R09.2 GAP-01: Transactional Project-Scoped Lead Distribution & Pool Worker', () => {
