@@ -333,7 +333,8 @@ function spawnBackendProcess(port, envExtras) {
     }, 20000);
 
     let stderrBuf = '';
-    child.stderr.on('data', (d) => { stderrBuf += d.toString(); });
+    child.stdout?.resume();
+    child.stderr?.on('data', (d) => { stderrBuf = (stderrBuf + d.toString()).slice(-8192); });
     child.on('message', (msg) => {
       if (msg?.type === 'READY') {
         clearTimeout(timeout);
