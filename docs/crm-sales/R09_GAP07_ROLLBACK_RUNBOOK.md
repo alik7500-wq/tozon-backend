@@ -1,10 +1,10 @@
-# R09 / GAP-07 + GAP-07.1 — Единый Runbook совместимого отката приложения с сохранением данных
+# R09 / GAP-07 + R09.4C — Единый Runbook совместимого отката приложения (`060`–`082`)
 
-## 1. Зафиксированные версии и миграции (`060`–`074`)
+## 1. Зафиксированные версии и миграции (`060`–`082`)
 - **Базовая точка отката backend (`origin/main`):** `261018ef557e54fbcfd0b31475fcb538c164201f`
 - **Совместимая точка отката frontend (`origin/main`):** `27371824b27b68f9b2ff5420fe3e7ea303982132`
-- **Целевая ветка доработки (`feat/crm-sales-completion`):** база `a7d03a2494128ccb2a1311f0e2bbc20a927cddc4` (+ коммит `GAP-07.1`)
-- **Политика схемы:** Все миграции `060`–`074` являются аддитивными. При откате кода расширенная схема БД **сохраняется** (`app_rollback_060_074_preserve_data.sql`), чтобы не уничтожать контакты, лиды, переписки, задачи, очередь outbox, `crm_instagram_send_operations` (`UNKNOWN`/`CONFIRMED`) и договоры.
+- **Целевая ветка доработки (`feat/crm-sales-completion`):** актуальные миграции `060`–`082`
+- **Политика схемы:** Все миграции `060`–`082` являются аддитивными. При откате кода расширенная схема БД **сохраняется** ([app_rollback_060_082_preserve_data.sql](file:///d:/tozon-crm/server/src/db/migrations/app_rollback_060_082_preserve_data.sql), шлюз [nginx-rollback-060-082.conf](file:///d:/tozon-crm/server/docs/crm-sales/nginx-rollback-060-082.conf)), чтобы не уничтожать контакты и `MERGED`-алиасы, историю, проектные права, точные сроки задач, сделки/платежи, настройки автоматизации, outbox, `crm_instagram_send_operations` (`UNKNOWN`/`CONFIRMED`) и результаты ИИ (`confirmed_task_id`). Отчёт о проверке: [R09_4C_ROLLBACK_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4C_ROLLBACK_ACCEPTANCE_REPORT.md).
 
 ---
 

@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.4B` — Двухпроцессная приёмка распределения, атомарных операций и очереди ИИ на локальном `PostgreSQL 16.4` + `PostgREST v12.2.3`
-- **Статус:** **`DONE` (`PASS` на локальном контуре; соответствие production-схеме = `NOT_VERIFIED`)** — `verify-gap01-two-process-pg.mjs` (6/6 `PASS`), `verify-gap02c-call-ai-pg.mjs` (9/9 + 3 PostgREST роли `PASS`), `verify-r09-4b-stage-assign-race-pg.mjs` (2/2 `PASS`); нагрузка `N-02`/`A52`, откат и live `A02`/`A49` не запускались — см. [R09_4B_CONCURRENCY_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4B_CONCURRENCY_REPORT.md)
+- **ID задачи:** `R09.4C` — Проверка совместимого отката (`060`–`082`) и повторного обновления на локальном `PostgreSQL 16.4` + `PostgREST v12.2.3`
+- **Статус:** **`PARTIAL`** (сохранность данных при откате, backup/restore, шлюз [nginx-rollback-060-082.conf](file:///d:/tozon-crm/server/docs/crm-sales/nginx-rollback-060-082.conf), повторное обновление и целевая регрессия `9/9` — **`PASS`**; старый `/api/leads` `200`, однако `/api/deals` на `261018ef` вернул `500` из-за отсутствия пред-060 финансовых таблиц в тестовой инициализации и `production_schema_parity = NOT_VERIFIED` — см. [R09_4C_ROLLBACK_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4C_ROLLBACK_ACCEPTANCE_REPORT.md))
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
