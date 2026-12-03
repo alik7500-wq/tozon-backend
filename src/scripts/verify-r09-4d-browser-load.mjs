@@ -76,7 +76,8 @@ async function waitForHttpReady(url, timeoutMs = 30000) {
 }
 
 function spawnBackendProcess(port, envOverrides) {
-  const child = spawn(process.execPath, ['src/app.js'], {
+  const workerScript = path.join(__dirname, 'load-test-gap09-n02.mjs');
+  const child = spawn(process.execPath, [workerScript, '--backend-worker', String(port)], {
     cwd: serverDir,
     env: {
       ...process.env,
@@ -84,7 +85,7 @@ function spawnBackendProcess(port, envOverrides) {
       NODE_ENV: 'test',
       PORT: String(port)
     },
-    stdio: ['ignore', 'pipe', 'pipe']
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc']
   });
   let logs = '';
   child.stdout?.resume();
