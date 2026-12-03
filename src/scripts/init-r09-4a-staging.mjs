@@ -127,6 +127,7 @@ try {
       budget_max_minor BIGINT,
       notes TEXT,
       lost_reason TEXT,
+      lost_reason_code TEXT,
       assigned_at TIMESTAMPTZ,
       reassignment_reason TEXT,
       created_at TEXT NOT NULL DEFAULT NOW()::TEXT,
@@ -134,6 +135,7 @@ try {
       archived_at TEXT
     );
     ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS lost_reason TEXT;
+    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS lost_reason_code TEXT;
     ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS passport_series TEXT;
     ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS passport_number TEXT;
     ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS inn TEXT;
@@ -199,8 +201,12 @@ try {
       due_date_only BOOLEAN DEFAULT FALSE,
       timezone TEXT DEFAULT 'Asia/Dushanbe',
       status TEXT NOT NULL DEFAULT 'OPEN',
+      completed_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       idempotency_key VARCHAR(255)
     );
+    ALTER TABLE public.tasks ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+    ALTER TABLE public.tasks ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
     CREATE TABLE IF NOT EXISTS public.lead_notes (
       id BIGSERIAL PRIMARY KEY,
