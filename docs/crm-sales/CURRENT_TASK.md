@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.4A` — Подготовка и первичная проверка изолированного staging-контура
-- **Статус:** `PARTIAL` (чистые worktree на `e7a497c` и `3487004` подтвердили `PASS` для `058` [3/3], `InstagramInboxPage` [11/11] и `vite build`; подготовлены [docker-compose.r09-4a.yml](file:///d:/tozon-crm/server/docker-compose.r09-4a.yml) и [verify-r09-4a-staging.mjs](file:///d:/tozon-crm/server/src/scripts/verify-r09-4a-staging.mjs); запуск PostgreSQL+PostgREST — `NOT_RUN` [`exit 2`], т.к. Docker Desktop не поднял `dockerDesktopLinuxEngine` и `postgrest` локально не установлен — см. [R09_4A_STAGING_SETUP_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4A_STAGING_SETUP_REPORT.md))
+- **ID задачи:** `R09.4A.1` — Рабочий запуск локального staging-контура (`PostgreSQL 16.4` + `PostgREST v12.2.3` + `nginx /rest/v1`)
+- **Статус:** **`DONE` (`PASS`)** — инициализированы `30` миграций (`038`, `043`, `046`, `047`, `050`–`052`, `060`–`082`), пройдены SQL/REST-сверка, auth/list/card, смена этапа + `409`, `outbox/run-once` (`outboxDone: 2`, `tasksCreated: 1`, `notificationsCreated: 2`), `service_role` vs `anon`/`authenticated` RPC и очистка (`cleanupErrors: []`) — см. [R09_4A_STAGING_SETUP_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4A_STAGING_SETUP_REPORT.md)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**
