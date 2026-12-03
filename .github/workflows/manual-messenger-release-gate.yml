@@ -18,5 +18,16 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci
+      - name: Reject tracked environment files and production database configuration
+        shell: bash
+        run: |
+          if git ls-files --error-unmatch .env >/dev/null 2>&1; then
+            echo "::error::Tracked .env detected; release is blocked until credentials are removed and rotated."
+            exit 1
+          fi
+          if git grep -n 'yeslzrrcwgcqfxhgbrqk' -- ':*.env' ':**/.env' ':**/*.test.env' 2>/dev/null; then
+            echo "::error::Production database reference found in environment configuration"
+            exit 1
+          fi
       - run: node --check src/modules/sms/manualNotifications.controller.js
       - run: npx vitest run src/modules/sms/__tests__/manualNotifications.test.js src/modules/sms/__tests__/smsManualDispatch.test.js
