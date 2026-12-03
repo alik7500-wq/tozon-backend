@@ -87,7 +87,7 @@ function spawnBackendProcess(port, envOverrides) {
     stdio: ['ignore', 'pipe', 'pipe']
   });
   let logs = '';
-  child.stdout?.on('data', (d) => { logs = (logs + d.toString()).slice(-4000); });
+  child.stdout?.resume();
   child.stderr?.on('data', (d) => { logs = (logs + d.toString()).slice(-4000); });
   return { child, getLogs: () => logs };
 }
@@ -107,7 +107,7 @@ function spawnViteDevServer(clientDir, vitePort, apiBaseUrl) {
     }
   );
   let logs = '';
-  child.stdout?.on('data', (d) => { logs = (logs + d.toString()).slice(-4000); });
+  child.stdout?.resume();
   child.stderr?.on('data', (d) => { logs = (logs + d.toString()).slice(-4000); });
   return { child, getLogs: () => logs };
 }
@@ -131,7 +131,17 @@ async function main() {
   const runId = `${Date.now().toString(36)}b`;
   const config = parseLoadConfig(process.env, ['--total-leads', String(cli.totalLeads), '--sessions', String(cli.sessions)]);
   const sql = postgres(process.env.DATABASE_URL, { max: 8 });
-  const tracker = { projectIds: [], buildingIds: [], unitIds: [], managerUsers: [], leadIds: [], dealIds: [] };
+  const tracker = {
+    projectIds: [],
+    buildingIds: [],
+    unitIds: [],
+    managerUsers: [],
+    leadIds: [],
+    dealIds: [],
+    taskIds: [],
+    commIds: [],
+    stageHistoryIds: []
+  };
   const procs = [];
   let browser = null;
   let stopLoad = false;
