@@ -154,9 +154,11 @@ try {
       installment_months INTEGER DEFAULT 0,
       deal_date TEXT NOT NULL DEFAULT CURRENT_DATE::TEXT,
       signed_at TEXT,
+      cancelled_at TEXT,
       created_at TEXT NOT NULL DEFAULT NOW()::TEXT,
       updated_at TEXT NOT NULL DEFAULT NOW()::TEXT
     );
+    ALTER TABLE public.deals ADD COLUMN IF NOT EXISTS cancelled_at TEXT;
 
     CREATE TABLE IF NOT EXISTS public.deal_payment_schedules (
       id BIGSERIAL PRIMARY KEY,
