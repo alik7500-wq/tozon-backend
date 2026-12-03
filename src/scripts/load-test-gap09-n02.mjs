@@ -442,7 +442,7 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
     const allProjects = i < 2;
     const email = `gap09_${runId}_u${i + 1}@example.test`;
     const [u] = await sql`
-      INSERT INTO public.users (name, email, password_hash, role, is_active, is_sales_rep, all_projects_access, max_active_leads)
+      INSERT INTO public.users (name, email, password_hash, role, is_active, is_sales_rep, all_projects_access)
       VALUES (
         ${`GAP09_${runId}_User_${i + 1}`},
         ${email},
@@ -450,8 +450,7 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
         ${role},
         1,
         ${role === 'SALES_MANAGER'},
-        ${allProjects},
-        ${config.managerCapacity}
+        ${allProjects}
       )
       RETURNING id, role, all_projects_access
     `;
@@ -472,6 +471,22 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
   }
   if (tracker.managerUsers.length !== config.managersCount) {
     throw new Error(`PREFLIGHT_FAIL: Expected ${config.managersCount} users, inserted ${tracker.managerUsers.length}`);
+  }
+
+  for (const pid of tracker.projectIds) {
+    await sql`
+      INSERT INTO public.lead_distribution_settings (
+        project_id, enabled, algorithm, max_open_leads_per_rep, working_hours_only, pool_worker_enabled, updated_at
+      )
+      VALUES (${pid}, TRUE, 'LEAST_LOADED', ${config.managerCapacity}, FALSE, TRUE, NOW())
+      ON CONFLICT (project_id) WHERE project_id IS NOT NULL
+      DO UPDATE SET
+        enabled = TRUE,
+        max_open_leads_per_rep = EXCLUDED.max_open_leads_per_rep,
+        working_hours_only = FALSE,
+        pool_worker_enabled = TRUE,
+        updated_at = NOW()
+    `;
   }
 
   const salesReps = tracker.managerUsers.filter((u) => u.role === 'SALES_MANAGER');
@@ -667,6 +682,7 @@ export async function cleanupSyntheticDataset(sql, runId, tracker) {
     await runStep('delete_users', () => sql`DELETE FROM public.users WHERE id = ANY(${userIds})`);
   }
   if (tracker.projectIds.length) {
+    await runStep('delete_dist_settings', () => sql`DELETE FROM public.lead_distribution_settings WHERE project_id = ANY(${tracker.projectIds})`);
     await runStep('delete_projects', () => sql`DELETE FROM public.projects WHERE id = ANY(${tracker.projectIds})`);
   }
   return cleanupErrors;
@@ -1092,7 +1108,7 @@ async function main() {
 
     const [{ c: capViolations }] = await sql`
       SELECT COUNT(*)::int AS c FROM (
-        SELECT u.id, u.max_active_leads, (
+        SELECT u.id, (
           SELECT COUNT(*)::int FROM public.leads l
           WHERE l.responsible_user_id = u.id
             AND l.archived_at IS NULL
@@ -1105,7 +1121,7 @@ async function main() {
           AND u.is_active = 1
           AND u.is_sales_rep IS TRUE
       ) t
-      WHERE max_active_leads IS NOT NULL AND open_count > max_active_leads
+      WHERE open_count > ${config.managerCapacity}
     `;
 
     const [{ c: outboxDupCount }] = await sql`
