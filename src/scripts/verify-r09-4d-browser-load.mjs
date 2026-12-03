@@ -284,11 +284,9 @@ async function main() {
 
     // Measure N >= 10 real UI DOM propagation latencies: write to Process A -> appear in active /leads DOM on Process B
     const uiLatenciesMs = [];
-    let lastUniqueName = '';
-    let lastCreatedId = 0;
+    const createdLeads = [];
     for (let i = 0; i < cli.observations; i += 1) {
       const uniqueName = `GAP09_${runId}_UIOBS_${i + 1}_${Date.now().toString(36)}`;
-      lastUniqueName = uniqueName;
       const tWrite = performance.now();
       const createRes = await fetch(`http://127.0.0.1:${cli.portA}/api/leads`, {
         method: 'POST',
@@ -311,7 +309,7 @@ async function main() {
       const createdId = Number(createJson?.data?.lead?.id || createJson?.data?.id || 0);
       if (createdId > 0) {
         tracker.leadIds.push(createdId);
-        lastCreatedId = createdId;
+        createdLeads.push({ id: createdId, uniqueName });
       }
 
       await page.waitForFunction(
@@ -325,46 +323,60 @@ async function main() {
       await page.waitForTimeout(600);
     }
 
-    // 1) Verify opening the lead card drawer (not history)
+    // Series of N >= 10 real history first-page measurements + real content verification
     let cardOpenVerified = false;
-    const historyMarker = `R094E_HISTORY_${runId}`;
-    if (lastCreatedId > 0) {
+    const historyLatenciesMs = [];
+    const verifiedMarkers = [];
+    for (let i = 0; i < createdLeads.length; i += 1) {
+      const { id: targetId, uniqueName } = createdLeads[i];
+      const historyMarker = `R094E_HISTORY_${runId}_${i + 1}`;
+      await sql`
+        INSERT INTO public.lead_status_history (lead_id, from_status, to_status, changed_by_user_id, comment)
+        VALUES (${targetId}, 'NEW', 'IN_PROGRESS', ${adminUser.id}, ${historyMarker})
+      `;
       await sql`
         INSERT INTO public.lead_stage_history (lead_id, from_stage, to_stage, actor_user_id, comment)
-        VALUES (${lastCreatedId}, 'NEW', 'CONTACTED', ${adminUser.id}, ${historyMarker})
+        VALUES (${targetId}, 'NEW', 'IN_PROGRESS', ${adminUser.id}, ${historyMarker})
       `;
-    }
-    const cardTarget = page.getByText(lastUniqueName).first();
-    await cardTarget.click();
-    await page.waitForFunction(
-      (needle) => document.body && document.body.innerText.includes(needle) && document.body.innerText.includes('+992999'),
-      lastUniqueName,
-      { timeout: 15000 }
-    );
-    cardOpenVerified = true;
 
-    // 2) Separate measurement: first page of lead history + real content verification
-    let historyFirstPageVerified = false;
-    let historyFirstPageMs = null;
-    const historyTabBtn = page.getByRole('button', { name: /История/i }).first();
-    const tHist = performance.now();
-    await historyTabBtn.click();
-    await page.waitForFunction(
-      (marker) => (
-        document.body
-        && document.body.innerText.includes('История назначения и движения лида')
-        && document.body.innerText.includes(marker)
-      ),
-      historyMarker,
-      { timeout: 15000 }
-    );
-    historyFirstPageMs = Number((performance.now() - tHist).toFixed(2));
-    historyFirstPageVerified = true;
+      const cardTarget = page.getByText(uniqueName).first();
+      await cardTarget.click();
+      await page.waitForFunction(
+        (needle) => document.body && document.body.innerText.includes(needle) && document.body.innerText.includes('+992999'),
+        uniqueName,
+        { timeout: 15000 }
+      );
+      cardOpenVerified = true;
+
+      const historyTabBtn = page.getByRole('button', { name: /История/i }).first();
+      const tHist = performance.now();
+      await historyTabBtn.click();
+      await page.waitForFunction(
+        (marker) => (
+          document.body
+          && document.body.innerText.includes('История назначения и движения лида')
+          && document.body.innerText.includes(marker)
+        ),
+        historyMarker,
+        { timeout: 15000 }
+      );
+      historyLatenciesMs.push(Number((performance.now() - tHist).toFixed(2)));
+      verifiedMarkers.push(historyMarker);
+
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(
+        () => !document.body || !document.body.innerText.includes('История назначения и движения лида'),
+        null,
+        { timeout: 10000 }
+      );
+    }
+    const historyFirstPageVerified = historyLatenciesMs.length >= cli.observations;
 
     stopLoad = true;
     await Promise.allSettled(bgLoops);
 
     const uiSummary = summarizeLatencies(uiLatenciesMs, 0, 0, Math.max(1, uiLatenciesMs.reduce((a, b) => a + b, 0)));
+    const historySummary = summarizeLatencies(historyLatenciesMs, 0, 0, Math.max(1, historyLatenciesMs.reduce((a, b) => a + b, 0)));
     const result = {
       status: (
         uiSummary.p95_ms <= N02_CRITERIA.pollingEventP95MsMax
@@ -372,7 +384,7 @@ async function main() {
         && listViewVerified
         && cardOpenVerified
         && historyFirstPageVerified
-        && historyFirstPageMs <= N02_CRITERIA.readApiP95MsMax
+        && historySummary.p95_ms <= N02_CRITERIA.readApiP95MsMax
         && bgErrors === 0
         && consoleErrors.length === 0
         && pageErrors.length === 0
@@ -384,9 +396,12 @@ async function main() {
       uiAppearLatency: uiSummary,
       historyLoad: {
         verified: historyFirstPageVerified,
-        firstPageMs: historyFirstPageMs,
-        withinReadSla: historyFirstPageMs <= N02_CRITERIA.readApiP95MsMax,
-        verifiedMarker: historyMarker
+        observations: historyLatenciesMs.length,
+        samplesMs: historyLatenciesMs,
+        latency: historySummary,
+        withinReadSla: historySummary.p95_ms <= N02_CRITERIA.readApiP95MsMax,
+        canonicalStageUsed: 'IN_PROGRESS',
+        sampleMarkersVerifiedCount: verifiedMarkers.length
       },
       thresholds: {
         pushMaxMs: N02_CRITERIA.pushEventP95MsMax,
