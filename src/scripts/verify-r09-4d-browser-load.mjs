@@ -335,7 +335,7 @@ async function main() {
         VALUES (${targetId}, 'NEW', 'IN_PROGRESS', ${adminUser.id}, ${historyMarker})
       `;
       await sql`
-        INSERT INTO public.lead_stage_history (lead_id, from_stage, to_stage, actor_user_id, comment)
+        INSERT INTO public.lead_stage_history (lead_id, from_stage, to_stage, actor_user_id, reason)
         VALUES (${targetId}, 'NEW', 'IN_PROGRESS', ${adminUser.id}, ${historyMarker})
       `;
 
