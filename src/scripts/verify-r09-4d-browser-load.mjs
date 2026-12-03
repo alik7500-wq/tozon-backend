@@ -351,7 +351,7 @@ async function main() {
         await page.waitForFunction(
           (marker) => (
             document.body
-            && document.body.innerText.includes('История назначения и движения лида')
+            && document.body.innerText.toLowerCase().includes('история назначения и движения лида')
             && document.body.innerText.includes(marker)
           ),
           historyMarker,
@@ -366,14 +366,14 @@ async function main() {
 
       await page.keyboard.press('Escape');
       const closedByEsc = await page.waitForFunction(
-        () => !document.body || !document.body.innerText.includes('История назначения и движения лида'),
+        () => !document.body || !document.body.innerText.toLowerCase().includes('история назначения и движения лида'),
         null,
         { timeout: 2000 }
       ).then(() => true).catch(() => false);
       if (!closedByEsc) {
         await page.locator('div.fixed.inset-0 button:has(svg)').last().click().catch(() => {});
         await page.waitForFunction(
-          () => !document.body || !document.body.innerText.includes('История назначения и движения лида'),
+          () => !document.body || !document.body.innerText.toLowerCase().includes('история назначения и движения лида'),
           null,
           { timeout: 10000 }
         );
