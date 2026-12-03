@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'ops/r10/**'
+      - 'ops/r11/**'
+      - 'src/modules/visual3d/**'
       - 'src/db/connection.js'
       - '.github/workflows/r10-access-gate.yml'
   push:
@@ -17,4 +19,4 @@ jobs:
           node-version: '22'
       - run: npm ci
       - run: node --check src/db/connection.js
-      - run: npx vitest run ops/r10
+      - run: npx vitest run ops/r10 ops/r11

@@ -9,6 +9,7 @@ import {
   uploadUrl3DSchema
 } from './visual3d.validator.js';
 import { protect, restrictTo } from '../../middleware/auth.middleware.js';
+import { requireVisualProject } from './projectScope.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
 
 const router = express.Router({ mergeParams: true });
@@ -28,6 +29,7 @@ router.use(protect);
 // GET /api/projects/:projectId/3d-scenes
 router.get('/projects/:projectId/3d-scenes', async (req, res, next) => {
   try {
+    requireVisualProject(req.user, req.params.projectId);
     const scenes = await Visual3DRepository.findByProjectId(req.params.projectId, req.query);
     res.status(200).json({
       status: 'success',
@@ -40,6 +42,8 @@ router.get('/projects/:projectId/3d-scenes', async (req, res, next) => {
 // GET /api/3d-scenes/:sceneId
 router.get('/3d-scenes/:sceneId', async (req, res, next) => {
   try {
+    const projectId = await Visual3DRepository.getSceneProjectId(req.params.sceneId);
+    requireVisualProject(req.user, projectId);
     const scene = await Visual3DRepository.findById(req.params.sceneId);
     if (!scene) return next(new AppError('3D сцена не найдена', 404));
     res.status(200).json({
@@ -129,7 +133,9 @@ router.post('/3d-scenes/upload-url', restrictTo('ADMIN', 'DIRECTOR'), async (req
 // GET /api/3d-scenes/:sceneId/entities and GET /api/3d-scenes/:sceneId/resolved-entities
 router.get(['/3d-scenes/:sceneId/entities', '/3d-scenes/:sceneId/resolved-entities'], async (req, res, next) => {
   try {
-    const entities = await Visual3DRepository.getEntities(req.params.sceneId);
+    const projectId = await Visual3DRepository.getSceneProjectId(req.params.sceneId);
+    requireVisualProject(req.user, projectId);
+    const entities = await Visual3DRepository.getEntities(req.params.sceneId, projectId);
     res.status(200).json({
       status: 'success',
       results: entities.length,
@@ -176,6 +182,8 @@ router.post('/3d-scenes/:sceneId/entities/batch', restrictTo('ADMIN', 'DIRECTOR'
 // GET /api/3d-scenes/:sceneId/entities/:meshKey/resolve (Resolve 3D mesh to CRM unit on hover/click)
 router.get('/3d-scenes/:sceneId/entities/:meshKey/resolve', async (req, res, next) => {
   try {
+    const projectId = await Visual3DRepository.getSceneProjectId(req.params.sceneId);
+    requireVisualProject(req.user, projectId);
     const resolution = await Visual3DRepository.resolveMesh(req.params.sceneId, req.params.meshKey);
     res.status(200).json({
       status: 'success',
