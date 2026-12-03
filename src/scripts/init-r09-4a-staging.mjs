@@ -180,6 +180,7 @@ try {
 
     INSERT INTO public.lead_distribution_settings (id, enabled)
     VALUES (1, FALSE) ON CONFLICT (id) DO NOTHING;
+    SELECT setval(pg_get_serial_sequence('public.lead_distribution_settings', 'id'), COALESCE((SELECT MAX(id) FROM public.lead_distribution_settings), 1), true);
 
     CREATE TABLE IF NOT EXISTS public._r09_4a_applied_migrations (
       name TEXT PRIMARY KEY,

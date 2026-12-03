@@ -154,12 +154,12 @@ try {
 
   const [s1] = await sql`
     INSERT INTO public.lead_distribution_settings (project_id, enabled, algorithm, max_open_leads_per_rep, allowed_user_ids, working_hours_only)
-    VALUES (${p1.id}, true, 'LEAST_LOADED', 1, ${JSON.stringify([rep.id])}::jsonb, false)
+    VALUES (${p1.id}, true, 'LEAST_LOADED', 1, ${sql.json([Number(rep.id)])}, false)
     RETURNING id
   `;
   const [s2] = await sql`
     INSERT INTO public.lead_distribution_settings (project_id, enabled, algorithm, max_open_leads_per_rep, allowed_user_ids, working_hours_only)
-    VALUES (${p2.id}, true, 'LEAST_LOADED', 1, ${JSON.stringify([rep.id])}::jsonb, false)
+    VALUES (${p2.id}, true, 'LEAST_LOADED', 1, ${sql.json([Number(rep.id)])}, false)
     RETURNING id
   `;
   created.settingsIds.push(s1.id, s2.id);
@@ -175,11 +175,11 @@ try {
   c1.go();
   c2.go();
   const [r1, r2] = await Promise.all([c1.donePromise, c2.donePromise]);
-  assert.equal([r1, r2].filter((r) => r.status === 'ASSIGNED').length, 1);
+  assert.equal([r1, r2].filter((r) => r.status === 'ASSIGNED').length, 1, `Expected 1 ASSIGNED, got: ${JSON.stringify([r1, r2])}`);
   assert.equal([r1, r2].filter((r) => r.status === 'POOLED').length, 1);
 
   // 2. Manual vs Auto race
-  await sql`UPDATE public.lead_distribution_settings SET allowed_user_ids = ${JSON.stringify([rep2.id])}::jsonb, max_open_leads_per_rep = 10 WHERE id = ${s1.id}`;
+  await sql`UPDATE public.lead_distribution_settings SET allowed_user_ids = ${sql.json([Number(rep2.id)])}, max_open_leads_per_rep = 10 WHERE id = ${s1.id}`;
   const [lRace] = await sql`INSERT INTO public.leads (full_name, status, stage, interested_project_id) VALUES (${tag + '_lrace'}, 'NEW', 'NEW', ${p1.id}) RETURNING id`;
   created.leadIds.push(lRace.id);
 
