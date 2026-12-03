@@ -155,10 +155,12 @@ try {
       deal_date TEXT NOT NULL DEFAULT CURRENT_DATE::TEXT,
       signed_at TEXT,
       cancelled_at TEXT,
+      cancellation_reason TEXT,
       created_at TEXT NOT NULL DEFAULT NOW()::TEXT,
       updated_at TEXT NOT NULL DEFAULT NOW()::TEXT
     );
     ALTER TABLE public.deals ADD COLUMN IF NOT EXISTS cancelled_at TEXT;
+    ALTER TABLE public.deals ADD COLUMN IF NOT EXISTS cancellation_reason TEXT;
 
     CREATE TABLE IF NOT EXISTS public.deal_payment_schedules (
       id BIGSERIAL PRIMARY KEY,
