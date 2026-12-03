@@ -1,55 +1,75 @@
 {
-  "schemaVersion": "r09.4e-v1",
-  "baselineStatus": "ACCESS_MISSING",
+  "schemaVersion": "r09.4e.1-v1",
+  "baselineStatus": "CONFIRMED_READONLY_SNAPSHOT",
   "productionHost": "yeslzrrcwgcqfxhgbrqk.supabase.co",
-  "capturedAt": null,
-  "source": null,
-  "missingAccess": [
-    "Read-only PostgreSQL connection (DATABASE_URL / DIRECT_URL) or Supabase service_role/management read-only access for schema-only metadata and aggregated COUNT(*)",
-    "server/.env contains only SUPABASE_URL and an anon-role SUPABASE_KEY which returned HTTP 401 on /rest/v1/"
-  ],
+  "productionProjectRef": "yeslzrrcwgcqfxhgbrqk",
+  "productionPostgresVersion": "17.6",
+  "capturedAt": "2026-12-03T18:48:08.845673Z",
+  "source": "Supabase SQL connector",
   "productionBaselineCounts": {
-    "leads": null,
-    "contacts": null,
-    "tasks": null,
-    "lead_communications": null,
-    "lead_stage_history": null,
-    "lead_assignment_history": null,
-    "deals": null,
-    "crm_event_outbox": null,
-    "user_notifications": null,
-    "crm_automation_executions": null,
-    "projects": null,
-    "users": null
+    "existingTables": {
+      "leads": 100,
+      "tasks": 62,
+      "deals": 108,
+      "lead_assignment_history": 2,
+      "user_notifications": 1204,
+      "projects": 2,
+      "users": 10,
+      "sales_plans": 3
+    },
+    "newTablesFromMigrations060to082": {
+      "contacts": "NOT_PRESENT",
+      "lead_communications": "NOT_PRESENT",
+      "lead_stage_history": "NOT_PRESENT",
+      "crm_event_outbox": "NOT_PRESENT",
+      "crm_outbox_settings": "NOT_PRESENT",
+      "crm_automation_rules": "NOT_PRESENT",
+      "crm_automation_executions": "NOT_PRESENT",
+      "user_project_access": "NOT_PRESENT",
+      "call_ai_analyses": "NOT_PRESENT",
+      "crm_instagram_send_operations": "NOT_PRESENT",
+      "contact_merge_audit": "NOT_PRESENT",
+      "call_ai_settings": "NOT_PRESENT"
+    }
   },
-  "synthetic2xProfileTemplate": {
+  "synthetic2xProfile": {
     "scaleFactor": 2,
-    "note": "Multiply each confirmed productionBaselineCounts[table] by 2 once baseline counts are supplied; preserve project/stage/manager ratios below. Do not double leads alone.",
-    "defaultFallbackIfBaselinePending": {
+    "existingTables2x": {
       "projects": 4,
-      "users": 12,
-      "leads": 1000,
-      "contacts": 1000,
-      "tasks": 500,
-      "lead_communications": 600,
-      "lead_stage_history": 1200,
-      "lead_assignment_history": 800,
-      "deals": 120,
-      "crm_event_outbox": 1000,
-      "user_notifications": 500,
-      "crm_automation_executions": 400
+      "users": 20,
+      "sales_plans": 6,
+      "leads": 200,
+      "tasks": 124,
+      "deals": 216,
+      "lead_assignment_history": 4,
+      "user_notifications": 2408
+    },
+    "projectedSyntheticVolumeForNewTables": {
+      "note": "Forecasted synthetic volume for 060-082 tables that are NOT_PRESENT in production; NOT a production baseline.",
+      "contacts": 200,
+      "lead_communications": 240,
+      "lead_stage_history": 400,
+      "crm_event_outbox": 300,
+      "crm_outbox_settings": 1,
+      "crm_automation_rules": 12,
+      "crm_automation_executions": 200,
+      "user_project_access": 18,
+      "call_ai_analyses": 60,
+      "crm_instagram_send_operations": 40,
+      "contact_merge_audit": 10,
+      "call_ai_settings": 1
     },
     "distributionRules": {
-      "projects": "Uniform across active projects; non-global SALES_MANAGERs scoped to 1 assigned project via user_project_access",
+      "projects": "Uniform across 4 projects (2x of 2 production projects); 6 sales_plans distributed across projects and active sales managers",
       "stages": {
         "canonicalStages": [
           "NEW",
           "IN_PROGRESS",
-          "CONTACTED",
-          "QUALIFIED",
+          "NEGOTIATION",
           "MEETING_SCHEDULED",
-          "MEETING_DONE",
+          "SHOWING_DONE",
           "RESERVED",
+          "CONTRACT_PREP",
           "SIGNED",
           "LOST"
         ],
@@ -57,8 +77,8 @@
         "signedConfirmedWithDealAndUnit": true,
         "lostWithLostReason": true
       },
-      "managers": "2 global roles (ADMIN, DIRECTOR) + remaining SALES_MANAGERs (is_sales_rep=true) with capacity enforced via lead_distribution_settings.max_open_leads_per_rep",
-      "relations": "Every task/communication/stage_history/assignment_history/deal/notification/automation_execution linked by valid FK to seeded leads, projects, units, and users"
+      "managers": "2 global roles (ADMIN, DIRECTOR) + 18 SALES_MANAGERs (is_sales_rep=true, 2x of 10 total users) scoped via user_project_access and lead_distribution_settings.max_open_leads_per_rep",
+      "relations": "Every task, deal, sales_plan, notification, assignment_history, stage_history, communication, and automation_execution linked via valid FKs to seeded leads, projects, units, and users"
     }
   }
 }

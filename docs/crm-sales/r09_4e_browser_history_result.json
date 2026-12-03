@@ -1,0 +1,83 @@
+{
+  "status": "PASS",
+  "runId": "mx7xhy9pb",
+  "observations": 12,
+  "samplesMs": [
+    5677.34,
+    4985.11,
+    5071.79,
+    5054.71,
+    4954.74,
+    5367.07,
+    5806.58,
+    5102.79,
+    5429.25,
+    5186.4,
+    5151.57,
+    5042.33
+  ],
+  "uiAppearLatency": {
+    "count": 12,
+    "errors": 0,
+    "timeouts": 0,
+    "rps": 0.19,
+    "p50_ms": 5102.79,
+    "p95_ms": 5806.58,
+    "p99_ms": 5806.58,
+    "max_ms": 5806.58
+  },
+  "historyLoad": {
+    "verified": true,
+    "observations": 12,
+    "samplesMs": [
+      298.02,
+      227.74,
+      275.52,
+      206.55,
+      543.76,
+      193.62,
+      263.33,
+      126.69,
+      238.98,
+      126.92,
+      286.94,
+      250.82
+    ],
+    "latency": {
+      "count": 12,
+      "errors": 0,
+      "timeouts": 0,
+      "rps": 3.95,
+      "p50_ms": 238.98,
+      "p95_ms": 543.76,
+      "p99_ms": 543.76,
+      "max_ms": 543.76
+    },
+    "withinReadSla": true,
+    "canonicalStageUsed": "IN_PROGRESS",
+    "sampleMarkersVerifiedCount": 12
+  },
+  "thresholds": {
+    "pushMaxMs": 3000,
+    "fallbackPollingMaxMs": 7000,
+    "readApiP95MsMax": 1500
+  },
+  "meetsPushSla": false,
+  "meetsFallbackPollingSla": true,
+  "views": {
+    "boardViewVerified": true,
+    "listViewVerified": true,
+    "cardOpenVerified": true,
+    "historyFirstPageVerified": true
+  },
+  "backgroundLoad": {
+    "sessions": 10,
+    "totalRequests": 6497,
+    "errors": 0
+  },
+  "browserHealth": {
+    "consoleErrors": [],
+    "pageErrors": [],
+    "api5xx": []
+  }
+}
