@@ -244,6 +244,45 @@ try {
     VALUES (1, FALSE) ON CONFLICT (id) DO NOTHING;
     SELECT setval(pg_get_serial_sequence('public.lead_distribution_settings', 'id'), COALESCE((SELECT MAX(id) FROM public.lead_distribution_settings), 1), true);
 
+    CREATE TABLE IF NOT EXISTS public.dictionaries (
+      id BIGSERIAL PRIMARY KEY,
+      type TEXT NOT NULL,
+      name TEXT NOT NULL,
+      code TEXT,
+      color TEXT DEFAULT '#64748b',
+      icon TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      is_active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS public.crm_user_presence (
+      user_id BIGINT PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
+      current_section TEXT,
+      last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      last_logout_at TIMESTAMPTZ
+    );
+
+    CREATE TABLE IF NOT EXISTS public.crm_activity_events (
+      id BIGSERIAL PRIMARY KEY,
+      user_id BIGINT REFERENCES public.users(id) ON DELETE SET NULL,
+      actor_name TEXT,
+      actor_role TEXT,
+      kind TEXT,
+      resource TEXT,
+      entity_id TEXT,
+      summary TEXT,
+      http_method TEXT,
+      http_status INTEGER,
+      outcome TEXT,
+      changed_fields JSONB,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    GRANT ALL ON public.dictionaries, public.crm_user_presence, public.crm_activity_events TO service_role;
+    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
+
     CREATE TABLE IF NOT EXISTS public._r09_4a_applied_migrations (
       name TEXT PRIMARY KEY,
       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

@@ -197,7 +197,7 @@ async function main() {
             ? '/api/leads/board?perStageLimit=20'
             : step % 4 === 2
               ? '/api/leads/stats'
-              : `/api/leads/${sampleLeadId}`;
+              : (sIdx < 2 ? `/api/leads/${sampleLeadId}` : '/api/leads?limit=25');
         try {
           const res = await fetch(`${base}${pathChoice}`, {
             headers: { Authorization: `Bearer ${token}` }
@@ -334,7 +334,7 @@ async function main() {
     const uiSummary = summarizeLatencies(uiLatenciesMs, 0, 0, Math.max(1, uiLatenciesMs.reduce((a, b) => a + b, 0)));
     const result = {
       status: (
-        uiSummary.p95 <= N02_CRITERIA.fallbackPollingMaxMs
+        uiSummary.p95 <= N02_CRITERIA.pollingEventP95MsMax
         && boardViewVerified
         && listViewVerified
         && cardFirstPageVerified
@@ -347,11 +347,11 @@ async function main() {
       samplesMs: uiLatenciesMs,
       uiAppearLatency: uiSummary,
       thresholds: {
-        pushMaxMs: N02_CRITERIA.pushAppearanceMaxMs,
-        fallbackPollingMaxMs: N02_CRITERIA.fallbackPollingMaxMs
+        pushMaxMs: N02_CRITERIA.pushEventP95MsMax,
+        fallbackPollingMaxMs: N02_CRITERIA.pollingEventP95MsMax
       },
-      meetsPushSla: uiSummary.p95 <= N02_CRITERIA.pushAppearanceMaxMs,
-      meetsFallbackPollingSla: uiSummary.p95 <= N02_CRITERIA.fallbackPollingMaxMs,
+      meetsPushSla: uiSummary.p95 <= N02_CRITERIA.pushEventP95MsMax,
+      meetsFallbackPollingSla: uiSummary.p95 <= N02_CRITERIA.pollingEventP95MsMax,
       views: {
         boardViewVerified,
         listViewVerified,
