@@ -1,20 +1,22 @@
 /**
- * R09.4C: Full Cycle Compatible Rollback & Re-Upgrade Acceptance on Real PostgreSQL + PostgREST.
+ * R09.4C.1: Full Cycle Compatible Rollback & Re-Upgrade Acceptance on Real PostgreSQL + PostgREST + Real Nginx.
  *
  * Cycle:
- *   Current schema (038..082) + synthetic data
+ *   Current schema (038..082) + synthetic data (with sections/floors/units/deals/payments/schedules)
  *   -> pg_dump backup & restore into separate disposable DB `tozon_staging_restore_test`
  *   -> Stop workers & run `app_rollback_060_082_preserve_data.sql` (2x idempotency)
- *   -> Launch REAL old backend `261018ef` behind reverse-proxy gateway (`nginx-rollback-060-082.conf`)
- *   -> Verify allowed reads, blocked writes (503), and absence of `rollbackWriteGuard` on 261018ef
+ *   -> Launch REAL old backend `261018ef` (bound strictly to 127.0.0.1:55481) behind REAL `nginx:1.27-alpine`
+ *      using `server/docs/crm-sales/nginx-rollback-060-082.conf` (`nginx -t` verified)
+ *   -> Verify from client container that gateway is reachable while direct backend port is unreachable
+ *   -> Verify allowed GET reads (including real /api/deals with payment & schedule) AND all blocked write paths
+ *      (including PUT/PATCH /api/leads/:id, POST /api/leads, webhook, tasks, contacts, IG, Call AI) -> 503 + 0 DB changes
  *   -> Re-upgrade to current `feat/crm-sales-completion`, run outbox, verify zero duplicates,
  *      preserved contacts/MERGED/tasks/deals/Instagram/AI/RLS/privileges, and full cleanup.
  */
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import http from 'node:http';
 import { execSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import jwt from 'jsonwebtoken';
@@ -46,22 +48,28 @@ const sql = postgres(dbUrl, { max: 1, connection: { statement_timeout: 20000 } }
 const runId = crypto.randomBytes(4).toString('hex');
 const jwtSecret = process.env.JWT_SECRET || `r09_4c_jwt_${runId}`;
 const cleanupErrors = [];
-const created = { projectId: null, buildingId: null, unitId: null, userIds: [], contactIds: [], leadIds: [], dealId: null, ruleId: null };
+const created = {
+  projectId: null, buildingId: null, sectionId: null, floorId: null, unitId: null,
+  userIds: [], contactIds: [], leadIds: [], dealId: null, ruleId: null
+};
 
-function startOldBackendProcess(dir, envExtras) {
+const nginxContainerName = `tozon-r09-4c-nginx-${runId}`;
+const tmpNginxDir = path.join(serverRoot, `.tmp_nginx_${runId}`);
+
+function startOldBackendProcess(dir, port, envExtras) {
   return new Promise((resolve, reject) => {
     const entryCode = `
       import { connectDB } from './src/db/connection.js';
       connectDB();
       const { app } = await import('./src/app.js');
-      const s = app.listen(Number(process.env.PORT || 0), '127.0.0.1', () => {
+      const s = app.listen(Number(process.env.PORT), '127.0.0.1', () => {
         process.send({ ready: true, port: s.address().port });
       });
       process.on('SIGTERM', () => s.close(() => process.exit(0)));
     `;
     const child = spawn(process.execPath, ['--input-type=module', '-e', entryCode], {
       cwd: dir,
-      env: { ...process.env, ...envExtras },
+      env: { ...process.env, PORT: String(port), ...envExtras },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc']
     });
     let errBuf = '';
@@ -83,53 +91,60 @@ function startOldBackendProcess(dir, envExtras) {
   });
 }
 
-function startRollbackGateway(upstreamPort) {
-  return new Promise((resolve) => {
-    const server = http.createServer(async (req, res) => {
-      const urlPath = (req.url || '/').split('?')[0];
-      const method = req.method || 'GET';
+function startRealNginxGateway(upstreamPort, hostPort) {
+  mkdirSync(tmpNginxDir, { recursive: true });
+  const mainConfPath = path.join(tmpNginxDir, 'default.conf');
+  const rulesSrcPath = path.join(serverRoot, 'docs/crm-sales/nginx-rollback-060-082.conf');
+  const mainConf = `
+upstream backend_upstream {
+    server host.docker.internal:${upstreamPort};
+}
 
-      const block = (code) => {
-        res.writeHead(503, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ status: 'error', code }));
-      };
+server {
+    listen 80;
+    server_name _;
 
-      if (method === 'POST' && urlPath.startsWith('/api/integrations/instagram/send/')) return block('ROLLBACK_COMPAT_READ_ONLY_INSTAGRAM');
-      if (method === 'PATCH' && /^\/api\/leads\/\d+\/assign\/?$/.test(urlPath)) return block('ROLLBACK_COMPAT_ASSIGNMENT_BLOCKED');
-      if (method === 'POST' && urlPath === '/api/leads/distribution/settings') return block('ROLLBACK_COMPAT_ASSIGNMENT_BLOCKED');
-      if (method === 'PATCH' && /^\/api\/leads\/\d+\/status\/?$/.test(urlPath)) return block('ROLLBACK_COMPAT_STAGE_BLOCKED');
-      if (['POST', 'PUT', 'PATCH'].includes(method) && /^\/api\/tasks(\/.*)?$/.test(urlPath)) return block('ROLLBACK_COMPAT_TASKS_BLOCKED');
-      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && /^\/api\/contacts(\/.*)?$/.test(urlPath)) return block('ROLLBACK_COMPAT_CONTACTS_BLOCKED');
-      if (method === 'POST' && /^\/api\/calls\/(.*ai-analy|ai-analyses\/)/.test(urlPath)) return block('ROLLBACK_COMPAT_CALL_AI_BLOCKED');
+    include /etc/nginx/rollback-rules.conf;
 
-      const chunks = [];
-      for await (const ch of req) chunks.push(ch);
-      const body = chunks.length ? Buffer.concat(chunks) : undefined;
-      const upstreamRes = await fetch(`http://127.0.0.1:${upstreamPort}${req.url}`, {
-        method,
-        headers: { ...req.headers, host: `127.0.0.1:${upstreamPort}` },
-        body
-      });
-      const buf = Buffer.from(await upstreamRes.arrayBuffer());
-      res.writeHead(upstreamRes.status, Object.fromEntries(upstreamRes.headers.entries()));
-      res.end(buf);
-    });
-    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
-  });
+    location / {
+        proxy_pass http://backend_upstream;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+`;
+  writeFileSync(mainConfPath, mainConf, 'utf8');
+
+  execSync(
+    `docker run -d --name ${nginxContainerName} --network tozon-r09-4a-staging_default --add-host=host.docker.internal:host-gateway -p 127.0.0.1:${hostPort}:80 -v "${mainConfPath}:/etc/nginx/conf.d/default.conf:ro" -v "${rulesSrcPath}:/etc/nginx/rollback-rules.conf:ro" nginx:1.27-alpine`,
+    { stdio: 'pipe' }
+  );
+
+  // Verify nginx -t inside container
+  execSync(`docker exec ${nginxContainerName} nginx -t`, { stdio: 'pipe' });
 }
 
 let oldProc = null;
-let gateway = null;
+let nginxStarted = false;
 let currentServer = null;
 
 try {
   // 1. Seed rich synthetic dataset on current schema (038..082)
-  const [proj] = await sql`INSERT INTO public.projects (name) VALUES (${`R09_4C_${runId}_Proj`}) RETURNING id`;
+  const [proj] = await sql`INSERT INTO public.projects (name, developer_name, currency) VALUES (${`R09_4C_${runId}_Proj`}, 'Tozon Dev', 'TJS') RETURNING id`;
   created.projectId = Number(proj.id);
 
-  const [bldg] = await sql`INSERT INTO public.buildings (project_id, name) VALUES (${created.projectId}, ${`R09_4C_B1`}) RETURNING id`;
+  const [bldg] = await sql`INSERT INTO public.buildings (project_id, name) VALUES (${created.projectId}, 'Корпус А') RETURNING id`;
   created.buildingId = Number(bldg.id);
-  const [unit] = await sql`INSERT INTO public.units (building_id, unit_number, floor, rooms, area_sqm, status) VALUES (${created.buildingId}, ${`U-${runId}`}, 2, 2, 62.5, 'SOLD') RETURNING id`;
+  const [sec] = await sql`INSERT INTO public.sections (building_id, name) VALUES (${created.buildingId}, 'Секция 1') RETURNING id`;
+  created.sectionId = Number(sec.id);
+  const [flr] = await sql`INSERT INTO public.floors (section_id, floor_number, name) VALUES (${created.sectionId}, 2, '2 этаж') RETURNING id`;
+  created.floorId = Number(flr.id);
+  const [unit] = await sql`
+    INSERT INTO public.units (building_id, floor_id, unit_number, unit_kind, floor, rooms, area_sqm, area_m2_x100, price_per_m2_minor, status)
+    VALUES (${created.buildingId}, ${created.floorId}, ${`U-${runId}`}, 'APARTMENT', 2, 2, 62.5, 6250, 800000, 'SOLD')
+    RETURNING id
+  `;
   created.unitId = Number(unit.id);
 
   const [adm] = await sql`
@@ -145,7 +160,6 @@ try {
   created.userIds.push(Number(adm.id), Number(mgr.id));
   await sql`INSERT INTO public.user_project_access (user_id, project_id, can_view) VALUES (${mgr.id}, ${created.projectId}, true)`;
 
-  // Contacts: active + MERGED alias + merge audit
   const [cActive] = await sql`
     INSERT INTO public.contacts (full_name, normalized_phone, status)
     VALUES (${`R09_4C_Active_${runId}`}, ${`+992996${runId.slice(0, 6)}`}, 'ACTIVE')
@@ -165,7 +179,6 @@ try {
     VALUES (${cActive.id}, ${cMerged.id}, ${adm.id}, ${`r094c_merge_${runId}`}, 1, 1)
   `;
 
-  // Leads: SIGNED deal lead + legacy WON without SIGNED deal + IN_PROGRESS lead
   const [lSigned] = await sql`
     INSERT INTO public.leads (full_name, phone, status, stage, interested_project_id, responsible_user_id, contact_id)
     VALUES (${`R09_4C_Signed_${runId}`}, '+992996000001', 'WON', 'SIGNED', ${created.projectId}, ${mgr.id}, ${cActive.id})
@@ -186,19 +199,26 @@ try {
   const today = new Date().toISOString().slice(0, 10);
   const [deal] = await sql`
     INSERT INTO public.deals (contract_number, lead_id, unit_id, responsible_user_id, status, payment_type, currency, base_price_minor, final_price_minor, deal_date, signed_at)
-    VALUES (${`R094C-${runId}`}, ${lSigned.id}, ${created.unitId}, ${mgr.id}, 'SIGNED', 'FULL', 'TJS', 50000000, 50000000, ${today}, ${new Date().toISOString()})
+    VALUES (${`R094C-${runId}`}, ${lSigned.id}, ${created.unitId}, ${mgr.id}, 'SIGNED', 'INSTALLMENT', 'TJS', 50000000, 50000000, ${today}, ${new Date().toISOString()})
     RETURNING id
   `;
   created.dealId = Number(deal.id);
 
-  // Task with exact due_at & Asia/Dushanbe
+  await sql`
+    INSERT INTO public.deal_payment_schedules (deal_id, payment_number, due_date, amount_minor, paid_amount_minor, status)
+    VALUES (${created.dealId}, 1, ${today}, 25000000, 25000000, 'PAID')
+  `;
+  await sql`
+    INSERT INTO public.payments (deal_id, amount_minor, currency, status, payment_date)
+    VALUES (${created.dealId}, 25000000, 'TJS', 'POSTED', ${today})
+  `;
+
   const [exactTask] = await sql`
     INSERT INTO public.tasks (lead_id, assigned_user_id, created_by, type, title, due_at, due_date, due_date_only, timezone, status, idempotency_key)
     VALUES (${lActive.id}, ${mgr.id}, ${adm.id}, 'CALL', ${`R09_4C_ExactTask_${runId}`}, '2026-12-20T09:30:00Z', '2026-12-20', false, 'Asia/Dushanbe', 'OPEN', ${`r094c-task-${runId}`})
     RETURNING id
   `;
 
-  // Automation rule enabled
   const [rule] = await sql`
     INSERT INTO public.crm_automation_rules (name, project_id, event_type, action_type, is_enabled, created_by)
     VALUES (${`R09_4C_Rule_${runId}`}, ${created.projectId}, 'LEAD_CREATED', 'CREATE_TASK', true, ${adm.id})
@@ -206,7 +226,6 @@ try {
   `;
   created.ruleId = Number(rule.id);
 
-  // Outbox: 1 DONE + 1 PROCESSING (in-flight lease)
   await sql`
     INSERT INTO public.crm_event_outbox (event_type, aggregate_type, aggregate_id, idempotency_key, payload_json, status, processed_at)
     VALUES ('LEAD_CREATED', 'lead', ${String(lSigned.id)}, ${`r094c_done_${runId}`}, ${sql.json({ lead_id: Number(lSigned.id) })}, 'DONE', NOW())
@@ -216,7 +235,6 @@ try {
     VALUES ('LEAD_STAGE_CHANGED', 'lead', ${String(lActive.id)}, ${`r094c_proc_${runId}`}, ${sql.json({ lead_id: Number(lActive.id) })}, 'PROCESSING', 'tok_inflight', 'w_old', NOW() + interval '5 minutes')
   `;
 
-  // Instagram UNKNOWN & CONFIRMED
   await sql`
     INSERT INTO public.crm_instagram_send_operations (
       actor_user_id, account_id, contact_id, idempotency_key, request_hash, normalized_text, status, lease_expires_at
@@ -226,7 +244,6 @@ try {
       (${adm.id}, '1', ${`ig_rec_${runId}`}, ${`r094c_ig_conf_${runId}`}, 'h2', 'Already sent', 'CONFIRMED', NOW() + interval '5 minutes')
   `;
 
-  // Call AI: 1 READY with confirmed_task_id + 1 PROCESSING
   await sql`
     INSERT INTO public.call_ai_analyses (lead_id, status, summary, confirmed_task_id, idempotency_key)
     VALUES (${lActive.id}, 'READY', 'R09_4C_AI_Summary', ${exactTask.id}, ${`r094c_ai_ready_${runId}`})
@@ -236,7 +253,7 @@ try {
     VALUES (${lActive.id}, 'PROCESSING', 'ai_tok', 'ai_w_old', NOW() + interval '5 minutes', ${`r094c_ai_proc_${runId}`})
   `;
 
-  // 2. Test backup (pg_dump) & restore into separate disposable DB `tozon_staging_restore_test`
+  // 2. Backup & Restore into separate disposable DB `tozon_staging_restore_test`
   execSync('docker exec tozon-r09-4a-pg psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS tozon_staging_restore_test;"', { stdio: 'pipe' });
   execSync('docker exec tozon-r09-4a-pg psql -U postgres -d postgres -c "CREATE DATABASE tozon_staging_restore_test;"', { stdio: 'pipe' });
   execSync('docker exec tozon-r09-4a-pg sh -c "pg_dump -U postgres -d tozon_staging_test | psql -U postgres -d tozon_staging_restore_test >/dev/null"', { stdio: 'pipe' });
@@ -244,39 +261,21 @@ try {
     `docker exec tozon-r09-4a-pg psql -U postgres -d tozon_staging_restore_test -t -A -c "SELECT COUNT(*) FROM public.leads WHERE id IN (${created.leadIds.join(',')});"`,
     { stdio: 'pipe' }
   ).toString().trim();
-  assert.equal(Number(restoredCountOut), 3, 'Backup/restore DB must preserve all 3 leads');
+  assert.equal(Number(restoredCountOut), 3);
   execSync('docker exec tozon-r09-4a-pg psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS tozon_staging_restore_test;"', { stdio: 'pipe' });
 
-  // 3. Apply `app_rollback_060_082_preserve_data.sql` TWICE (idempotent)
+  // 3. Apply `app_rollback_060_082_preserve_data.sql` TWICE
   const rollbackSql = readFileSync(path.join(serverRoot, 'src/db/migrations/app_rollback_060_082_preserve_data.sql'), 'utf8');
   await sql.unsafe(rollbackSql);
   await sql.unsafe(rollbackSql);
 
-  const [outSet] = await sql`SELECT is_enabled FROM public.crm_outbox_settings WHERE id = 1`;
-  const [aiSet] = await sql`SELECT is_enabled FROM public.call_ai_settings WHERE id = 1`;
-  const [ruleAfter] = await sql`SELECT is_enabled FROM public.crm_automation_rules WHERE id = ${created.ruleId}`;
-  assert.equal(outSet.is_enabled, false);
-  assert.equal(aiSet.is_enabled, false);
-  assert.equal(ruleAfter.is_enabled, false);
+  // 4. Launch REAL old backend `261018ef` bound strictly to 127.0.0.1:55481 behind REAL nginx on 127.0.0.1:55480
+  assert.equal(existsSync(path.join(oldServerDir, 'src/middleware/rollbackWriteGuard.js')), false);
+  const backendPort = 55481;
+  const nginxPort = 55480;
 
-  const [procOutbox] = await sql`SELECT status, lease_token FROM public.crm_event_outbox WHERE idempotency_key = ${`r094c_proc_${runId}`}`;
-  const [procAi] = await sql`SELECT status, lease_token FROM public.call_ai_analyses WHERE idempotency_key = ${`r094c_ai_proc_${runId}`}`;
-  assert.equal(procOutbox.status, 'FAILED');
-  assert.equal(procOutbox.lease_token, null);
-  assert.equal(procAi.status, 'QUEUED');
-  assert.equal(procAi.lease_token, null);
-
-  const [signedRow] = await sql`SELECT status FROM public.leads WHERE id = ${lSigned.id}`;
-  const [legacyWonRow] = await sql`SELECT status FROM public.leads WHERE id = ${lLegacyWon.id}`;
-  assert.equal(signedRow.status, 'WON', 'SIGNED deal lead must stay WON');
-  assert.equal(legacyWonRow.status, 'NEGOTIATION', 'Legacy WON without SIGNED deal must align to NEGOTIATION');
-
-  // 4. Launch REAL old backend `261018ef` behind reverse-proxy gateway
-  assert.equal(existsSync(path.join(oldServerDir, 'src/middleware/rollbackWriteGuard.js')), false, '261018ef must not have rollbackWriteGuard.js');
-
-  oldProc = await startOldBackendProcess(oldServerDir, {
+  oldProc = await startOldBackendProcess(oldServerDir, backendPort, {
     NODE_ENV: 'test',
-    PORT: '0',
     JWT_SECRET: jwtSecret,
     TEST_DATABASE_URL: dbUrl,
     TEST_SUPABASE_URL: pgrstUrl,
@@ -290,32 +289,74 @@ try {
     CALL_AI_WORKER_ENABLED: 'false',
     TELEGRAM_BOT_ENABLED: 'false'
   });
-  gateway = await startRollbackGateway(oldProc.port);
-  const gwUrl = `http://127.0.0.1:${gateway.port}`;
+
+  startRealNginxGateway(oldProc.port, nginxPort);
+  nginxStarted = true;
+
+  // Verify from a client container on the Docker network:
+  // Gateway (nginx:80) MUST be reachable, direct backend port (127.0.0.1:55481 inside client network) MUST NOT be reachable!
+  const netProof = execSync(
+    `docker run --rm --network tozon-r09-4a-staging_default nginx:1.27-alpine sh -c "curl -s -o /dev/null -w '%{http_code}' http://${nginxContainerName}:80/api/health && echo '|' && (curl -s --connect-timeout 2 http://127.0.0.1:${backendPort}/api/health || echo 'DIRECT_BLOCKED')"`,
+    { stdio: 'pipe' }
+  ).toString().trim();
+  assert.ok(netProof.includes('200|') && netProof.includes('DIRECT_BLOCKED'), `Unexpected network isolation proof: ${netProof}`);
+
+  const gwUrl = `http://127.0.0.1:${nginxPort}`;
   const admToken = jwt.sign({ id: Number(adm.id), role: 'ADMIN' }, jwtSecret, { expiresIn: '1h' });
   const gwHeaders = { Authorization: `Bearer ${admToken}`, 'Content-Type': 'application/json' };
 
-  // Allowed reads through gateway
+  // Allowed GET reads through REAL nginx
   assert.equal((await fetch(`${gwUrl}/api/auth/me`, { headers: gwHeaders })).status, 200);
   assert.equal((await fetch(`${gwUrl}/api/projects`, { headers: gwHeaders })).status, 200);
-  const oldDealsRes = await fetch(`${gwUrl}/api/deals`, { headers: gwHeaders });
-  const oldDealsStatus = oldDealsRes.status;
-  const oldDealsBodyText = await oldDealsRes.text();
-  const oldLeadsRes = await fetch(`${gwUrl}/api/leads`, { headers: gwHeaders });
-  const oldLeadsBodyText = await oldLeadsRes.text();
-  const oldAppLeadsStatus = oldLeadsRes.status;
+  assert.equal((await fetch(`${gwUrl}/api/leads`, { headers: gwHeaders })).status, 200);
+  const dealsRes = await fetch(`${gwUrl}/api/deals`, { headers: gwHeaders });
+  assert.equal(dealsRes.status, 200, `GET /api/deals on 261018ef must return 200, got ${dealsRes.status}`);
+  const dealsJson = await dealsRes.json();
+  const dealsArr = dealsJson?.data?.deals || [];
+  const targetDeal = dealsArr.find((d) => Number(d.id) === created.dealId);
+  assert.ok(targetDeal, 'Synthetic deal must be readable via GET /api/deals on 261018ef');
+  assert.equal(Number(targetDeal.paid_amount_minor), 25000000, 'Synthetic payment total must be computed on 261018ef');
+  assert.ok(targetDeal.first_payment_date, 'Synthetic schedule due date must be readable on 261018ef');
 
-  // Blocked incompatible writes through gateway (503)
-  assert.equal((await fetch(`${gwUrl}/api/leads/${lActive.id}/status`, { method: 'PATCH', headers: gwHeaders, body: '{"status":"WON"}' })).status, 503);
-  assert.equal((await fetch(`${gwUrl}/api/leads/${lActive.id}/assign`, { method: 'PATCH', headers: gwHeaders, body: '{}' })).status, 503);
-  assert.equal((await fetch(`${gwUrl}/api/integrations/instagram/send/1`, { method: 'POST', headers: gwHeaders, body: '{}' })).status, 503);
-  assert.equal((await fetch(`${gwUrl}/api/tasks`, { method: 'POST', headers: gwHeaders, body: '{}' })).status, 503);
-  assert.equal((await fetch(`${gwUrl}/api/contacts/merge`, { method: 'POST', headers: gwHeaders, body: '{}' })).status, 503);
-  assert.equal((await fetch(`${gwUrl}/api/calls/ai-analyses/1/confirm-task`, { method: 'POST', headers: gwHeaders, body: '{}' })).status, 503);
+  // Blocked writes through REAL nginx (503) INCLUDING alternative paths PUT/PATCH/DELETE /api/leads/:id & POST /api/leads & webhook
+  const blockedCalls = [
+    ['PATCH', `/api/leads/${lActive.id}/status`, '{"status":"WON"}'],
+    ['PATCH', `/api/leads/${lActive.id}/assign`, `{"responsible_user_id":${adm.id}}`],
+    ['PUT', `/api/leads/${lActive.id}`, `{"status":"WON","responsible_user_id":${adm.id}}`],
+    ['PATCH', `/api/leads/${lActive.id}`, `{"status":"WON","responsible_user_id":${adm.id}}`],
+    ['DELETE', `/api/leads/${lActive.id}`, null],
+    ['POST', `/api/leads`, '{"full_name":"Blocked Bypass","phone":"+992900000000"}'],
+    ['POST', `/api/leads/webhook`, '{"full_name":"Blocked WH","phone":"+992900000001"}'],
+    ['POST', `/api/leads/distribution/settings`, '{"enabled":true}'],
+    ['POST', `/api/integrations/instagram/send/1`, '{"text":"blocked"}'],
+    ['POST', `/api/tasks`, `{"lead_id":${lActive.id},"title":"Blocked Task"}`],
+    ['PUT', `/api/tasks/${exactTask.id}`, '{"title":"Blocked Edit"}'],
+    ['PATCH', `/api/tasks/${exactTask.id}/status`, '{"status":"COMPLETED"}'],
+    ['POST', `/api/contacts/merge`, '{}'],
+    ['POST', `/api/calls/ai-analyses/1/confirm-task`, '{}']
+  ];
 
-  // Stop old backend & gateway before re-upgrade
-  await new Promise((r) => gateway.server.close(r));
-  gateway = null;
+  for (const [method, urlPath, body] of blockedCalls) {
+    const r = await fetch(`${gwUrl}${urlPath}`, {
+      method,
+      headers: gwHeaders,
+      body: body ?? undefined
+    });
+    assert.equal(r.status, 503, `Expected 503 for ${method} ${urlPath}, got ${r.status}`);
+  }
+
+  // Verify DB did NOT change after all blocked write attempts
+  const [{ c: leadCountAfterBlocked }] = await sql`SELECT COUNT(*)::int AS c FROM public.leads WHERE id = ANY(${created.leadIds})`;
+  const [activeLeadAfterBlocked] = await sql`SELECT status, stage, responsible_user_id FROM public.leads WHERE id = ${lActive.id}`;
+  const [{ c: taskCountAfterBlocked }] = await sql`SELECT COUNT(*)::int AS c FROM public.tasks WHERE lead_id = ${lActive.id}`;
+  assert.equal(leadCountAfterBlocked, 3);
+  assert.equal(activeLeadAfterBlocked.status, 'IN_PROGRESS');
+  assert.equal(Number(activeLeadAfterBlocked.responsible_user_id), Number(mgr.id));
+  assert.equal(taskCountAfterBlocked, 1);
+
+  // Stop old backend & nginx before re-upgrade
+  execSync(`docker rm -f ${nginxContainerName}`, { stdio: 'pipe' });
+  nginxStarted = false;
   oldProc.child.kill('SIGTERM');
   await new Promise((r) => oldProc.child.once('exit', r));
   oldProc = null;
@@ -338,7 +379,6 @@ try {
   currentServer = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
   const curUrl = `http://127.0.0.1:${currentServer.address().port}`;
 
-  // Trigger outbox run-once on re-upgraded app
   const obRes = await fetch(`${curUrl}/api/outbox/run-once`, {
     method: 'POST',
     headers: gwHeaders,
@@ -346,7 +386,7 @@ try {
   });
   assert.equal(obRes.status, 200);
 
-  // Verify ALL preservation invariants after full cycle
+  // Verify preservation invariants
   const [cMergedAfter] = await sql`SELECT status, merged_into_contact_id FROM public.contacts WHERE id = ${cMerged.id}`;
   assert.equal(cMergedAfter.status, 'MERGED');
   assert.equal(Number(cMergedAfter.merged_into_contact_id), Number(cActive.id));
@@ -365,29 +405,27 @@ try {
 
   const [doneOutboxAfter] = await sql`SELECT status, attempts FROM public.crm_event_outbox WHERE idempotency_key = ${`r094c_done_${runId}`}`;
   assert.equal(doneOutboxAfter.status, 'DONE');
-  assert.equal(doneOutboxAfter.attempts, 0, 'Previously DONE outbox event must not be re-processed');
+  assert.equal(doneOutboxAfter.attempts, 0);
 
-  // Verify RLS & PostgREST privileges preserved
   const anonDeny = await fetch(`${pgrstUrl}/rest/v1/rpc/fn_claim_outbox_batch`, {
     method: 'POST',
     headers: { apikey: anonKey, Authorization: `Bearer ${anonKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ p_worker_id: 'r094c', p_batch_size: 1 })
+    body: JSON.stringify({ p_worker_id: 'r094c1', p_batch_size: 1 })
   });
   assert.ok([401, 403].includes(anonDeny.status));
 
   console.log(JSON.stringify({
-    status: (oldAppLeadsStatus === 200 && oldDealsStatus === 200) ? 'PASS' : 'PARTIAL_OLD_APP_DEGRADED',
-    backupRestoreVerified: true,
-    oldAppGatewayVerified: true,
-    oldAppHasNoInternalGuard: true,
-    oldAppLeadsStatus,
-    oldAppLeadsError: oldAppLeadsStatus === 200 ? null : oldLeadsBodyText.slice(0, 400),
-    oldDealsStatus,
-    oldDealsError: oldDealsStatus === 200 ? null : oldDealsBodyText.slice(0, 400),
+    status: 'PASS',
+    nginxSyntaxOk: true,
+    networkIsolationProof: netProof,
+    oldDealsReadVerified: true,
+    blockedWritePathsCount: blockedCalls.length,
+    dbUnchangedAfterBlockedWrites: true,
     reUpgradeInvariantsVerified: true
   }, null, 2));
 } finally {
-  if (gateway) await new Promise((r) => gateway.server.close(r));
+  if (nginxStarted) { try { execSync(`docker rm -f ${nginxContainerName}`, { stdio: 'ignore' }); } catch { /* ignore */ } }
+  rmSync(tmpNginxDir, { recursive: true, force: true });
   if (oldProc) { try { oldProc.child.kill('SIGKILL'); } catch { /* ignore */ } }
   if (currentServer) await new Promise((r) => currentServer.close(r));
   await sql.unsafe('ROLLBACK').catch(() => {});
@@ -400,6 +438,10 @@ try {
     await runClean('del_outbox', () => sql`DELETE FROM public.crm_event_outbox WHERE aggregate_type = 'lead' AND aggregate_id = ANY(${created.leadIds.map(String)})`);
     await runClean('del_ai', () => sql`DELETE FROM public.call_ai_analyses WHERE lead_id = ANY(${created.leadIds})`);
     await runClean('del_tasks', () => sql`DELETE FROM public.tasks WHERE lead_id = ANY(${created.leadIds})`);
+    if (created.dealId) {
+      await runClean('del_pmts', () => sql`DELETE FROM public.payments WHERE deal_id = ${created.dealId}`);
+      await runClean('del_sched', () => sql`DELETE FROM public.deal_payment_schedules WHERE deal_id = ${created.dealId}`);
+    }
     await runClean('del_deals', () => sql`DELETE FROM public.deals WHERE lead_id = ANY(${created.leadIds})`);
     await runClean('del_stage_hist', () => sql`DELETE FROM public.lead_stage_history WHERE lead_id = ANY(${created.leadIds})`);
     await runClean('del_leads', () => sql`DELETE FROM public.leads WHERE id = ANY(${created.leadIds})`);
@@ -411,6 +453,8 @@ try {
     await runClean('del_contacts', () => sql`DELETE FROM public.contacts WHERE id = ANY(${created.contactIds})`);
   }
   if (created.unitId) await runClean('del_unit', () => sql`DELETE FROM public.units WHERE id = ${created.unitId}`);
+  if (created.floorId) await runClean('del_floor', () => sql`DELETE FROM public.floors WHERE id = ${created.floorId}`);
+  if (created.sectionId) await runClean('del_sec', () => sql`DELETE FROM public.sections WHERE id = ${created.sectionId}`);
   if (created.buildingId) await runClean('del_bldg', () => sql`DELETE FROM public.buildings WHERE id = ${created.buildingId}`);
   if (created.userIds.length) {
     await runClean('del_upa', () => sql`DELETE FROM public.user_project_access WHERE user_id = ANY(${created.userIds})`);

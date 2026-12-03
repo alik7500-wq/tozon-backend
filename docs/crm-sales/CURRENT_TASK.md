@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.4C` — Проверка совместимого отката (`060`–`082`) и повторного обновления на локальном `PostgreSQL 16.4` + `PostgREST v12.2.3`
-- **Статус:** **`PARTIAL`** (сохранность данных при откате, backup/restore, шлюз [nginx-rollback-060-082.conf](file:///d:/tozon-crm/server/docs/crm-sales/nginx-rollback-060-082.conf), повторное обновление и целевая регрессия `9/9` — **`PASS`**; старый `/api/leads` `200`, однако `/api/deals` на `261018ef` вернул `500` из-за отсутствия пред-060 финансовых таблиц в тестовой инициализации и `production_schema_parity = NOT_VERIFIED` — см. [R09_4C_ROLLBACK_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4C_ROLLBACK_ACCEPTANCE_REPORT.md))
+- **ID задачи:** `R09.4C.1` — Устранение обходов защиты отката и проверка фактического `nginx` (`060`–`082`)
+- **Статус:** **`PASS` на локальном контуре (`PARTIAL` для `A51` до сверки с production-дампом)** — реальный `nginx` (`nginx -t` + `14` заблокированных маршрутов записи `503` + `0` изменений в БД), изоляция порта (`200|DIRECT_BLOCKED`), чтение `/api/deals` + платёж + график на `261018ef` (`200`), повторное обновление `PASS`, регрессия `9/9 PASS` — см. [R09_4C_ROLLBACK_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4C_ROLLBACK_ACCEPTANCE_REPORT.md)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (базовая точка отката `origin/main`: `261018ef557e54fbcfd0b31475fcb538c164201f`)
 - **Что сделано:**

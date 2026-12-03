@@ -77,22 +77,48 @@ try {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
 
-    CREATE TABLE IF NOT EXISTS public.units (
+    CREATE TABLE IF NOT EXISTS public.sections (
       id BIGSERIAL PRIMARY KEY,
       building_id BIGINT NOT NULL REFERENCES public.buildings(id) ON DELETE CASCADE,
+      name TEXT NOT NULL DEFAULT 'Секция 1',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS public.floors (
+      id BIGSERIAL PRIMARY KEY,
+      section_id BIGINT NOT NULL REFERENCES public.sections(id) ON DELETE CASCADE,
+      floor_number INTEGER NOT NULL DEFAULT 1,
+      name TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+
+    CREATE TABLE IF NOT EXISTS public.units (
+      id BIGSERIAL PRIMARY KEY,
+      building_id BIGINT REFERENCES public.buildings(id) ON DELETE CASCADE,
+      floor_id BIGINT REFERENCES public.floors(id) ON DELETE SET NULL,
       unit_number TEXT NOT NULL,
+      unit_kind TEXT NOT NULL DEFAULT 'APARTMENT',
       floor INTEGER DEFAULT 1,
       rooms INTEGER DEFAULT 1,
       area_sqm NUMERIC(10,2) DEFAULT 50.00,
+      area_m2_x100 INTEGER DEFAULT 5000,
+      price_per_m2_minor BIGINT DEFAULT 1000000,
       status TEXT NOT NULL DEFAULT 'AVAILABLE',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE public.units ADD COLUMN IF NOT EXISTS floor_id BIGINT REFERENCES public.floors(id) ON DELETE SET NULL;
+    ALTER TABLE public.units ADD COLUMN IF NOT EXISTS unit_kind TEXT NOT NULL DEFAULT 'APARTMENT';
+    ALTER TABLE public.units ADD COLUMN IF NOT EXISTS area_m2_x100 INTEGER DEFAULT 5000;
+    ALTER TABLE public.units ADD COLUMN IF NOT EXISTS price_per_m2_minor BIGINT DEFAULT 1000000;
 
     CREATE TABLE IF NOT EXISTS public.leads (
       id BIGSERIAL PRIMARY KEY,
       full_name TEXT NOT NULL,
       phone TEXT,
       secondary_phone TEXT,
+      passport_series TEXT,
+      passport_number TEXT,
+      inn TEXT,
       source TEXT DEFAULT 'PHONE',
       status TEXT NOT NULL DEFAULT 'NEW',
       responsible_user_id BIGINT REFERENCES public.users(id),
@@ -108,6 +134,9 @@ try {
       archived_at TEXT
     );
     ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS lost_reason TEXT;
+    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS passport_series TEXT;
+    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS passport_number TEXT;
+    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS inn TEXT;
 
     CREATE TABLE IF NOT EXISTS public.deals (
       id BIGSERIAL PRIMARY KEY,
@@ -127,6 +156,28 @@ try {
       signed_at TEXT,
       created_at TEXT NOT NULL DEFAULT NOW()::TEXT,
       updated_at TEXT NOT NULL DEFAULT NOW()::TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS public.deal_payment_schedules (
+      id BIGSERIAL PRIMARY KEY,
+      deal_id BIGINT NOT NULL REFERENCES public.deals(id) ON DELETE CASCADE,
+      payment_number INTEGER NOT NULL DEFAULT 1,
+      due_date TEXT NOT NULL,
+      amount_minor BIGINT NOT NULL DEFAULT 0,
+      paid_amount_minor BIGINT NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'UPCOMING',
+      created_at TEXT NOT NULL DEFAULT NOW()::TEXT,
+      updated_at TEXT NOT NULL DEFAULT NOW()::TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS public.payments (
+      id BIGSERIAL PRIMARY KEY,
+      deal_id BIGINT REFERENCES public.deals(id) ON DELETE CASCADE,
+      amount_minor BIGINT NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'TJS',
+      status TEXT NOT NULL DEFAULT 'POSTED',
+      payment_date TEXT NOT NULL DEFAULT CURRENT_DATE::TEXT,
+      created_at TEXT NOT NULL DEFAULT NOW()::TEXT
     );
 
     CREATE TABLE IF NOT EXISTS public.tasks (
