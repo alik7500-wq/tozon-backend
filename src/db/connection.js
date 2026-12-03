@@ -1,10 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
-import 'dotenv/config';
-import path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import dotenv from 'dotenv';
+const runningUnderTests = process.env.VITEST === 'true' || Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.env.NODE_ENV === 'test';
+if (!runningUnderTests) dotenv.config();
 
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_KEY;
@@ -18,7 +16,8 @@ const PRODUCTION_PROJECT_REF = 'yeslzrrcwgcqfxhgbrqk';
 
 export const assertSafeTestDatabase = (customEnv = process.env) => {
   const nodeEnv = customEnv.NODE_ENV;
-  if (nodeEnv !== 'test') {
+  if (nodeEnv !== 'test' && !customEnv.VITEST && !customEnv.NODE_TEST_CONTEXT &&
+      !(customEnv === process.env && runningUnderTests)) {
     return true;
   }
 
@@ -52,16 +51,14 @@ let db;
 let serviceDb;
 
 export const connectDB = () => {
+  assertSafeTestDatabase();
   if (db) return db;
 
-  // Enforce test database safety guard
-  assertSafeTestDatabase();
-
-  const activeUrl = process.env.NODE_ENV === 'test'
+  const activeUrl = runningUnderTests
     ? (process.env.TEST_SUPABASE_URL || process.env.TEST_DATABASE_URL)
     : supabaseUrl;
 
-  const activeKey = process.env.NODE_ENV === 'test'
+  const activeKey = runningUnderTests
     ? (process.env.TEST_SUPABASE_KEY || supabaseKey)
     : supabaseKey;
 
@@ -79,12 +76,11 @@ export const getDB = () => {
 };
 
 export const getServiceDB = () => {
+  assertSafeTestDatabase();
   if (serviceDb) return serviceDb;
 
-  assertSafeTestDatabase();
-
-  const rawKey = process.env.NODE_ENV === 'test'
-    ? (process.env.TEST_SUPABASE_SERVICE_ROLE_KEY || process.env.TEST_SUPABASE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY)
+  const rawKey = runningUnderTests
+    ? (process.env.TEST_SUPABASE_SERVICE_ROLE_KEY || process.env.TEST_SUPABASE_KEY)
     : process.env.SUPABASE_SERVICE_ROLE_KEY;
 
   const serviceRoleKey = rawKey ? rawKey.trim() : null;
@@ -93,7 +89,7 @@ export const getServiceDB = () => {
     throw new Error('SUPABASE_SERVICE_ROLE_KEY_REQUIRED: SUPABASE_SERVICE_ROLE_KEY is required for server-only operations');
   }
 
-  const activeUrl = process.env.NODE_ENV === 'test'
+  const activeUrl = runningUnderTests
     ? (process.env.TEST_SUPABASE_URL || process.env.TEST_DATABASE_URL || supabaseUrl)
     : supabaseUrl;
 

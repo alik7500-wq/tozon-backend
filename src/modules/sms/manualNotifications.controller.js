@@ -4,7 +4,7 @@ import { parseRequiredBigInt } from '../../utils/idNormalizer.js';
 import { normalizePhoneNumber } from '../../utils/phoneNormalizer.js';
 
 const table = 'manual_notification_history';
-const fields = 'id,operation_id,client_id,project_id,deal_id,created_by,channel,language,phone,message,status,parent_id,created_at';
+const fields = 'id,operation_id,client_id,project_id,deal_id,created_by,channel,language,phone,message,status,parent_id,sms_event_id,created_at';
 const requestStatus = 'LINK_REQUESTED';
 const confirmedStatus = 'MANUALLY_CONFIRMED';
 
@@ -33,6 +33,8 @@ function requireProject(user, projectId) {
 async function save(db, row) {
   const { data, error } = await db.from(table).insert(row).select(fields).single();
   if (!error) return data;
+  if (error.code === '55000') throw new AppError('SMS уже обрабатывается. Повторите подтверждение после обработки SMS.', 409);
+  if (error.code === '23514') throw new AppError('Уведомление не соответствует событию или исходной записи', 400);
   if (error.code !== '23505') throw new AppError('Не удалось сохранить уведомление', 503);
 
   const byOperation = await read(db.from(table).select(fields).eq('operation_id', row.operation_id).maybeSingle());
@@ -83,7 +85,7 @@ export const listManualNotifications = endpoint(async (db, req) => {
 });
 
 export const registerManualNotification = endpoint(async (db, req) => {
-  const { clientId, dealId, channel, language = 'tj', phone, message } = req.body || {};
+  const { clientId, dealId, smsEventId, channel, language = 'tj', phone, message } = req.body || {};
   const id = operationId(req.body?.operationId);
   const client = await read(db.from('leads').select('id,phone,secondary_phone,interested_project_id')
     .eq('id', parseRequiredBigInt(clientId, 'clientId')).maybeSingle());
@@ -110,7 +112,8 @@ export const registerManualNotification = endpoint(async (db, req) => {
   return save(db, {
     operation_id: id, client_id: client.id, project_id: projectId ?? null, deal_id: deal?.id ?? null,
     created_by: req.user.id, channel, language, phone: normalized.normalized,
-    message, status: requestStatus, parent_id: null
+    message, status: requestStatus, parent_id: null,
+    sms_event_id: smsEventId == null ? null : parseRequiredBigInt(smsEventId, 'smsEventId')
   });
 });
 

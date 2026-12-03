@@ -4,6 +4,10 @@ on:
     paths:
       - 'src/modules/sms/**'
       - 'src/utils/phoneNormalizer.js'
+      - 'src/db/connection.js'
+      - 'src/db/__tests__/test_db_safety_guard.test.js'
+      - 'scripts/test-network-guard.js'
+      - 'vitest.config.js'
       - 'src/db/migrations/20261202_manual_notification_history.sql'
       - '.github/workflows/manual-messenger-release-gate.yml'
   push:
@@ -25,9 +29,9 @@ jobs:
             echo "::error::Tracked .env detected; release is blocked until credentials are removed and rotated."
             exit 1
           fi
-          if git grep -n 'yeslzrrcwgcqfxhgbrqk' -- ':*.env' ':**/.env' ':**/*.test.env' 2>/dev/null; then
+          if git grep -q 'yeslzrrcwgcqfxhgbrqk' -- ':*.env' ':**/.env' ':**/*.test.env' 2>/dev/null; then
             echo "::error::Production database reference found in environment configuration"
             exit 1
           fi
       - run: node --check src/modules/sms/manualNotifications.controller.js
-      - run: npx vitest run src/modules/sms/__tests__/manualNotifications.test.js src/modules/sms/__tests__/smsManualDispatch.test.js
+      - run: npm test -- src/db/__tests__/test_db_safety_guard.test.js src/modules/sms/__tests__/manualNotifications.test.js src/modules/sms/__tests__/smsManualDispatch.test.js
