@@ -17,4 +17,4 @@ jobs:
           node-version: '22'
       - run: npm ci
       - run: node --check src/db/connection.js
-      - run: npx vitest run ops/r10/check-access.test.js
+      - run: npx vitest run ops/r10
