@@ -1,0 +1,20 @@
+name: R10 Supabase access gate
+on:
+  pull_request:
+    paths:
+      - 'ops/r10/**'
+      - 'src/db/connection.js'
+      - '.github/workflows/r10-access-gate.yml'
+  push:
+    branches: [fix/r10-supabase-access]
+jobs:
+  access:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --check src/db/connection.js
+      - run: npx vitest run ops/r10/check-access.test.js
