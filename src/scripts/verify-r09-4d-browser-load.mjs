@@ -347,15 +347,20 @@ async function main() {
 
       const tHist = performance.now();
       await historyTabBtn.click();
-      await page.waitForFunction(
-        (marker) => (
-          document.body
-          && document.body.innerText.includes('История назначения и движения лида')
-          && document.body.innerText.includes(marker)
-        ),
-        historyMarker,
-        { timeout: 15000 }
-      );
+      try {
+        await page.waitForFunction(
+          (marker) => (
+            document.body
+            && document.body.innerText.includes('История назначения и движения лида')
+            && document.body.innerText.includes(marker)
+          ),
+          historyMarker,
+          { timeout: 15000 }
+        );
+      } catch (histErr) {
+        const snippet = await page.evaluate(() => (document.body?.innerText || '').slice(-1000)).catch(() => '');
+        throw new Error(`history_wait_fail[i=${i}, id=${targetId}, marker=${historyMarker}]: ${histErr.message} | tail=${JSON.stringify(snippet)}`);
+      }
       historyLatenciesMs.push(Number((performance.now() - tHist).toFixed(2)));
       verifiedMarkers.push(historyMarker);
 
