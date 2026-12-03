@@ -155,7 +155,7 @@ async function main() {
     const jwtSecret = process.env.JWT_SECRET || 'gap09-synthetic-jwt-secret-key';
     const webhookSecret = process.env.WEBHOOK_SECRET || 'gap09-synthetic-webhook-secret';
     const adminToken = jwt.sign(
-      { userId: adminUser.id, role: adminUser.role, name: `GAP09_${runId}_User_1`, email: `gap09_${runId}_u1@example.test` },
+      { id: adminUser.id, userId: adminUser.id, role: adminUser.role, name: `GAP09_${runId}_User_1`, email: `gap09_${runId}_u1@example.test` },
       jwtSecret,
       { expiresIn: '2h' }
     );
@@ -176,7 +176,7 @@ async function main() {
 
     // Start 10 concurrent background API load sessions across Process A and Process B
     const tokensByUser = tracker.managerUsers.map((u, idx) => jwt.sign(
-      { userId: u.id, role: u.role, name: `GAP09_${runId}_User_${idx + 1}`, email: `gap09_${runId}_u${idx + 1}@example.test` },
+      { id: u.id, userId: u.id, role: u.role, name: `GAP09_${runId}_User_${idx + 1}`, email: `gap09_${runId}_u${idx + 1}@example.test` },
       jwtSecret,
       { expiresIn: '2h' }
     ));
