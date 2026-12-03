@@ -334,7 +334,7 @@ async function main() {
     const uiSummary = summarizeLatencies(uiLatenciesMs, 0, 0, Math.max(1, uiLatenciesMs.reduce((a, b) => a + b, 0)));
     const result = {
       status: (
-        uiSummary.p95 <= N02_CRITERIA.pollingEventP95MsMax
+        uiSummary.p95_ms <= N02_CRITERIA.pollingEventP95MsMax
         && boardViewVerified
         && listViewVerified
         && cardFirstPageVerified
@@ -350,8 +350,8 @@ async function main() {
         pushMaxMs: N02_CRITERIA.pushEventP95MsMax,
         fallbackPollingMaxMs: N02_CRITERIA.pollingEventP95MsMax
       },
-      meetsPushSla: uiSummary.p95 <= N02_CRITERIA.pushEventP95MsMax,
-      meetsFallbackPollingSla: uiSummary.p95 <= N02_CRITERIA.pollingEventP95MsMax,
+      meetsPushSla: uiSummary.p95_ms <= N02_CRITERIA.pushEventP95MsMax,
+      meetsFallbackPollingSla: uiSummary.p95_ms <= N02_CRITERIA.pollingEventP95MsMax,
       views: {
         boardViewVerified,
         listViewVerified,
