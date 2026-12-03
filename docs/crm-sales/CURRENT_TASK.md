@@ -1,9 +1,9 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.4D` — Нагрузочный прогон TOZON CRM и браузерные измерения (`N-02` / `A52`)
-- **Статус:** **`PASS` для `API_BENCHMARK` и Chromium UI fallback polling (`PARTIAL` для полной приёмки `N-02`/`A52` до проверки `2x` к production-базе и `production_schema_parity`)** — см. [R09_4D_LOAD_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4D_LOAD_ACCEPTANCE_REPORT.md)
+- **ID задачи:** `R09.4E` — Сверка production-схемы и фиксация исходных объёмов
+- **Статус:** **`BLOCKED (ACCESS_MISSING)` для production-сверки и baseline-объёмов (`production_schema_parity = NOT_VERIFIED`); подготовлен профиль `2x` и исправлены границы браузерного вердикта** — см. [R09_4E_SCHEMA_BASELINE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4E_SCHEMA_BASELINE_REPORT.md)
 - **Ветки:**
-  - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (финальный SHA замеров: `a5b75d7f1064191644b694fc2d73e67609a2f085`)
+  - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (база `8e90fb6cd307a6ba65dc73472c2fc617b51fa931`)
   - `alik7500-wq/tozon-crm`: `a00` (`34870040106d21a26a7b5c03bb62190c31fe0381`)
 - **Что сделано:**
   - Инвентаризированы миграции `060`–`074`, зафиксированы совместимые сочетания версий приложения и схемы, ограничения и условия безопасного возобновления обработчиков в [R09_GAP07_ROLLBACK_RUNBOOK.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_GAP07_ROLLBACK_RUNBOOK.md).

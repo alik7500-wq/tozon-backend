@@ -131,7 +131,11 @@ async function main() {
 
   const runId = `${Date.now().toString(36)}b`;
   const config = parseLoadConfig(process.env, ['--total-leads', String(cli.totalLeads), '--sessions', String(cli.sessions)]);
-  const sql = postgres(process.env.DATABASE_URL, { max: 8 });
+  const testDbUrl = process.env.TEST_DATABASE_URL;
+  if (!testDbUrl) {
+    throw new Error('TEST_DATABASE_URL is required for test writes (never fall back to DATABASE_URL)');
+  }
+  const sql = postgres(testDbUrl, { max: 8 });
   const tracker = {
     projectIds: [],
     buildingIds: [],
@@ -281,6 +285,7 @@ async function main() {
     // Measure N >= 10 real UI DOM propagation latencies: write to Process A -> appear in active /leads DOM on Process B
     const uiLatenciesMs = [];
     let lastUniqueName = '';
+    let lastCreatedId = 0;
     for (let i = 0; i < cli.observations; i += 1) {
       const uniqueName = `GAP09_${runId}_UIOBS_${i + 1}_${Date.now().toString(36)}`;
       lastUniqueName = uniqueName;
@@ -304,7 +309,10 @@ async function main() {
         throw new Error(`POST /api/leads on Process A failed: HTTP ${createRes.status} ${JSON.stringify(createJson)}`);
       }
       const createdId = Number(createJson?.data?.lead?.id || createJson?.data?.id || 0);
-      if (createdId > 0) tracker.leadIds.push(createdId);
+      if (createdId > 0) {
+        tracker.leadIds.push(createdId);
+        lastCreatedId = createdId;
+      }
 
       await page.waitForFunction(
         (needle) => document.body && document.body.innerText.includes(needle),
@@ -317,8 +325,15 @@ async function main() {
       await page.waitForTimeout(600);
     }
 
-    // Verify opening the lead card drawer & first page of history/timeline
-    let cardFirstPageVerified = false;
+    // 1) Verify opening the lead card drawer (not history)
+    let cardOpenVerified = false;
+    const historyMarker = `R094E_HISTORY_${runId}`;
+    if (lastCreatedId > 0) {
+      await sql`
+        INSERT INTO public.lead_stage_history (lead_id, from_stage, to_stage, actor_user_id, comment)
+        VALUES (${lastCreatedId}, 'NEW', 'CONTACTED', ${adminUser.id}, ${historyMarker})
+      `;
+    }
     const cardTarget = page.getByText(lastUniqueName).first();
     await cardTarget.click();
     await page.waitForFunction(
@@ -326,7 +341,25 @@ async function main() {
       lastUniqueName,
       { timeout: 15000 }
     );
-    cardFirstPageVerified = true;
+    cardOpenVerified = true;
+
+    // 2) Separate measurement: first page of lead history + real content verification
+    let historyFirstPageVerified = false;
+    let historyFirstPageMs = null;
+    const historyTabBtn = page.getByRole('button', { name: /История/i }).first();
+    const tHist = performance.now();
+    await historyTabBtn.click();
+    await page.waitForFunction(
+      (marker) => (
+        document.body
+        && document.body.innerText.includes('История назначения и движения лида')
+        && document.body.innerText.includes(marker)
+      ),
+      historyMarker,
+      { timeout: 15000 }
+    );
+    historyFirstPageMs = Number((performance.now() - tHist).toFixed(2));
+    historyFirstPageVerified = true;
 
     stopLoad = true;
     await Promise.allSettled(bgLoops);
@@ -337,7 +370,10 @@ async function main() {
         uiSummary.p95_ms <= N02_CRITERIA.pollingEventP95MsMax
         && boardViewVerified
         && listViewVerified
-        && cardFirstPageVerified
+        && cardOpenVerified
+        && historyFirstPageVerified
+        && historyFirstPageMs <= N02_CRITERIA.readApiP95MsMax
+        && bgErrors === 0
         && consoleErrors.length === 0
         && pageErrors.length === 0
         && api5xx.length === 0
@@ -346,16 +382,24 @@ async function main() {
       observations: cli.observations,
       samplesMs: uiLatenciesMs,
       uiAppearLatency: uiSummary,
+      historyLoad: {
+        verified: historyFirstPageVerified,
+        firstPageMs: historyFirstPageMs,
+        withinReadSla: historyFirstPageMs <= N02_CRITERIA.readApiP95MsMax,
+        verifiedMarker: historyMarker
+      },
       thresholds: {
         pushMaxMs: N02_CRITERIA.pushEventP95MsMax,
-        fallbackPollingMaxMs: N02_CRITERIA.pollingEventP95MsMax
+        fallbackPollingMaxMs: N02_CRITERIA.pollingEventP95MsMax,
+        readApiP95MsMax: N02_CRITERIA.readApiP95MsMax
       },
       meetsPushSla: uiSummary.p95_ms <= N02_CRITERIA.pushEventP95MsMax,
       meetsFallbackPollingSla: uiSummary.p95_ms <= N02_CRITERIA.pollingEventP95MsMax,
       views: {
         boardViewVerified,
         listViewVerified,
-        cardFirstPageVerified
+        cardOpenVerified,
+        historyFirstPageVerified
       },
       backgroundLoad: {
         sessions: cli.sessions,

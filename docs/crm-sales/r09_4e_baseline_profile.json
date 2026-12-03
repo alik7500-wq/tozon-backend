@@ -1,0 +1,64 @@
+{
+  "schemaVersion": "r09.4e-v1",
+  "baselineStatus": "ACCESS_MISSING",
+  "productionHost": "yeslzrrcwgcqfxhgbrqk.supabase.co",
+  "capturedAt": null,
+  "source": null,
+  "missingAccess": [
+    "Read-only PostgreSQL connection (DATABASE_URL / DIRECT_URL) or Supabase service_role/management read-only access for schema-only metadata and aggregated COUNT(*)",
+    "server/.env contains only SUPABASE_URL and an anon-role SUPABASE_KEY which returned HTTP 401 on /rest/v1/"
+  ],
+  "productionBaselineCounts": {
+    "leads": null,
+    "contacts": null,
+    "tasks": null,
+    "lead_communications": null,
+    "lead_stage_history": null,
+    "lead_assignment_history": null,
+    "deals": null,
+    "crm_event_outbox": null,
+    "user_notifications": null,
+    "crm_automation_executions": null,
+    "projects": null,
+    "users": null
+  },
+  "synthetic2xProfileTemplate": {
+    "scaleFactor": 2,
+    "note": "Multiply each confirmed productionBaselineCounts[table] by 2 once baseline counts are supplied; preserve project/stage/manager ratios below. Do not double leads alone.",
+    "defaultFallbackIfBaselinePending": {
+      "projects": 4,
+      "users": 12,
+      "leads": 1000,
+      "contacts": 1000,
+      "tasks": 500,
+      "lead_communications": 600,
+      "lead_stage_history": 1200,
+      "lead_assignment_history": 800,
+      "deals": 120,
+      "crm_event_outbox": 1000,
+      "user_notifications": 500,
+      "crm_automation_executions": 400
+    },
+    "distributionRules": {
+      "projects": "Uniform across active projects; non-global SALES_MANAGERs scoped to 1 assigned project via user_project_access",
+      "stages": {
+        "canonicalStages": [
+          "NEW",
+          "IN_PROGRESS",
+          "CONTACTED",
+          "QUALIFIED",
+          "MEETING_SCHEDULED",
+          "MEETING_DONE",
+          "RESERVED",
+          "SIGNED",
+          "LOST"
+        ],
+        "openWorkloadRatio": 0.45,
+        "signedConfirmedWithDealAndUnit": true,
+        "lostWithLostReason": true
+      },
+      "managers": "2 global roles (ADMIN, DIRECTOR) + remaining SALES_MANAGERs (is_sales_rep=true) with capacity enforced via lead_distribution_settings.max_open_leads_per_rep",
+      "relations": "Every task/communication/stage_history/assignment_history/deal/notification/automation_execution linked by valid FK to seeded leads, projects, units, and users"
+    }
+  }
+}
