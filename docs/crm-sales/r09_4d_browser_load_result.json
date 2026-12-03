@@ -1,0 +1,50 @@
+{
+  "status": "PASS",
+  "runId": "mx7wb0csb",
+  "observations": 12,
+  "samplesMs": [
+    5727.81,
+    5457.81,
+    5227.75,
+    5301.97,
+    5362.11,
+    5317.35,
+    5068.93,
+    5156.45,
+    5237.8,
+    4941.99,
+    5157.55,
+    5001.35
+  ],
+  "uiAppearLatency": {
+    "count": 12,
+    "errors": 0,
+    "timeouts": 0,
+    "rps": 0.19,
+    "p50_ms": 5227.75,
+    "p95_ms": 5727.81,
+    "p99_ms": 5727.81,
+    "max_ms": 5727.81
+  },
+  "thresholds": {
+    "pushMaxMs": 3000,
+    "fallbackPollingMaxMs": 7000
+  },
+  "meetsPushSla": false,
+  "meetsFallbackPollingSla": true,
+  "views": {
+    "boardViewVerified": true,
+    "listViewVerified": true,
+    "cardFirstPageVerified": true
+  },
+  "backgroundLoad": {
+    "sessions": 10,
+    "totalRequests": 5276,
+    "errors": 0
+  },
+  "browserHealth": {
+    "consoleErrors": [],
+    "pageErrors": [],
+    "api5xx": []
+  }
+}
