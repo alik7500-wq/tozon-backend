@@ -95,11 +95,13 @@ export class SmsAutoDispatcher {
         const rawPhone = lead?.phone || lead?.secondary_phone || claimedEvent.phone || claimedEvent.recipient_phone;
         const normPhone = normalizePhoneNumber(rawPhone);
 
-        if (!normPhone.isValid) {
+        if (!normPhone.isValid || normPhone.country !== 'TJ') {
           await SmsEventsRepository.markFailed({
             id: claimedEvent.id,
-            failureCode: 'INVALID_PHONE',
-            failureMessage: 'Телефон клиента отсутствует или невалиден'
+            failureCode: normPhone.isValid ? 'SMS_COUNTRY_UNSUPPORTED' : 'INVALID_PHONE',
+            failureMessage: normPhone.isValid
+              ? 'Payom поддерживает только номера Таджикистана.'
+              : 'Телефон клиента отсутствует или невалиден'
           });
           stats.failed++;
           continue;

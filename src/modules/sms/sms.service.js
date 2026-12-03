@@ -619,7 +619,7 @@ export class SmsService {
    * Preview template resolution (read-only, no DB insert, no Payom call).
    */
   async previewSms({ templateCode = null, text = null, clientId = null, dealId = null, paymentId = null, taskId = null, meetingId = null, language = null }) {
-    return await this.resolveTemplate({
+    const preview = await this.resolveTemplate({
       templateCode,
       text,
       clientId,
@@ -628,6 +628,9 @@ export class SmsService {
       taskId: taskId || meetingId,
       language
     });
+    const leadId = parseOptionalBigInt(clientId);
+    const lead = leadId ? await LeadsRepository.findById(leadId) : null;
+    return { ...preview, phone: lead?.phone || lead?.secondary_phone || null };
   }
 
   /**
@@ -723,6 +726,9 @@ export class SmsService {
       throw new AppError(normResult.error || 'Некорректный телефонный номер', 400);
     }
     const normalizedPhone = normResult.normalized;
+    if (!/^\+992\d{9}$/.test(normalizedPhone)) {
+      throw new AppError('Payom поддерживает только номера Таджикистана. Используйте WhatsApp или Telegram.', 400, 'SMS_COUNTRY_UNSUPPORTED');
+    }
 
     if (!messageText || typeof messageText !== 'string' || !messageText.trim()) {
       throw new AppError('Текст SMS сообщения не может быть пустым', 400);

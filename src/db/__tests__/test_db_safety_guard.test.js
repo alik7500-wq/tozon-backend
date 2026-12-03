@@ -60,3 +60,22 @@ describe('Test Database Safety Guard (assertSafeTestDatabase)', () => {
     expect(() => helperExecution(badEnv)).toThrow('FATAL_TEST_DATABASE_IS_PRODUCTION');
   });
 });
+
+it('blocks production even when a Vitest worker changes NODE_ENV', () => {
+  expect(() => assertSafeTestDatabase({
+    NODE_ENV: 'development',
+    VITEST: 'true',
+    SUPABASE_URL: 'https://yeslzrrcwgcqfxhgbrqk.supabase.co',
+    TEST_SUPABASE_URL: 'http://127.0.0.1:1'
+  })).toThrow('FATAL_TEST_DATABASE_IS_PRODUCTION');
+});
+
+it('blocks external sockets independently of NODE_ENV', async () => {
+  const { Socket } = await import('node:net');
+  const socket = new Socket();
+  try {
+    expect(() => socket.connect({ host: '192.0.2.1', port: 443 })).toThrow('TEST_EXTERNAL_NETWORK_BLOCKED');
+  } finally {
+    socket.destroy();
+  }
+});

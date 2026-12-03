@@ -42,6 +42,16 @@ export class PayomSmsProvider extends BaseSmsProvider {
    *   { "telephone": "+992XXXXXXXXX", "text": "...", "senderName": "TOZON-PLAZA", "type": "SMS" }
    */
   async sendSms({ phone, text, senderName }) {
+    if (!/^\+992\d{9}$/.test(phone)) {
+      return {
+        success: false,
+        status: 'failed',
+        errorCode: 'SMS_COUNTRY_UNSUPPORTED',
+        errorMessage: 'Payom поддерживает только номера Таджикистана.',
+        isMock: false
+      };
+    }
+
     const finalSenderName = senderName || this.defaultSenderName;
     const activeToken = this.explicitToken || process.env.PAYOM_API_TOKEN || null;
 
