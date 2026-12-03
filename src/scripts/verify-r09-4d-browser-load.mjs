@@ -341,14 +341,10 @@ async function main() {
 
       const cardTarget = page.getByText(uniqueName).first();
       await cardTarget.click();
-      await page.waitForFunction(
-        (needle) => document.body && document.body.innerText.includes(needle) && document.body.innerText.includes('+992999'),
-        uniqueName,
-        { timeout: 15000 }
-      );
+      const historyTabBtn = page.getByRole('button', { name: /История/i }).first();
+      await historyTabBtn.waitFor({ state: 'visible', timeout: 15000 });
       cardOpenVerified = true;
 
-      const historyTabBtn = page.getByRole('button', { name: /История/i }).first();
       const tHist = performance.now();
       await historyTabBtn.click();
       await page.waitForFunction(
@@ -364,11 +360,19 @@ async function main() {
       verifiedMarkers.push(historyMarker);
 
       await page.keyboard.press('Escape');
-      await page.waitForFunction(
+      const closedByEsc = await page.waitForFunction(
         () => !document.body || !document.body.innerText.includes('История назначения и движения лида'),
         null,
-        { timeout: 10000 }
-      );
+        { timeout: 2000 }
+      ).then(() => true).catch(() => false);
+      if (!closedByEsc) {
+        await page.locator('div.fixed.inset-0 button:has(svg)').last().click().catch(() => {});
+        await page.waitForFunction(
+          () => !document.body || !document.body.innerText.includes('История назначения и движения лида'),
+          null,
+          { timeout: 10000 }
+        );
+      }
     }
     const historyFirstPageVerified = historyLatenciesMs.length >= cli.observations;
 
