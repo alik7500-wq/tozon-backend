@@ -243,15 +243,21 @@ async function main() {
       }
     });
 
-    await page.goto(`${clientOrigin}/leads`, { waitUntil: 'networkidle', timeout: 45000 });
-    await page.waitForSelector('text=Лиды', { timeout: 20000 }).catch(() => {});
+    try {
+      await page.goto(`${clientOrigin}/leads`, { waitUntil: 'networkidle', timeout: 45000 });
+      await page.waitForSelector('text=Лиды', { timeout: 20000 }).catch(() => {});
 
-    // Verify Board (Kanban) view renders seeded leads
-    await page.waitForFunction(
-      (prefix) => document.body && document.body.innerText.includes(prefix),
-      `GAP09_${runId}_Lead_`,
-      { timeout: 20000 }
-    );
+      // Verify Board (Kanban) view renders seeded leads
+      await page.waitForFunction(
+        (prefix) => document.body && document.body.innerText.includes(prefix),
+        `GAP09_${runId}_Lead_`,
+        { timeout: 20000 }
+      );
+    } catch (navErr) {
+      const url = page.url();
+      const bodySnippet = await page.evaluate(() => (document.body?.innerText || '').slice(0, 500)).catch(() => '');
+      throw new Error(`${navErr.message} | url=${url} | consoleErrors=${JSON.stringify(consoleErrors)} | api5xx=${JSON.stringify(api5xx)} | body=${JSON.stringify(bodySnippet)}`);
+    }
     const boardViewVerified = true;
 
     // Verify List view renders seeded leads under load
