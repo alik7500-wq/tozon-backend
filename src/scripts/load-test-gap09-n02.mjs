@@ -73,7 +73,7 @@ export function parseLoadConfig(env = process.env, argv = process.argv.slice(2))
   const measureMs = parsePositiveInt(argMap.get('measure-ms') ?? env.LOAD_MEASURE_MS ?? 15000, '--measure-ms', 1000);
   const requestTimeoutMs = parsePositiveInt(argMap.get('timeout-ms') ?? env.LOAD_REQUEST_TIMEOUT_MS ?? 8000, '--timeout-ms', 500);
   const projectsCount = parsePositiveInt(argMap.get('projects') ?? env.LOAD_PROJECTS ?? 4, '--projects', 2);
-  const managersCount = parsePositiveInt(argMap.get('managers') ?? env.LOAD_MANAGERS ?? 12, '--managers', 4);
+  const managersCount = parsePositiveInt(argMap.get('managers') ?? env.LOAD_MANAGERS ?? 20, '--managers', 4);
   const managerCapacity = parsePositiveInt(argMap.get('capacity') ?? env.LOAD_MANAGER_CAPACITY ?? 150, '--capacity', 10);
   const hasBrowserUiLatency = (argMap.get('browser-ui-verified') ?? env.LOAD_BROWSER_UI_VERIFIED) === 'true';
   const hasHistoryVerification = (argMap.get('history-verified') ?? env.LOAD_HISTORY_VERIFIED) === 'true';
@@ -413,10 +413,28 @@ async function verifyPgPostgrestConsistency(sql, projectId) {
 }
 
 export async function seedSyntheticDataset(sql, runId, config, tracker) {
+  tracker.sectionIds ||= [];
+  tracker.floorIds ||= [];
+  tracker.salesPlanIds ||= [];
+  tracker.scheduleIds ||= [];
+  tracker.paymentIds ||= [];
+  tracker.dictionaryIds ||= [];
+  tracker.assignHistoryIds ||= [];
+
+  const nowIso = new Date().toISOString();
+  const todayStr = nowIso.slice(0, 10);
+
   for (let i = 0; i < config.projectsCount; i += 1) {
     const [p] = await sql`
-      INSERT INTO public.projects (name)
-      VALUES (${`GAP09_LOAD_${runId}_Project_${i + 1}`})
+      INSERT INTO public.projects (name, code, developer_name, address, created_at, updated_at)
+      VALUES (
+        ${`GAP09_LOAD_${runId}_Project_${i + 1}`},
+        ${`G09-${runId}-${i + 1}`},
+        'Tozon Synthetic Dev',
+        ${`Synthetic Address #${i + 1}`},
+        ${nowIso},
+        ${nowIso}
+      )
       RETURNING id
     `;
     tracker.projectIds.push(Number(p.id));
@@ -430,12 +448,35 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
   for (let i = 0; i < tracker.projectIds.length; i += 1) {
     const pid = tracker.projectIds[i];
     const [b] = await sql`
-      INSERT INTO public.buildings (project_id, name)
-      VALUES (${pid}, ${`GAP09_${runId}_B_${i + 1}`})
+      INSERT INTO public.buildings (project_id, name, code, created_at, updated_at)
+      VALUES (${pid}, ${`GAP09_${runId}_B_${i + 1}`}, ${`B-${runId}-${i + 1}`}, ${nowIso}, ${nowIso})
       RETURNING id
     `;
     tracker.buildingIds.push(Number(b.id));
+
+    const [s] = await sql`
+      INSERT INTO public.sections (building_id, name, code, created_at, updated_at)
+      VALUES (${b.id}, ${`GAP09_${runId}_S_${i + 1}`}, ${`S-${runId}-${i + 1}`}, ${nowIso}, ${nowIso})
+      RETURNING id
+    `;
+    tracker.sectionIds.push(Number(s.id));
+
+    const [f] = await sql`
+      INSERT INTO public.floors (section_id, floor_number, name, created_at, updated_at)
+      VALUES (${s.id}, 1, 'Floor 1', ${nowIso}, ${nowIso})
+      RETURNING id
+    `;
+    tracker.floorIds.push(Number(f.id));
   }
+
+  await sql`
+    INSERT INTO public.crm_roles (code, name, is_system)
+    VALUES
+      ('ADMIN', 'Admin', true),
+      ('DIRECTOR', 'Director', true),
+      ('SALES_MANAGER', 'Sales Manager', true)
+    ON CONFLICT (code) DO NOTHING
+  `;
 
   const passwordHash = '$2b$10$gap09syntheticplaceholderhash000000000000000000000000';
   for (let i = 0; i < config.managersCount; i += 1) {
@@ -443,7 +484,7 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
     const allProjects = i < 2;
     const email = `gap09_${runId}_u${i + 1}@example.test`;
     const [u] = await sql`
-      INSERT INTO public.users (name, email, password_hash, role, is_active, is_sales_rep, all_projects_access)
+      INSERT INTO public.users (name, email, password_hash, role, is_active, is_sales_rep, all_projects_access, created_at, updated_at)
       VALUES (
         ${`GAP09_${runId}_User_${i + 1}`},
         ${email},
@@ -451,7 +492,9 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
         ${role},
         1,
         ${role === 'SALES_MANAGER'},
-        ${allProjects}
+        ${allProjects},
+        ${nowIso},
+        ${nowIso}
       )
       RETURNING id, role, all_projects_access
     `;
@@ -491,6 +534,40 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
   }
 
   const salesReps = tracker.managerUsers.filter((u) => u.role === 'SALES_MANAGER');
+  const periodStr = nowIso.slice(0, 7);
+  // Seed >= 6 sales_plans (2x of 3 production rows)
+  const planRows = [
+    ...tracker.projectIds.map((pid) => ({
+      period: periodStr,
+      scope_type: 'PROJECT',
+      project_id: pid,
+      manager_id: null,
+      building_id: null,
+      target_deals_count: 10,
+      target_volume_minor: 500000000,
+      currency: 'USD',
+      status: 'APPROVED',
+      created_by: tracker.managerUsers[0].id
+    })),
+    ...salesReps.slice(0, Math.max(2, 6 - tracker.projectIds.length)).map((rep) => ({
+      period: periodStr,
+      scope_type: 'MANAGER',
+      project_id: null,
+      manager_id: rep.id,
+      building_id: null,
+      target_deals_count: 5,
+      target_volume_minor: 250000000,
+      currency: 'USD',
+      status: 'APPROVED',
+      created_by: tracker.managerUsers[0].id
+    }))
+  ];
+  const insPlans = await sql`
+    INSERT INTO public.sales_plans ${sql(planRows, 'period', 'scope_type', 'project_id', 'manager_id', 'building_id', 'target_deals_count', 'target_volume_minor', 'currency', 'status', 'created_by')}
+    RETURNING id
+  `;
+  for (const sp of insPlans) tracker.salesPlanIds.push(Number(sp.id));
+
   const stageCodes = CANONICAL_STAGES.map((s) => s.code);
   const legacyStatusMap = Object.fromEntries(CANONICAL_STAGES.map((s) => [s.code, s.legacyStatus]));
 
@@ -515,11 +592,13 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
         interested_project_id: projectId,
         responsible_user_id: rep ? rep.id : null,
         lost_reason: stage === 'LOST' ? 'PRICE' : null,
-        notes: `Synthetic load record ${runId} #${idx + 1}`
+        notes: `Synthetic load record ${runId} #${idx + 1}`,
+        created_at: nowIso,
+        updated_at: nowIso
       });
     }
     const inserted = await sql`
-      INSERT INTO public.leads ${sql(rows, 'full_name', 'phone', 'source', 'status', 'stage', 'interested_project_id', 'responsible_user_id', 'lost_reason', 'notes')}
+      INSERT INTO public.leads ${sql(rows, 'full_name', 'phone', 'source', 'status', 'stage', 'interested_project_id', 'responsible_user_id', 'lost_reason', 'notes', 'created_at', 'updated_at')}
       RETURNING id, stage, interested_project_id, responsible_user_id
     `;
     for (const r of inserted) {
@@ -538,15 +617,49 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
     throw new Error(`PREFLIGHT_FAIL: Expected ${config.totalLeads} leads, inserted ${tracker.leadIds.length}`);
   }
 
-  // Confirm SIGNED leads with synthetic units + SIGNED deals
-  const nowIso = new Date().toISOString();
-  for (let i = 0; i < signedLeadsMeta.length; i += 1) {
-    const m = signedLeadsMeta[i];
-    const bIdx = tracker.projectIds.indexOf(m.projectId);
-    const buildingId = tracker.buildingIds[Math.max(0, bIdx)];
+  // Confirm SIGNED leads (and reach >= 216 deals when totalLeads >= 216) via floor_id -> units -> deals -> schedules -> payments
+  const [desk] = await sql`
+    INSERT INTO public.dictionaries (type, name, code, is_active)
+    VALUES ('CASH_DESK', ${`GAP09_${runId}_Desk`}, ${`DESK_${runId}`}, true)
+    RETURNING id
+  `;
+  tracker.dictionaryIds.push(desk.id);
+
+  let vgDeskId = null;
+  if (tracker.projectIds.includes(4)) {
+    const vgUuid = '9dc0e06d-5e0b-4bad-8bb7-83161d7a70a2';
+    const [existingVg] = await sql`SELECT id FROM public.dictionaries WHERE id = ${vgUuid}::uuid`;
+    if (existingVg) {
+      vgDeskId = existingVg.id;
+    } else {
+      const [insertedVg] = await sql`
+        INSERT INTO public.dictionaries (id, type, name, code, is_active)
+        VALUES (${vgUuid}::uuid, 'CASH_DESK', ${`GAP09_${runId}_VG_Desk`}, ${`VG_DESK_${runId}`}, true)
+        RETURNING id
+      `;
+      vgDeskId = insertedVg.id;
+      tracker.dictionaryIds.push(insertedVg.id);
+    }
+  }
+
+  const targetDealsCount = config.totalLeads >= 216 ? Math.max(signedLeadsMeta.length, 216) : signedLeadsMeta.length;
+  const dealMeta = [...signedLeadsMeta];
+  if (dealMeta.length < targetDealsCount) {
+    const signedSet = new Set(signedLeadsMeta.map((m) => m.leadId));
+    for (const lid of tracker.leadIds) {
+      if (dealMeta.length >= targetDealsCount) break;
+      if (signedSet.has(lid)) continue;
+      dealMeta.push({ leadId: lid, projectId: tracker.projectIds[lid % tracker.projectIds.length], userId: salesReps[lid % salesReps.length].id, isDraft: true });
+    }
+  }
+
+  for (let i = 0; i < dealMeta.length; i += 1) {
+    const m = dealMeta[i];
+    const pIdx = Math.max(0, tracker.projectIds.indexOf(m.projectId));
+    const floorId = tracker.floorIds[pIdx];
     const [unit] = await sql`
-      INSERT INTO public.units (building_id, unit_number, floor, rooms, area_sqm, status)
-      VALUES (${buildingId}, ${`G09-${runId}-${i + 1}`}, 1, 2, 65.0, 'SOLD')
+      INSERT INTO public.units (floor_id, unit_number, rooms, area_m2_x100, price_per_m2_minor, status, created_at, updated_at)
+      VALUES (${floorId}, ${`G09-${runId}-${i + 1}`}, 2, 6500, 1000000, ${m.isDraft ? 'RESERVED' : 'SOLD'}, ${nowIso}, ${nowIso})
       RETURNING id
     `;
     tracker.unitIds.push(Number(unit.id));
@@ -554,22 +667,44 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
       INSERT INTO public.deals (
         contract_number, lead_id, unit_id, responsible_user_id,
         status, payment_type, currency, base_price_minor, discount_minor, final_price_minor,
-        deal_date, signed_at, created_at, updated_at
+        down_payment_minor, installment_months, deal_date, signed_at, created_at, updated_at
       ) VALUES (
         ${`G09-${runId}-${i + 1}`}, ${m.leadId}, ${unit.id}, ${m.userId},
-        'SIGNED', 'FULL', 'TJS', 50000000, 0, 50000000,
-        ${nowIso.slice(0, 10)}, ${nowIso}, ${nowIso}, ${nowIso}
+        ${m.isDraft ? 'DRAFT' : 'SIGNED'}, 'INSTALLMENT', 'TJS', 50000000, 0, 50000000,
+        10000000, 2, ${todayStr}, ${m.isDraft ? null : nowIso}, ${nowIso}, ${nowIso}
       )
       RETURNING id
     `;
     tracker.dealIds.push(Number(deal.id));
+
+    if (i < 10) {
+      const dueDateStr = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+      const [sched] = await sql`
+        INSERT INTO public.deal_payment_schedules (deal_id, payment_number, due_date, amount_minor, paid_amount_minor, status, created_at, updated_at)
+        VALUES (${deal.id}, 1, ${dueDateStr}, 20000000, 0, 'UPCOMING', ${nowIso}, ${nowIso})
+        RETURNING id
+      `;
+      tracker.scheduleIds.push(Number(sched.id));
+      const cashDeskForPayment = m.projectId === 4 && vgDeskId ? vgDeskId : desk.id;
+      const [pay] = await sql`
+        INSERT INTO public.payments (
+          deal_id, schedule_id, amount_minor, currency, payment_date, method, status,
+          created_by_user_id, cash_desk_id, operation_type, settlement_method, reference, created_at
+        ) VALUES (
+          ${deal.id}, ${sched.id}, 10000000, 'TJS', ${todayStr}, 'CASH', 'ACTIVE',
+          ${tracker.managerUsers[0].id}, ${cashDeskForPayment}, 'INCOME', 'CASH', ${`REF-${runId}-${i + 1}`}, ${nowIso}
+        )
+        RETURNING id
+      `;
+      tracker.paymentIds.push(Number(pay.id));
+    }
   }
 
-  // Seed tasks, valid lead_communications, lead_stage_history
-  // Note: SQL triggers on `leads` and `lead_communications` automatically enqueue
-  // rows into `public.crm_event_outbox` (do NOT manually duplicate them).
+  // Seed tasks (>= 124), lead_assignment_history (>= 4), lead_communications, lead_stage_history, user_notifications (>= 2408 when >= 200 leads)
   const sampleLeadIds = tracker.leadIds.slice(0, Math.min(tracker.leadIds.length, 250));
   if (sampleLeadIds.length > 0) {
+    const taskDueAt = new Date(Date.now() + 86400000);
+    const taskDueDate = taskDueAt.toISOString().slice(0, 10);
     const taskRows = sampleLeadIds.map((lid, idx) => ({
       lead_id: lid,
       assigned_user_id: salesReps[idx % salesReps.length].id,
@@ -577,13 +712,29 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
       type: 'CALL',
       priority: 'NORMAL',
       title: `GAP09_${runId}_Task_${idx + 1}`,
+      due_date: taskDueDate,
+      due_at: taskDueAt,
       status: 'OPEN'
     }));
     const insTasks = await sql`
-      INSERT INTO public.tasks ${sql(taskRows, 'lead_id', 'assigned_user_id', 'created_by', 'type', 'priority', 'title', 'status')}
+      INSERT INTO public.tasks ${sql(taskRows, 'lead_id', 'assigned_user_id', 'created_by', 'type', 'priority', 'title', 'due_date', 'due_at', 'status')}
       RETURNING id
     `;
     for (const t of insTasks) tracker.taskIds.push(Number(t.id));
+
+    const assignHistRows = sampleLeadIds.slice(0, Math.min(10, sampleLeadIds.length)).map((lid, idx) => ({
+      lead_id: lid,
+      from_user_id: null,
+      to_user_id: salesReps[idx % salesReps.length].id,
+      assigned_by_user_id: tracker.managerUsers[0].id,
+      assignment_type: 'AUTO',
+      reason: `GAP09_${runId}_Assign_${idx + 1}`
+    }));
+    const insAssign = await sql`
+      INSERT INTO public.lead_assignment_history ${sql(assignHistRows, 'lead_id', 'from_user_id', 'to_user_id', 'assigned_by_user_id', 'assignment_type', 'reason')}
+      RETURNING id
+    `;
+    for (const ah of insAssign) tracker.assignHistoryIds.push(Number(ah.id));
 
     const commRows = sampleLeadIds.slice(0, 120).map((lid, idx) => ({
       lead_id: lid,
@@ -615,6 +766,32 @@ export async function seedSyntheticDataset(sql, runId, config, tracker) {
       RETURNING id
     `;
     for (const h of insHist) tracker.stageHistoryIds.push(Number(h.id));
+  }
+
+  if (config.totalLeads >= 200 && config.seedNotifications2x !== false) {
+    const notifTarget = 2408;
+    const notifBatch = 500;
+    for (let offset = 0; offset < notifTarget; offset += notifBatch) {
+      const count = Math.min(notifBatch, notifTarget - offset);
+      const nRows = Array.from({ length: count }, (_, k) => {
+        const idx = offset + k;
+        const uid = tracker.managerUsers[idx % tracker.managerUsers.length].id;
+        const lid = tracker.leadIds[idx % tracker.leadIds.length];
+        return {
+          user_id: uid,
+          type: 'SYSTEM',
+          event_type: 'LOAD_SYNTHETIC',
+          title: `Synthetic Notif ${idx + 1}`,
+          message: `Synthetic 2x profile notification ${runId} #${idx + 1}`,
+          entity_type: 'lead',
+          entity_id: lid,
+          dedupe_key: `gap09-notif-${runId}-${idx}`
+        };
+      });
+      await sql`
+        INSERT INTO public.user_notifications ${sql(nRows, 'user_id', 'type', 'event_type', 'title', 'message', 'entity_type', 'entity_id', 'dedupe_key')}
+      `;
+    }
   }
 
   // Verify SQL trigger actually created PENDING rows in `public.crm_event_outbox`
@@ -665,6 +842,14 @@ export async function cleanupSyntheticDataset(sql, runId, tracker) {
       WHERE aggregate_type = 'lead' AND aggregate_id = ANY(${allLeadIdStrs})
     `);
     await runStep('delete_automation_exec', () => sql`DELETE FROM public.crm_automation_executions WHERE lead_id = ANY(${allLeadIds})`);
+    await runStep('delete_payments', () => sql`
+      DELETE FROM public.payments
+      WHERE deal_id IN (SELECT id FROM public.deals WHERE lead_id = ANY(${allLeadIds}))
+    `);
+    await runStep('delete_schedules', () => sql`
+      DELETE FROM public.deal_payment_schedules
+      WHERE deal_id IN (SELECT id FROM public.deals WHERE lead_id = ANY(${allLeadIds}))
+    `);
     await runStep('delete_deals', () => sql`DELETE FROM public.deals WHERE lead_id = ANY(${allLeadIds})`);
     await runStep('delete_tasks', () => sql`DELETE FROM public.tasks WHERE lead_id = ANY(${allLeadIds})`);
     await runStep('delete_comms', () => sql`DELETE FROM public.lead_communications WHERE lead_id = ANY(${allLeadIds})`);
@@ -672,8 +857,17 @@ export async function cleanupSyntheticDataset(sql, runId, tracker) {
     await runStep('delete_assign_history', () => sql`DELETE FROM public.lead_assignment_history WHERE lead_id = ANY(${allLeadIds})`);
     await runStep('delete_leads', () => sql`DELETE FROM public.leads WHERE id = ANY(${allLeadIds})`);
   }
+  if (tracker.salesPlanIds?.length) {
+    await runStep('delete_sales_plans', () => sql`DELETE FROM public.sales_plans WHERE id = ANY(${tracker.salesPlanIds})`);
+  }
   if (tracker.unitIds.length) {
     await runStep('delete_units', () => sql`DELETE FROM public.units WHERE id = ANY(${tracker.unitIds})`);
+  }
+  if (tracker.floorIds?.length) {
+    await runStep('delete_floors', () => sql`DELETE FROM public.floors WHERE id = ANY(${tracker.floorIds})`);
+  }
+  if (tracker.sectionIds?.length) {
+    await runStep('delete_sections', () => sql`DELETE FROM public.sections WHERE id = ANY(${tracker.sectionIds})`);
   }
   if (tracker.buildingIds.length) {
     await runStep('delete_buildings', () => sql`DELETE FROM public.buildings WHERE id = ANY(${tracker.buildingIds})`);
@@ -685,6 +879,9 @@ export async function cleanupSyntheticDataset(sql, runId, tracker) {
   if (tracker.projectIds.length) {
     await runStep('delete_dist_settings', () => sql`DELETE FROM public.lead_distribution_settings WHERE project_id = ANY(${tracker.projectIds})`);
     await runStep('delete_projects', () => sql`DELETE FROM public.projects WHERE id = ANY(${tracker.projectIds})`);
+  }
+  if (tracker.dictionaryIds?.length) {
+    await runStep('delete_dictionaries', () => sql`DELETE FROM public.dictionaries WHERE id = ANY(${tracker.dictionaryIds})`);
   }
   return cleanupErrors;
 }

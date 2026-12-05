@@ -1,11 +1,13 @@
 /**
- * R09.4A.1: Idempotent PostgreSQL + PostgREST staging schema initializer.
+ * R09.4F.1: Unified PostgreSQL 17.6 + PostgREST Staging Schema Initializer.
  *
- * Applies:
- *   1. Roles (`anon`, `authenticated`, `service_role`)
- *   2. Real PostgreSQL pre-060 base tables + `038_create_user_notifications.sql`
- *   3. Full migration chain `060` through `082` in exact order
- *   4. PostgREST schema cache reload (`NOTIFY pgrst, 'reload schema'`) + readiness wait
+ * Reconstructs the production pre-060 schema from verified read-only snapshots:
+ *   1. Roles (`anon`, `authenticated`, `service_role` with BYPASSRLS), schemas (`public`, `buyer_internal`, `tozon_internal`), `pgcrypto`
+ *   2. Exact `tozon_internal.customer_pko_counter` structure (`id smallint PK CHECK (id=1)`, `last_number bigint NOT NULL CHECK (last_number>=94)`, owner `postgres`, RLS on, FORCE RLS off, privileges `postgres` only, initial synthetic seed `94`)
+ *   3. `112` `public` base tables from `TOZON_R09_4E_Production_Catalog_2026-12-04.json` (types, NOT NULL, DEFAULT, PK/UNIQUE/CHECK/FK, indexes, RLS, policies, ACL)
+ *   4. `121` functions (`public`, `buyer_internal`, `tozon_internal`) and `40` triggers from `TOZON_R09_4E_Production_Functions_Triggers_2026-12-05.json` (exact owners, SECURITY DEFINER, search_path, ACL, enabled state; guard triggers NOT disabled)
+ *   5. Canonical `crm_roles` seed + migration chain `060` through `082` in exact order
+ *   6. PostgREST schema cache reload (`NOTIFY pgrst, 'reload schema'`) + readiness wait
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -15,7 +17,9 @@ import postgres from 'postgres';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const serverDir = path.resolve(__dirname, '../..');
 const migrationsDir = path.resolve(__dirname, '../db/migrations');
+const docsDir = path.resolve(serverDir, 'docs/crm-sales');
 
 const PRODUCTION_PROJECT_REF = 'yeslzrrcwgcqfxhgbrqk';
 const dbUrl = process.env.TEST_DATABASE_URL || 'postgres://postgres:tozon_r09_4a_test_password@127.0.0.1:55432/tozon_staging_test';
@@ -27,11 +31,22 @@ if (dbUrl.includes(PRODUCTION_PROJECT_REF) || pgrstUrl.includes(PRODUCTION_PROJE
   process.exit(2);
 }
 
+const cat = JSON.parse(readFileSync(path.join(docsDir, 'TOZON_R09_4E_Production_Catalog_2026-12-04.json'), 'utf8'));
+const fnt = JSON.parse(readFileSync(path.join(docsDir, 'TOZON_R09_4E_Production_Functions_Triggers_2026-12-05.json'), 'utf8'));
+const sec = cat.sections;
+
 const sql = postgres(dbUrl, { max: 1, connection: { statement_timeout: 30000 } });
 
+function mapColType(c) {
+  if (c.data_type === 'ARRAY') return `${c.udt_name.replace(/^_/, '')}[]`;
+  if (c.data_type === 'USER-DEFINED') return c.udt_name;
+  return c.data_type;
+}
+
 try {
-  // 1. Roles
+  // 1. Roles, extensions, schemas, and exact tozon_internal.customer_pko_counter
   await sql.unsafe(`
+    CREATE EXTENSION IF NOT EXISTS pgcrypto;
     DO $$
     BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
@@ -39,249 +54,24 @@ try {
       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
       ALTER ROLE service_role WITH BYPASSRLS;
     END $$;
+
+    CREATE SCHEMA IF NOT EXISTS buyer_internal;
+    CREATE SCHEMA IF NOT EXISTS tozon_internal;
     GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-  `);
+    GRANT USAGE ON SCHEMA buyer_internal, tozon_internal TO service_role;
 
-  // 2. Real PostgreSQL pre-060 base tables (matching production schema required by 060-082)
-  await sql.unsafe(`
-    CREATE TABLE IF NOT EXISTS public.users (
-      id BIGSERIAL PRIMARY KEY,
-      name TEXT NOT NULL,
-      email TEXT UNIQUE,
-      password_hash TEXT,
-      role TEXT NOT NULL DEFAULT 'SALES_MANAGER',
-      permissions JSONB NOT NULL DEFAULT '[]'::jsonb,
-      is_active INTEGER NOT NULL DEFAULT 1,
-      is_sales_rep BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    CREATE TABLE IF NOT EXISTS tozon_internal.customer_pko_counter (
+      id smallint PRIMARY KEY CHECK (id = 1),
+      last_number bigint NOT NULL CHECK (last_number >= 94)
     );
-    ALTER TABLE public.users ADD COLUMN IF NOT EXISTS permissions JSONB NOT NULL DEFAULT '[]'::jsonb;
-
-    CREATE TABLE IF NOT EXISTS public.projects (
-      id BIGSERIAL PRIMARY KEY,
-      name TEXT NOT NULL,
-      code TEXT,
-      developer_name TEXT,
-      address TEXT,
-      description TEXT,
-      currency TEXT NOT NULL DEFAULT 'TJS',
-      archived_at TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS public.buildings (
-      id BIGSERIAL PRIMARY KEY,
-      project_id BIGINT NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
-      name TEXT NOT NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS public.sections (
-      id BIGSERIAL PRIMARY KEY,
-      building_id BIGINT NOT NULL REFERENCES public.buildings(id) ON DELETE CASCADE,
-      name TEXT NOT NULL DEFAULT 'Секция 1',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS public.floors (
-      id BIGSERIAL PRIMARY KEY,
-      section_id BIGINT NOT NULL REFERENCES public.sections(id) ON DELETE CASCADE,
-      floor_number INTEGER NOT NULL DEFAULT 1,
-      name TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS public.units (
-      id BIGSERIAL PRIMARY KEY,
-      building_id BIGINT REFERENCES public.buildings(id) ON DELETE CASCADE,
-      floor_id BIGINT REFERENCES public.floors(id) ON DELETE SET NULL,
-      unit_number TEXT NOT NULL,
-      unit_kind TEXT NOT NULL DEFAULT 'APARTMENT',
-      floor INTEGER DEFAULT 1,
-      rooms INTEGER DEFAULT 1,
-      area_sqm NUMERIC(10,2) DEFAULT 50.00,
-      area_m2_x100 INTEGER DEFAULT 5000,
-      price_per_m2_minor BIGINT DEFAULT 1000000,
-      status TEXT NOT NULL DEFAULT 'AVAILABLE',
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-    ALTER TABLE public.units ADD COLUMN IF NOT EXISTS floor_id BIGINT REFERENCES public.floors(id) ON DELETE SET NULL;
-    ALTER TABLE public.units ADD COLUMN IF NOT EXISTS unit_kind TEXT NOT NULL DEFAULT 'APARTMENT';
-    ALTER TABLE public.units ADD COLUMN IF NOT EXISTS area_m2_x100 INTEGER DEFAULT 5000;
-    ALTER TABLE public.units ADD COLUMN IF NOT EXISTS price_per_m2_minor BIGINT DEFAULT 1000000;
-
-    CREATE TABLE IF NOT EXISTS public.leads (
-      id BIGSERIAL PRIMARY KEY,
-      full_name TEXT NOT NULL,
-      phone TEXT,
-      secondary_phone TEXT,
-      passport_series TEXT,
-      passport_number TEXT,
-      inn TEXT,
-      source TEXT DEFAULT 'PHONE',
-      status TEXT NOT NULL DEFAULT 'NEW',
-      responsible_user_id BIGINT REFERENCES public.users(id),
-      interested_project_id BIGINT REFERENCES public.projects(id),
-      budget_min_minor BIGINT,
-      budget_max_minor BIGINT,
-      notes TEXT,
-      lost_reason TEXT,
-      lost_reason_code TEXT,
-      assigned_at TIMESTAMPTZ,
-      reassignment_reason TEXT,
-      created_at TEXT NOT NULL DEFAULT NOW()::TEXT,
-      updated_at TEXT NOT NULL DEFAULT NOW()::TEXT,
-      archived_at TEXT
-    );
-    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS lost_reason TEXT;
-    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS lost_reason_code TEXT;
-    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS passport_series TEXT;
-    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS passport_number TEXT;
-    ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS inn TEXT;
-
-    CREATE TABLE IF NOT EXISTS public.deals (
-      id BIGSERIAL PRIMARY KEY,
-      contract_number TEXT UNIQUE,
-      lead_id BIGINT NOT NULL REFERENCES public.leads(id),
-      unit_id BIGINT NOT NULL REFERENCES public.units(id),
-      responsible_user_id BIGINT NOT NULL REFERENCES public.users(id),
-      status TEXT NOT NULL DEFAULT 'DRAFT',
-      payment_type TEXT NOT NULL DEFAULT 'FULL',
-      currency TEXT NOT NULL DEFAULT 'TJS',
-      base_price_minor BIGINT NOT NULL DEFAULT 0,
-      discount_minor BIGINT NOT NULL DEFAULT 0,
-      final_price_minor BIGINT NOT NULL DEFAULT 0,
-      down_payment_minor BIGINT NOT NULL DEFAULT 0,
-      installment_months INTEGER DEFAULT 0,
-      deal_date TEXT NOT NULL DEFAULT CURRENT_DATE::TEXT,
-      signed_at TEXT,
-      cancelled_at TEXT,
-      cancellation_reason TEXT,
-      created_at TEXT NOT NULL DEFAULT NOW()::TEXT,
-      updated_at TEXT NOT NULL DEFAULT NOW()::TEXT
-    );
-    ALTER TABLE public.deals ADD COLUMN IF NOT EXISTS cancelled_at TEXT;
-    ALTER TABLE public.deals ADD COLUMN IF NOT EXISTS cancellation_reason TEXT;
-
-    CREATE TABLE IF NOT EXISTS public.deal_payment_schedules (
-      id BIGSERIAL PRIMARY KEY,
-      deal_id BIGINT NOT NULL REFERENCES public.deals(id) ON DELETE CASCADE,
-      payment_number INTEGER NOT NULL DEFAULT 1,
-      due_date TEXT NOT NULL,
-      amount_minor BIGINT NOT NULL DEFAULT 0,
-      paid_amount_minor BIGINT NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'UPCOMING',
-      created_at TEXT NOT NULL DEFAULT NOW()::TEXT,
-      updated_at TEXT NOT NULL DEFAULT NOW()::TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS public.payments (
-      id BIGSERIAL PRIMARY KEY,
-      deal_id BIGINT REFERENCES public.deals(id) ON DELETE CASCADE,
-      amount_minor BIGINT NOT NULL DEFAULT 0,
-      currency TEXT NOT NULL DEFAULT 'TJS',
-      status TEXT NOT NULL DEFAULT 'POSTED',
-      payment_date TEXT NOT NULL DEFAULT CURRENT_DATE::TEXT,
-      created_at TEXT NOT NULL DEFAULT NOW()::TEXT
-    );
-
-    CREATE TABLE IF NOT EXISTS public.tasks (
-      id BIGSERIAL PRIMARY KEY,
-      lead_id BIGINT REFERENCES public.leads(id),
-      deal_id BIGINT,
-      assigned_user_id BIGINT,
-      created_by BIGINT,
-      type TEXT NOT NULL DEFAULT 'CALL',
-      priority TEXT DEFAULT 'NORMAL',
-      title TEXT NOT NULL,
-      description TEXT,
-      due_at TIMESTAMPTZ,
-      due_date TEXT,
-      due_date_only BOOLEAN DEFAULT FALSE,
-      timezone TEXT DEFAULT 'Asia/Dushanbe',
-      status TEXT NOT NULL DEFAULT 'OPEN',
-      completed_at TIMESTAMPTZ,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      idempotency_key VARCHAR(255)
-    );
-    ALTER TABLE public.tasks ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
-    ALTER TABLE public.tasks ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
-
-    CREATE TABLE IF NOT EXISTS public.lead_notes (
-      id BIGSERIAL PRIMARY KEY,
-      lead_id BIGINT NOT NULL REFERENCES public.leads(id) ON DELETE CASCADE,
-      body TEXT NOT NULL,
-      author_user_id BIGINT REFERENCES public.users(id),
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS public.lead_assignment_history (
-      id BIGSERIAL PRIMARY KEY,
-      lead_id BIGINT NOT NULL REFERENCES public.leads(id) ON DELETE CASCADE,
-      from_user_id BIGINT REFERENCES public.users(id),
-      to_user_id BIGINT REFERENCES public.users(id),
-      assigned_by_user_id BIGINT REFERENCES public.users(id),
-      assignment_type VARCHAR(50) NOT NULL DEFAULT 'MANUAL',
-      reason TEXT,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS public.lead_distribution_settings (
-      id BIGSERIAL PRIMARY KEY,
-      enabled BOOLEAN NOT NULL DEFAULT FALSE,
-      algorithm VARCHAR(50) NOT NULL DEFAULT 'LEAST_LOADED',
-      max_open_leads_per_rep INTEGER NOT NULL DEFAULT 25,
-      excluded_user_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
-      working_hours_only BOOLEAN NOT NULL DEFAULT TRUE,
-      auto_reassign_on_stagnant BOOLEAN NOT NULL DEFAULT FALSE,
-      updated_by_user_id BIGINT,
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    INSERT INTO public.lead_distribution_settings (id, enabled)
-    VALUES (1, FALSE) ON CONFLICT (id) DO NOTHING;
-    SELECT setval(pg_get_serial_sequence('public.lead_distribution_settings', 'id'), COALESCE((SELECT MAX(id) FROM public.lead_distribution_settings), 1), true);
-
-    CREATE TABLE IF NOT EXISTS public.dictionaries (
-      id BIGSERIAL PRIMARY KEY,
-      type TEXT NOT NULL,
-      name TEXT NOT NULL,
-      code TEXT,
-      color TEXT DEFAULT '#64748b',
-      icon TEXT,
-      sort_order INTEGER NOT NULL DEFAULT 0,
-      is_active BOOLEAN NOT NULL DEFAULT TRUE,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    CREATE TABLE IF NOT EXISTS public.crm_user_presence (
-      user_id BIGINT PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
-      current_section TEXT,
-      last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      last_logout_at TIMESTAMPTZ
-    );
-
-    CREATE TABLE IF NOT EXISTS public.crm_activity_events (
-      id BIGSERIAL PRIMARY KEY,
-      user_id BIGINT REFERENCES public.users(id) ON DELETE SET NULL,
-      actor_name TEXT,
-      actor_role TEXT,
-      kind TEXT,
-      resource TEXT,
-      entity_id TEXT,
-      summary TEXT,
-      http_method TEXT,
-      http_status INTEGER,
-      outcome TEXT,
-      changed_fields JSONB,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-    );
-
-    GRANT ALL ON public.dictionaries, public.crm_user_presence, public.crm_activity_events TO service_role;
-    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
+    ALTER TABLE tozon_internal.customer_pko_counter OWNER TO postgres;
+    ALTER TABLE tozon_internal.customer_pko_counter ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE tozon_internal.customer_pko_counter NO FORCE ROW LEVEL SECURITY;
+    REVOKE ALL ON TABLE tozon_internal.customer_pko_counter FROM PUBLIC, anon, authenticated, service_role;
+    GRANT ALL ON TABLE tozon_internal.customer_pko_counter TO postgres;
+    INSERT INTO tozon_internal.customer_pko_counter (id, last_number)
+    VALUES (1, 94)
+    ON CONFLICT (id) DO NOTHING;
 
     CREATE TABLE IF NOT EXISTS public._r09_4a_applied_migrations (
       name TEXT PRIMARY KEY,
@@ -289,73 +79,228 @@ try {
     );
   `);
 
-  // 3. Apply 038, 043, 046, 047, 050, 051, 052 + all 060..082 migrations in exact order
-  const pre060Set = new Set([
-    '038_create_user_notifications.sql',
-    '043_lead_status_history.sql',
-    '046_sales_rep_and_warehouse_role.sql',
-    '047_leads_pool_sla_and_assignment.sql',
-    '050_lead_interested_units.sql',
-    '051_lead_distribution_settings.sql',
-    '052_harden_tasks_rls_and_multi_instance_safety.sql'
-  ]);
-  const allSql = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-  const targetMigrations = allSql.filter((f) => {
-    if (pre060Set.has(f)) return true;
-    const m = /^(\d{3})_/.exec(f);
-    if (!m) return false;
-    const num = Number(m[1]);
-    return num >= 60 && num <= 82;
-  });
+  // Check if base production tables were already initialized
+  const [{ exists: baseAlreadyInit }] = await sql`
+    SELECT EXISTS (
+      SELECT 1 FROM information_schema.tables
+      WHERE table_schema = 'public' AND table_name = 'leads'
+    ) AS exists
+  `;
 
-  const applied = [];
-  for (const file of targetMigrations) {
-    const [{ exists }] = await sql`SELECT EXISTS(SELECT 1 FROM public._r09_4a_applied_migrations WHERE name = ${file}) AS exists`;
-    if (!exists) {
-      const content = readFileSync(path.join(migrationsDir, file), 'utf8');
-      await sql.unsafe(content);
-      await sql`INSERT INTO public._r09_4a_applied_migrations (name) VALUES (${file})`;
-      applied.push(file);
+  let functionsRestored = 0;
+  let triggersRestored = 0;
+
+  if (!baseAlreadyInit) {
+    // 2. Restore all 112 public base tables from production catalog
+    const baseTables = new Set(sec.rls.map((r) => r.table_name));
+    const colsByT = {};
+    for (const c of sec.columns) {
+      if (baseTables.has(c.table_name)) (colsByT[c.table_name] ||= []).push(c);
     }
+    const consByT = {};
+    for (const c of sec.constraints) {
+      if (baseTables.has(c.table_name)) (consByT[c.table_name] ||= []).push(c);
+    }
+    const idxByT = {};
+    for (const i of sec.indexes) {
+      if (baseTables.has(i.tablename)) (idxByT[i.tablename] ||= []).push(i);
+    }
+    const rlsByT = Object.fromEntries(sec.rls.map((r) => [r.table_name, r]));
+    const polByT = {};
+    for (const p of sec.policies) {
+      if (baseTables.has(p.tablename)) (polByT[p.tablename] ||= []).push(p);
+    }
+    const privByT = Object.fromEntries(sec.effective_table_privileges.map((r) => [r.table_name, r]));
+
+    const rlsSeqSet = new Set(sec.rls.map((r) => r.table_name));
+    const tableNames = Object.keys(colsByT).sort();
+    const fkDeferred = [];
+    for (const t of tableNames) {
+      const cols = colsByT[t].sort((a, b) => a.ordinal_position - b.ordinal_position);
+      for (const c of cols) {
+        const m = c.column_default?.match(/nextval\('([^']+)'::regclass\)/);
+        if (m) await sql.unsafe(`CREATE SEQUENCE IF NOT EXISTS ${m[1]};`);
+      }
+      const colDefs = cols.map((c) => {
+        const parts = [`"${c.column_name}"`, mapColType(c)];
+        if (c.is_nullable === 'NO') parts.push('NOT NULL');
+        if (c.column_default !== null && c.column_default !== undefined) {
+          parts.push(`DEFAULT ${c.column_default}`);
+        } else if (
+          c.column_name === 'id'
+          && (c.data_type === 'integer' || c.data_type === 'bigint')
+          && rlsSeqSet.has(`${t}_id_seq`)
+        ) {
+          parts.push('GENERATED BY DEFAULT AS IDENTITY');
+        }
+        return '  ' + parts.join(' ');
+      });
+      const cons = consByT[t] || [];
+      for (const con of cons) {
+        if (con.contype === 'f') {
+          const refMatch = con.definition.match(/REFERENCES\s+(?:public\.)?([a-zA-Z0-9_]+)/);
+          if (refMatch && colsByT[refMatch[1]]) {
+            fkDeferred.push(`ALTER TABLE public.${t} ADD CONSTRAINT "${con.conname}" ${con.definition};`);
+          }
+          continue;
+        }
+        colDefs.push(`  CONSTRAINT "${con.conname}" ${con.definition}`);
+      }
+      await sql.unsafe(`CREATE TABLE IF NOT EXISTS public.${t} (\n${colDefs.join(',\n')}\n);`);
+
+      const conNames = new Set(cons.map((c) => c.conname));
+      for (const ix of idxByT[t] || []) {
+        if (conNames.has(ix.indexname)) continue;
+        await sql.unsafe(`${ix.indexdef};`);
+      }
+
+      const rls = rlsByT[t];
+      if (rls?.relrowsecurity) await sql.unsafe(`ALTER TABLE public.${t} ENABLE ROW LEVEL SECURITY;`);
+      for (const pol of polByT[t] || []) {
+        const roles = pol.roles.replace(/^\{|\}$/g, '');
+        const usingClause = pol.qual ? ` USING (${pol.qual})` : '';
+        const checkClause = pol.with_check ? ` WITH CHECK (${pol.with_check})` : '';
+        await sql.unsafe(`CREATE POLICY "${pol.policyname}" ON public.${t} AS ${pol.permissive} FOR ${pol.cmd} TO ${roles}${usingClause}${checkClause};`);
+      }
+
+      const priv = privByT[t];
+      await sql.unsafe(`REVOKE ALL ON public.${t} FROM PUBLIC, anon, authenticated;`);
+      if (priv) {
+        if (priv.anon_select) await sql.unsafe(`GRANT SELECT ON public.${t} TO anon;`);
+        if (priv.anon_insert) await sql.unsafe(`GRANT INSERT ON public.${t} TO anon;`);
+        if (priv.anon_update) await sql.unsafe(`GRANT UPDATE ON public.${t} TO anon;`);
+        if (priv.anon_delete) await sql.unsafe(`GRANT DELETE ON public.${t} TO anon;`);
+        if (priv.authenticated_select) await sql.unsafe(`GRANT SELECT, INSERT, UPDATE, DELETE ON public.${t} TO authenticated;`);
+        if (priv.service_role_any_dml) await sql.unsafe(`GRANT ALL ON public.${t} TO service_role;`);
+      }
+    }
+
+    for (const r of sec.rls) {
+      if (r.table_name.endsWith('_seq') && !colsByT[r.table_name]) {
+        await sql.unsafe(`CREATE SEQUENCE IF NOT EXISTS public."${r.table_name}";`);
+      }
+    }
+    for (const fkSql of fkDeferred) {
+      await sql.unsafe(fkSql);
+    }
+    await sql.unsafe('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;');
+
+    // 3. Restore all 121 production functions (public, buyer_internal, tozon_internal)
+    let pendingFns = [...fnt.functions];
+    for (let pass = 0; pass < 3 && pendingFns.length > 0; pass += 1) {
+      const nextPending = [];
+      for (const f of pendingFns) {
+        try {
+          await sql.unsafe(f.definition);
+          const sig = `${f.schema_name}."${f.proname}"(${f.identity_args})`;
+          if (f.owner === 'postgres') {
+            await sql.unsafe(`ALTER FUNCTION ${sig} OWNER TO postgres;`);
+          }
+          await sql.unsafe(`REVOKE ALL ON FUNCTION ${sig} FROM PUBLIC, anon, authenticated, service_role;`);
+          const aclStr = (f.acl || '').replace(/^\{|\}$/g, '');
+          if (aclStr) {
+            for (const entry of aclStr.split(',')) {
+              const [granteeRaw] = entry.split('=');
+              const grantee = granteeRaw === '' ? 'PUBLIC' : granteeRaw;
+              if (['PUBLIC', 'postgres', 'anon', 'authenticated', 'service_role'].includes(grantee)) {
+                await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${sig} TO ${grantee};`);
+              }
+            }
+          }
+          functionsRestored += 1;
+        } catch (err) {
+          if (pass < 2) nextPending.push(f);
+          else throw new Error(`Function restore failed (${f.schema_name}.${f.proname}): ${err.message}`);
+        }
+      }
+      pendingFns = nextPending;
+    }
+
+    // 4. Restore all 40 production triggers with exact enabled state (guard triggers NOT disabled)
+    for (const tr of fnt.triggers) {
+      await sql.unsafe(tr.definition);
+      if (tr.enabled === 'D') {
+        await sql.unsafe(`ALTER TABLE ${tr.schema_name}."${tr.table_name}" DISABLE TRIGGER "${tr.trigger_name}";`);
+      } else if (tr.enabled === 'A') {
+        await sql.unsafe(`ALTER TABLE ${tr.schema_name}."${tr.table_name}" ENABLE ALWAYS TRIGGER "${tr.trigger_name}";`);
+      } else if (tr.enabled === 'R') {
+        await sql.unsafe(`ALTER TABLE ${tr.schema_name}."${tr.table_name}" ENABLE REPLICA TRIGGER "${tr.trigger_name}";`);
+      }
+      triggersRestored += 1;
+    }
+
+    // 5. Canonical crm_roles reference rows (required by users_role_fkey)
+    await sql.unsafe(`
+      INSERT INTO public.crm_roles (code, name, is_system)
+      VALUES
+        ('ADMIN', 'Admin', true),
+        ('DIRECTOR', 'Director', true),
+        ('SALES_MANAGER', 'Sales Manager', true),
+        ('SALES_REP', 'Sales Rep', true),
+        ('FINANCE_MANAGER', 'Finance Manager', true),
+        ('WAREHOUSE_MANAGER', 'Warehouse Manager', true)
+      ON CONFLICT (code) DO NOTHING;
+    `);
   }
 
-  // Ensure service_role has full access to all tables/sequences for PostgREST
-  await sql.unsafe(`
-    GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
-    GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
-    GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
-  `);
+  // 6. Apply migrations 060..082 in exact order
+  const migrationFiles = readdirSync(migrationsDir)
+    .filter((f) => /^(06[0-9]|07[0-9]|08[0-2])_.*\.sql$/.test(f))
+    .sort();
 
-  // 4. Reload PostgREST schema cache and wait until /rest/v1/ responds
+  const alreadyRows = await sql`SELECT name FROM public._r09_4a_applied_migrations`;
+  const alreadySet = new Set(alreadyRows.map((r) => r.name));
+  const appliedNow = [];
+
+  for (const file of migrationFiles) {
+    if (alreadySet.has(file)) continue;
+    const raw = readFileSync(path.join(migrationsDir, file), 'utf8');
+    await sql.unsafe(raw);
+    await sql`INSERT INTO public._r09_4a_applied_migrations (name) VALUES (${file}) ON CONFLICT (name) DO NOTHING`;
+    appliedNow.push(file);
+  }
+
+  // 7. Reload PostgREST schema cache and wait until PostgREST responds
   await sql`NOTIFY pgrst, 'reload schema'`;
 
-  const serviceJwt = jwt.sign({ role: 'service_role' }, pgrstSecret, { expiresIn: '2h' });
+  const serviceToken = jwt.sign(
+    { role: 'service_role', iss: 'postgrest' },
+    pgrstSecret,
+    { expiresIn: '1h' }
+  );
+
   let pgrstReady = false;
-  for (let i = 0; i < 20; i += 1) {
+  for (let i = 0; i < 30; i += 1) {
     try {
-      const res = await fetch(`${pgrstUrl}/rest/v1/projects?limit=1`, {
-        headers: { apikey: serviceJwt, Authorization: `Bearer ${serviceJwt}` }
+      const r = await fetch(`${pgrstUrl}/rest/v1/crm_outbox_settings?select=id&limit=1`, {
+        headers: { apikey: serviceToken, Authorization: `Bearer ${serviceToken}` }
       });
-      if (res.ok) {
+      if (r.ok) {
         pgrstReady = true;
         break;
       }
     } catch {
       // retry
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((res) => setTimeout(res, 500));
   }
 
   if (!pgrstReady) {
-    throw new Error(`PostgREST gateway at ${pgrstUrl}/rest/v1/ did not become ready in time`);
+    throw new Error('POSTGREST_SCHEMA_NOT_READY');
   }
+
+  const [{ version: pgVersion }] = await sql`SHOW server_version`;
 
   console.log(JSON.stringify({
     status: 'READY',
-    appliedCount: applied.length,
-    totalTrackedMigrations: targetMigrations.length,
-    migrations: targetMigrations
+    postgresVersion: pgVersion,
+    baseAlreadyInitialized: baseAlreadyInit,
+    functionsRestored,
+    triggersRestored,
+    appliedCount: appliedNow.length,
+    totalTrackedMigrations: migrationFiles.length,
+    migrations: migrationFiles
   }, null, 2));
 } finally {
-  await sql.end({ timeout: 5 }).catch(() => {});
+  await sql.end({ timeout: 5 });
 }

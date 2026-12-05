@@ -1,0 +1,164 @@
+{
+  "status": "PASS",
+  "runId": "2623fadb",
+  "pkoCounter": {
+    "meta": {
+      "rls_enabled": true,
+      "force_rls": false,
+      "owner": "postgres"
+    },
+    "columns": [
+      {
+        "column_name": "id",
+        "data_type": "smallint",
+        "is_nullable": "NO",
+        "column_default": null
+      },
+      {
+        "column_name": "last_number",
+        "data_type": "bigint",
+        "is_nullable": "NO",
+        "column_default": null
+      }
+    ],
+    "privileges": [
+      {
+        "grantee": "postgres",
+        "privilege_type": "DELETE"
+      },
+      {
+        "grantee": "postgres",
+        "privilege_type": "INSERT"
+      },
+      {
+        "grantee": "postgres",
+        "privilege_type": "REFERENCES"
+      },
+      {
+        "grantee": "postgres",
+        "privilege_type": "SELECT"
+      },
+      {
+        "grantee": "postgres",
+        "privilege_type": "TRIGGER"
+      },
+      {
+        "grantee": "postgres",
+        "privilege_type": "TRUNCATE"
+      },
+      {
+        "grantee": "postgres",
+        "privilege_type": "UPDATE"
+      }
+    ],
+    "initialRow": {
+      "id": 1,
+      "last_number": "94"
+    }
+  },
+  "seededCounts2x": {
+    "projects": 4,
+    "users": 20,
+    "sales_plans": 6,
+    "leads": 250,
+    "tasks": 250,
+    "deals": 216,
+    "lead_assignment_history": 10,
+    "user_notifications": 2408
+  },
+  "contractChecks": {
+    "leadId": 753,
+    "assignSuccess": true,
+    "stageSuccess": true,
+    "versionConflictCaught": true,
+    "versionConflictDetail": {
+      "message": "Карточка лида была изменена другим пользователем или процессом",
+      "success": false,
+      "error_code": "VERSION_CONFLICT",
+      "status_code": 409,
+      "current_stage": "IN_PROGRESS",
+      "current_version": 3
+    },
+    "taskId": 752,
+    "dealId": 650,
+    "scheduleId": 32,
+    "paymentId": 32,
+    "outboxClaimed": 10,
+    "outboxEffectsApplied": 10,
+    "outboxDupKeys": 0,
+    "taskDupEffects": 0
+  },
+  "postgrestChecks": {
+    "serviceRoleDiagRpc": {
+      "status": 200,
+      "ok": true
+    },
+    "anonTableDenied": {
+      "crm_event_outbox": {
+        "status": 401,
+        "ok": false
+      },
+      "user_project_access": {
+        "status": 401,
+        "ok": false
+      },
+      "tasks": {
+        "status": 401,
+        "ok": false
+      }
+    },
+    "authTableDenied": {
+      "crm_event_outbox": {
+        "status": 403,
+        "ok": false
+      },
+      "user_project_access": {
+        "status": 403,
+        "ok": false
+      },
+      "tasks": {
+        "status": 403,
+        "ok": false
+      }
+    },
+    "anonRpcDenied": {
+      "fn_assign_lead_atomic": {
+        "status": 404,
+        "ok": false
+      },
+      "fn_update_lead_stage_atomic": {
+        "status": 404,
+        "ok": false
+      },
+      "fn_claim_outbox_batch": {
+        "status": 404,
+        "ok": false
+      }
+    },
+    "authRpcDenied": {
+      "fn_assign_lead_atomic": {
+        "status": 404,
+        "ok": false
+      },
+      "fn_update_lead_stage_atomic": {
+        "status": 404,
+        "ok": false
+      },
+      "fn_claim_outbox_batch": {
+        "status": 404,
+        "ok": false
+      }
+    }
+  },
+  "cleanup": {
+    "cleanupErrors": [],
+    "leftovers": {
+      "leads": 0,
+      "users": 0,
+      "projects": 0,
+      "tasks": 0,
+      "deals": 0,
+      "user_notifications": 0
+    }
+  }
+}
