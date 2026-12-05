@@ -88,17 +88,18 @@ export const listManualNotifications = endpoint(async (db, req) => {
   if (!originals.length) return [];
 
   const originalIds = originals.map(row => row.id);
-  let confirmations = db.from(table).select(fields)
-    .in('parent_id', originalIds).eq('status', confirmedStatus);
-  if (!global) {
-    const projects = req.user.assigned_project_ids ?? (req.user.permissions || [])
-      .map(permission => /^sms\\.project\\.(\\d+)$/.exec(permission)?.[1]).filter(Boolean);
-    confirmations = confirmations.in('project_id', projects);
-  } else if (req.user.role !== 'ADMIN') {
-    confirmations = confirmations.not('project_id', 'is', null);
-  }
-  const confirmed = await read(confirmations);
-  return [...originals, ...confirmed].sort((a, b) => Number(b.id) - Number(a.id));
+  // Each original can have at most one confirmation (unique parent_id).
+  // Fetch confirmations by parent ID; never page them independently.
+  const confirmed = await read(db.from(table).select(fields)
+    .in('parent_id', originalIds).eq('status', confirmedStatus));
+  const allowedOriginals = new Map(originals.map(row => [String(row.id), row]));
+  const matchingConfirmations = confirmed.filter(row => {
+    const parent = allowedOriginals.get(String(row.parent_id));
+    return parent && String(parent.client_id) === String(row.client_id) &&
+      String(parent.project_id) === String(row.project_id) &&
+      String(parent.created_by) === String(row.created_by);
+  });
+  return [...originals, ...matchingConfirmations].sort((a, b) => Number(b.id) - Number(a.id));
 });
 
 export const registerManualNotification = endpoint(async (db, req) => {
