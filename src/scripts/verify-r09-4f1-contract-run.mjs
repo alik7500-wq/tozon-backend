@@ -222,7 +222,11 @@ try {
     ) t
   `;
 
-  // 7. PostgREST checks: allowed service_role RPC vs anon/authenticated denials
+  // 7. PostgREST + PostgreSQL RPC privilege checks:
+  //    - Call each RPC with valid synthetic payload under service_role (must succeed 200)
+  //    - Call the exact same route & payload under anon and authenticated (record status + PostgREST code)
+  //    - Verify has_function_privilege('PUBLIC'|'anon'|'authenticated') = false on exact signatures
+  //    - Verify SET LOCAL ROLE anon / authenticated execution fails with 42501 in a rolled-back PG tx
   const pgrstCall = async (pathStr, token, method = 'GET', body = null) => {
     const res = await fetch(`${pgrstUrl}${pathStr}`, {
       method,
@@ -233,11 +237,117 @@ try {
       },
       body: body ? JSON.stringify(body) : undefined
     });
-    return { status: res.status, ok: res.ok };
+    const text = await res.text();
+    let parsed = null;
+    try { parsed = text ? JSON.parse(text) : null; } catch { /* ignore */ }
+    return {
+      status: res.status,
+      ok: res.ok,
+      code: parsed?.code || null,
+      message: parsed?.message || null
+    };
   };
 
+  const rpcSpecs = [
+    {
+      name: 'fn_outbox_diagnostics',
+      signature: 'public.fn_outbox_diagnostics()',
+      path: '/rest/v1/rpc/fn_outbox_diagnostics',
+      payload: {},
+      pgTestSql: 'SELECT public.fn_outbox_diagnostics()'
+    },
+    {
+      name: 'fn_assign_lead_atomic',
+      signature: 'public.fn_assign_lead_atomic(bigint, bigint, bigint, text, integer, boolean, integer)',
+      path: '/rest/v1/rpc/fn_assign_lead_atomic',
+      payload: {
+        p_lead_id: Number(cLead.id),
+        p_target_user_id: Number(repUser.id),
+        p_actor_user_id: Number(adminUser.id),
+        p_reason: 'R09.4F.2 RPC verification',
+        p_max_capacity: 150,
+        p_is_manual: true,
+        p_expected_version: Number(stageOk.res.version)
+      },
+      pgTestSql: `SELECT public.fn_assign_lead_atomic(${Number(cLead.id)}::bigint, ${Number(repUser.id)}::bigint, ${Number(adminUser.id)}::bigint, 'R09.4F.2 PG check'::text, 150, true, ${Number(stageOk.res.version)}::int)`
+    },
+    {
+      name: 'fn_update_lead_stage_atomic',
+      signature: 'public.fn_update_lead_stage_atomic(bigint, character varying, character varying, text, bigint, integer, character varying, timestamp with time zone, bigint, timestamp with time zone, text)',
+      path: '/rest/v1/rpc/fn_update_lead_stage_atomic',
+      payload: {
+        p_lead_id: Number(cLead.id),
+        p_target_stage: 'NEGOTIATION',
+        p_lost_reason: null,
+        p_comment: 'R09.4F.2 RPC verification',
+        p_actor_user_id: Number(repUser.id),
+        p_expected_version: null
+      },
+      pgTestSql: `SELECT public.fn_update_lead_stage_atomic(${Number(cLead.id)}::bigint, 'NEGOTIATION'::varchar, NULL::varchar, 'R09.4F.2 PG check'::text, ${Number(repUser.id)}::bigint, NULL::int)`
+    },
+    {
+      name: 'fn_claim_outbox_batch',
+      signature: 'public.fn_claim_outbox_batch(text, integer, integer, boolean)',
+      path: '/rest/v1/rpc/fn_claim_outbox_batch',
+      payload: {
+        p_worker_id: `rpc_chk_${runId}`,
+        p_batch_size: 1,
+        p_lease_seconds: 10,
+        p_ignore_enabled: true
+      },
+      pgTestSql: `SELECT * FROM public.fn_claim_outbox_batch('rpc_chk_${runId}'::text, 1, 10, true)`
+    }
+  ];
+
+  const rpcMatrix = {};
+  for (const spec of rpcSpecs) {
+    const serviceRoleRes = await pgrstCall(spec.path, serviceKey, 'POST', spec.payload);
+    const anonRes = await pgrstCall(spec.path, anonKey, 'POST', spec.payload);
+    const authRes = await pgrstCall(spec.path, authKey, 'POST', spec.payload);
+
+    const [privRow] = await sql`
+      SELECT
+        has_function_privilege('public', ${spec.signature}, 'EXECUTE') AS public_exec,
+        has_function_privilege('anon', ${spec.signature}, 'EXECUTE') AS anon_exec,
+        has_function_privilege('authenticated', ${spec.signature}, 'EXECUTE') AS auth_exec
+    `;
+
+    const tryRoleExec = async (roleName) => {
+      try {
+        await sql.begin(async (tx) => {
+          await tx.unsafe(`SET LOCAL ROLE ${roleName}`);
+          await tx.unsafe(spec.pgTestSql);
+          throw new Error('UNEXPECTED_EXEC_SUCCESS');
+        });
+        return { denied: false, pgCode: null };
+      } catch (err) {
+        return {
+          denied: err?.code === '42501',
+          pgCode: err?.code || null,
+          message: err?.message || String(err)
+        };
+      }
+    };
+
+    const pgAnonExec = await tryRoleExec('anon');
+    const pgAuthExec = await tryRoleExec('authenticated');
+
+    rpcMatrix[spec.name] = {
+      signature: spec.signature,
+      path: spec.path,
+      service_role: { status: serviceRoleRes.status, ok: serviceRoleRes.ok, code: serviceRoleRes.code },
+      anon: { status: anonRes.status, ok: anonRes.ok, code: anonRes.code, message: anonRes.message },
+      authenticated: { status: authRes.status, ok: authRes.ok, code: authRes.code, message: authRes.message },
+      pgPrivileges: privRow,
+      pgRoleExecCheck: {
+        anon: pgAnonExec,
+        authenticated: pgAuthExec
+      }
+    };
+  }
+
   const pgrstChecks = {
-    serviceRoleDiagRpc: await pgrstCall('/rest/v1/rpc/fn_outbox_diagnostics', serviceKey, 'POST', {}),
+    serviceRoleDiagRpc: rpcMatrix.fn_outbox_diagnostics.service_role,
     anonTableDenied: {
       crm_event_outbox: await pgrstCall('/rest/v1/crm_event_outbox?select=id&limit=1', anonKey),
       user_project_access: await pgrstCall('/rest/v1/user_project_access?select=id&limit=1', anonKey),
@@ -249,15 +359,18 @@ try {
       tasks: await pgrstCall('/rest/v1/tasks?select=id&limit=1', authKey)
     },
     anonRpcDenied: {
-      fn_assign_lead_atomic: await pgrstCall('/rest/v1/rpc/fn_assign_lead_atomic', anonKey, 'POST', {}),
-      fn_update_lead_stage_atomic: await pgrstCall('/rest/v1/rpc/fn_update_lead_stage_atomic', anonKey, 'POST', {}),
-      fn_claim_outbox_batch: await pgrstCall('/rest/v1/rpc/fn_claim_outbox_batch', anonKey, 'POST', {})
+      fn_assign_lead_atomic: rpcMatrix.fn_assign_lead_atomic.anon,
+      fn_update_lead_stage_atomic: rpcMatrix.fn_update_lead_stage_atomic.anon,
+      fn_claim_outbox_batch: rpcMatrix.fn_claim_outbox_batch.anon,
+      fn_outbox_diagnostics: rpcMatrix.fn_outbox_diagnostics.anon
     },
     authRpcDenied: {
-      fn_assign_lead_atomic: await pgrstCall('/rest/v1/rpc/fn_assign_lead_atomic', authKey, 'POST', {}),
-      fn_update_lead_stage_atomic: await pgrstCall('/rest/v1/rpc/fn_update_lead_stage_atomic', authKey, 'POST', {}),
-      fn_claim_outbox_batch: await pgrstCall('/rest/v1/rpc/fn_claim_outbox_batch', authKey, 'POST', {})
-    }
+      fn_assign_lead_atomic: rpcMatrix.fn_assign_lead_atomic.authenticated,
+      fn_update_lead_stage_atomic: rpcMatrix.fn_update_lead_stage_atomic.authenticated,
+      fn_claim_outbox_batch: rpcMatrix.fn_claim_outbox_batch.authenticated,
+      fn_outbox_diagnostics: rpcMatrix.fn_outbox_diagnostics.authenticated
+    },
+    rpcMatrix
   };
 
   // 8. Cleanup & verify zero leftover synthetic rows
@@ -278,6 +391,18 @@ try {
     ...Object.values(pgrstChecks.anonRpcDenied),
     ...Object.values(pgrstChecks.authRpcDenied)
   ].every((r) => r.status === 401 || r.status === 403 || r.status === 404);
+
+  const allRpcMatrixOk = Object.values(pgrstChecks.rpcMatrix).every((entry) => (
+    entry.service_role.status === 200
+    && entry.service_role.ok === true
+    && (entry.anon.status === 401 || entry.anon.status === 403 || entry.anon.status === 404)
+    && (entry.authenticated.status === 401 || entry.authenticated.status === 403 || entry.authenticated.status === 404)
+    && entry.pgPrivileges?.public_exec === false
+    && entry.pgPrivileges?.anon_exec === false
+    && entry.pgPrivileges?.auth_exec === false
+    && entry.pgRoleExecCheck?.anon?.denied === true
+    && entry.pgRoleExecCheck?.authenticated?.denied === true
+  ));
 
   const allLeftoversZero = Object.values(leftovers).every((v) => v === 0);
 
@@ -308,6 +433,7 @@ try {
       && taskDupEffects === 0
       && pgrstChecks.serviceRoleDiagRpc.status === 200
       && allDeniedOk
+      && allRpcMatrixOk
       && cleanupErrors.length === 0
       && allLeftoversZero
     ) ? 'PASS' : 'FAIL',

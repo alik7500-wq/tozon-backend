@@ -50,7 +50,7 @@ const jwtSecret = process.env.JWT_SECRET || `r09_4c_jwt_${runId}`;
 const cleanupErrors = [];
 const created = {
   projectId: null, buildingId: null, sectionId: null, floorId: null, unitId: null,
-  userIds: [], contactIds: [], leadIds: [], dealId: null, ruleId: null
+  dictionaryId: null, userIds: [], contactIds: [], leadIds: [], dealId: null, ruleId: null
 };
 
 const nginxContainerName = `tozon-r09-4c-nginx-${runId}`;
@@ -130,31 +130,54 @@ let nginxStarted = false;
 let currentServer = null;
 
 try {
-  // 1. Seed rich synthetic dataset on current schema (038..082)
-  const [proj] = await sql`INSERT INTO public.projects (name, developer_name, currency) VALUES (${`R09_4C_${runId}_Proj`}, 'Tozon Dev', 'TJS') RETURNING id`;
+  // 1. Seed rich synthetic dataset on current unified PG 17.6 schema (038..082)
+  const nowIso = new Date().toISOString();
+  const [proj] = await sql`
+    INSERT INTO public.projects (name, code, developer_name, address, created_at, updated_at)
+    VALUES (${`R09_4C_${runId}_Proj`}, ${`R4C-${runId}`}, 'Tozon Dev', 'Synthetic Address', ${nowIso}, ${nowIso})
+    RETURNING id
+  `;
   created.projectId = Number(proj.id);
 
-  const [bldg] = await sql`INSERT INTO public.buildings (project_id, name) VALUES (${created.projectId}, 'Корпус А') RETURNING id`;
+  const [bldg] = await sql`
+    INSERT INTO public.buildings (project_id, name, code, created_at, updated_at)
+    VALUES (${created.projectId}, 'Корпус А', ${`BA-${runId}`}, ${nowIso}, ${nowIso})
+    RETURNING id
+  `;
   created.buildingId = Number(bldg.id);
-  const [sec] = await sql`INSERT INTO public.sections (building_id, name) VALUES (${created.buildingId}, 'Секция 1') RETURNING id`;
+  const [sec] = await sql`
+    INSERT INTO public.sections (building_id, name, code, created_at, updated_at)
+    VALUES (${created.buildingId}, 'Секция 1', ${`S1-${runId}`}, ${nowIso}, ${nowIso})
+    RETURNING id
+  `;
   created.sectionId = Number(sec.id);
-  const [flr] = await sql`INSERT INTO public.floors (section_id, floor_number, name) VALUES (${created.sectionId}, 2, '2 этаж') RETURNING id`;
+  const [flr] = await sql`
+    INSERT INTO public.floors (section_id, floor_number, name, created_at, updated_at)
+    VALUES (${created.sectionId}, 2, '2 этаж', ${nowIso}, ${nowIso})
+    RETURNING id
+  `;
   created.floorId = Number(flr.id);
   const [unit] = await sql`
-    INSERT INTO public.units (building_id, floor_id, unit_number, unit_kind, floor, rooms, area_sqm, area_m2_x100, price_per_m2_minor, status)
-    VALUES (${created.buildingId}, ${created.floorId}, ${`U-${runId}`}, 'APARTMENT', 2, 2, 62.5, 6250, 800000, 'SOLD')
+    INSERT INTO public.units (floor_id, unit_number, rooms, area_m2_x100, price_per_m2_minor, status, created_at, updated_at)
+    VALUES (${created.floorId}, ${`U-${runId}`}, 2, 6250, 800000, 'SOLD', ${nowIso}, ${nowIso})
     RETURNING id
   `;
   created.unitId = Number(unit.id);
 
+  await sql`
+    INSERT INTO public.crm_roles (code, name, is_system)
+    VALUES ('ADMIN', 'Admin', true), ('SALES_MANAGER', 'Sales Manager', true)
+    ON CONFLICT (code) DO NOTHING
+  `;
+  const passwordHash = '$2b$10$r094csyntheticplaceholderhash0000000000000000000000000';
   const [adm] = await sql`
-    INSERT INTO public.users (name, email, role, is_active, all_projects_access)
-    VALUES (${`R09_4C_Adm_${runId}`}, ${`r09_4c_adm_${runId}@test.local`}, 'ADMIN', 1, true)
+    INSERT INTO public.users (name, email, password_hash, role, is_active, all_projects_access, created_at, updated_at)
+    VALUES (${`R09_4C_Adm_${runId}`}, ${`r09_4c_adm_${runId}@test.local`}, ${passwordHash}, 'ADMIN', 1, true, ${nowIso}, ${nowIso})
     RETURNING id
   `;
   const [mgr] = await sql`
-    INSERT INTO public.users (name, email, role, is_active, is_sales_rep, all_projects_access)
-    VALUES (${`R09_4C_Mgr_${runId}`}, ${`r09_4c_mgr_${runId}@test.local`}, 'SALES_MANAGER', 1, true, false)
+    INSERT INTO public.users (name, email, password_hash, role, is_active, is_sales_rep, all_projects_access, created_at, updated_at)
+    VALUES (${`R09_4C_Mgr_${runId}`}, ${`r09_4c_mgr_${runId}@test.local`}, ${passwordHash}, 'SALES_MANAGER', 1, true, false, ${nowIso}, ${nowIso})
     RETURNING id
   `;
   created.userIds.push(Number(adm.id), Number(mgr.id));
@@ -180,37 +203,64 @@ try {
   `;
 
   const [lSigned] = await sql`
-    INSERT INTO public.leads (full_name, phone, status, stage, interested_project_id, responsible_user_id, contact_id)
-    VALUES (${`R09_4C_Signed_${runId}`}, '+992996000001', 'WON', 'SIGNED', ${created.projectId}, ${mgr.id}, ${cActive.id})
+    INSERT INTO public.leads (full_name, phone, status, stage, interested_project_id, responsible_user_id, contact_id, created_at, updated_at)
+    VALUES (${`R09_4C_Signed_${runId}`}, '+992996000001', 'WON', 'SIGNED', ${created.projectId}, ${mgr.id}, ${cActive.id}, ${nowIso}, ${nowIso})
     RETURNING id
   `;
   const [lLegacyWon] = await sql`
-    INSERT INTO public.leads (full_name, phone, status, stage, interested_project_id, responsible_user_id)
-    VALUES (${`R09_4C_LegacyWon_${runId}`}, '+992996000002', 'WON', 'CONTRACT_PREP', ${created.projectId}, ${mgr.id})
+    INSERT INTO public.leads (full_name, phone, status, stage, interested_project_id, responsible_user_id, created_at, updated_at)
+    VALUES (${`R09_4C_LegacyWon_${runId}`}, '+992996000002', 'WON', 'CONTRACT_PREP', ${created.projectId}, ${mgr.id}, ${nowIso}, ${nowIso})
     RETURNING id
   `;
   const [lActive] = await sql`
-    INSERT INTO public.leads (full_name, phone, status, stage, interested_project_id, responsible_user_id)
-    VALUES (${`R09_4C_ActiveLead_${runId}`}, '+992996000003', 'IN_PROGRESS', 'IN_PROGRESS', ${created.projectId}, ${mgr.id})
+    INSERT INTO public.leads (full_name, phone, status, stage, interested_project_id, responsible_user_id, created_at, updated_at)
+    VALUES (${`R09_4C_ActiveLead_${runId}`}, '+992996000003', 'IN_PROGRESS', 'IN_PROGRESS', ${created.projectId}, ${mgr.id}, ${nowIso}, ${nowIso})
     RETURNING id
   `;
   created.leadIds.push(Number(lSigned.id), Number(lLegacyWon.id), Number(lActive.id));
 
   const today = new Date().toISOString().slice(0, 10);
   const [deal] = await sql`
-    INSERT INTO public.deals (contract_number, lead_id, unit_id, responsible_user_id, status, payment_type, currency, base_price_minor, final_price_minor, deal_date, signed_at)
-    VALUES (${`R094C-${runId}`}, ${lSigned.id}, ${created.unitId}, ${mgr.id}, 'SIGNED', 'INSTALLMENT', 'TJS', 50000000, 50000000, ${today}, ${new Date().toISOString()})
+    INSERT INTO public.deals (
+      contract_number, lead_id, unit_id, responsible_user_id, status, payment_type, currency,
+      base_price_minor, discount_minor, final_price_minor, down_payment_minor, installment_months,
+      deal_date, signed_at, created_at, updated_at
+    )
+    VALUES (
+      ${`R094C-${runId}`}, ${lSigned.id}, ${created.unitId}, ${mgr.id}, 'SIGNED', 'INSTALLMENT', 'TJS',
+      50000000, 0, 50000000, 10000000, 2,
+      ${today}, ${nowIso}, ${nowIso}, ${nowIso}
+    )
     RETURNING id
   `;
   created.dealId = Number(deal.id);
 
-  await sql`
-    INSERT INTO public.deal_payment_schedules (deal_id, payment_number, due_date, amount_minor, paid_amount_minor, status)
-    VALUES (${created.dealId}, 1, ${today}, 25000000, 25000000, 'PAID')
+  const [sched] = await sql`
+    INSERT INTO public.deal_payment_schedules (deal_id, payment_number, due_date, amount_minor, paid_amount_minor, status, created_at, updated_at)
+    VALUES (${created.dealId}, 1, ${today}, 25000000, 25000000, 'PAID', ${nowIso}, ${nowIso})
+    RETURNING id
   `;
+  const [desk] = await sql`
+    INSERT INTO public.dictionaries (type, name, code, is_active)
+    VALUES ('CASH_DESK', ${`R09_4C_Desk_${runId}`}, ${`R4CD_${runId}`}, true)
+    RETURNING id
+  `;
+  created.dictionaryId = desk.id;
+  const vgUuid = '9dc0e06d-5e0b-4bad-8bb7-83161d7a70a2';
+  let cashDeskId = desk.id;
+  if (created.projectId === 4) {
+    const [existingVg] = await sql`SELECT id FROM public.dictionaries WHERE id = ${vgUuid}::uuid`;
+    cashDeskId = existingVg ? existingVg.id : desk.id;
+  }
   await sql`
-    INSERT INTO public.payments (deal_id, amount_minor, currency, status, payment_date)
-    VALUES (${created.dealId}, 25000000, 'TJS', 'POSTED', ${today})
+    INSERT INTO public.payments (
+      deal_id, schedule_id, amount_minor, currency, payment_date, method, status,
+      created_by_user_id, cash_desk_id, operation_type, settlement_method, reference, created_at
+    )
+    VALUES (
+      ${created.dealId}, ${sched.id}, 25000000, 'TJS', ${today}, 'CASH', 'ACTIVE',
+      ${adm.id}, ${cashDeskId}, 'INCOME', 'CASH', ${`R4C-REF-${runId}`}, ${nowIso}
+    )
   `;
 
   const [exactTask] = await sql`
@@ -362,7 +412,7 @@ try {
   oldProc = null;
 
   // 5. Re-upgrade to current `feat/crm-sales-completion`
-  execSync('node server/src/scripts/init-r09-4a-staging.mjs', { stdio: 'pipe', env: { ...process.env, TEST_DATABASE_URL: dbUrl, TEST_SUPABASE_URL: pgrstUrl } });
+  execSync(`node "${path.join(serverRoot, 'src/scripts/init-r09-4a-staging.mjs')}"`, { stdio: 'pipe', env: { ...process.env, TEST_DATABASE_URL: dbUrl, TEST_SUPABASE_URL: pgrstUrl } });
 
   process.env.NODE_ENV = 'test';
   process.env.JWT_SECRET = jwtSecret;
@@ -412,7 +462,12 @@ try {
     headers: { apikey: anonKey, Authorization: `Bearer ${anonKey}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ p_worker_id: 'r094c1', p_batch_size: 1 })
   });
-  assert.ok([401, 403].includes(anonDeny.status));
+  const anonDenyBody = await anonDeny.json().catch(() => null);
+  assert.ok([401, 403, 404].includes(anonDeny.status), `Expected 401/403/404 from PostgREST for anon RPC, got ${anonDeny.status}`);
+  const [anonPriv] = await sql`
+    SELECT has_function_privilege('anon', 'public.fn_claim_outbox_batch(text, integer, integer, boolean)', 'EXECUTE') AS can_exec
+  `;
+  assert.equal(anonPriv.can_exec, false, 'anon must NOT have EXECUTE on fn_claim_outbox_batch');
 
   console.log(JSON.stringify({
     status: 'PASS',
@@ -460,6 +515,7 @@ try {
     await runClean('del_upa', () => sql`DELETE FROM public.user_project_access WHERE user_id = ANY(${created.userIds})`);
     await runClean('del_users', () => sql`DELETE FROM public.users WHERE id = ANY(${created.userIds})`);
   }
+  if (created.dictionaryId) await runClean('del_dict', () => sql`DELETE FROM public.dictionaries WHERE id = ${created.dictionaryId}`);
   if (created.projectId) await runClean('del_proj', () => sql`DELETE FROM public.projects WHERE id = ${created.projectId}`);
   await sql.end({ timeout: 5 }).catch((e) => cleanupErrors.push(`sql_end: ${e.message}`));
   if (cleanupErrors.length > 0) {
