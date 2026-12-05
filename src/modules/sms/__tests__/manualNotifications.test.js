@@ -1,8 +1,134 @@
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
-import { expect, it } from 'vitest';
-import { canAccessManualProject } from '../manualNotifications.controller.js';
+import { expect, it, vi } from 'vitest';
+import { getServiceDB } from '../../../db/connection.js';
+import { checkPermission } from '../../../middleware/auth.middleware.js';
+import { canAccessManualProject, confirmManualNotification, listManualNotifications } from '../manualNotifications.controller.js';
 import { normalizePhoneNumber } from '../../../utils/phoneNormalizer.js';
+
+vi.mock(import('../../../db/connection.js'), async importOriginal => ({
+  ...await importOriginal(),
+  getServiceDB: vi.fn()
+}));
+
+const operation = '00000000-0000-4000-8000-000000000001';
+const employee = { id: 5, role: 'SALES_MANAGER', permissions: ['sms.send', 'sms.project.7'] };
+
+function journalFixture(rows) {
+  const insert = vi.fn(row => {
+    // These two unique constraints are also exercised below against the actual migration.
+    if (rows.some(r => r.operation_id === row.operation_id || r.parent_id === row.parent_id)) {
+      return { error: { code: '23505' } };
+    }
+    const data = { ...row, id: Math.max(...rows.map(r => r.id)) + 1 };
+    rows.push(data);
+    return { data };
+  });
+  const from = vi.fn(() => {
+    let selected = [...rows];
+    const query = {
+      select: () => query,
+      eq: (key, value) => { selected = selected.filter(row => row[key] === value); return query; },
+      in: (key, values) => {
+        selected = selected.filter(row => values.some(value => String(row[key]) === String(value)));
+        return query;
+      },
+      not: key => { selected = selected.filter(row => row[key] !== null); return query; },
+      order: key => { selected.sort((a, b) => b[key] - a[key]); return query; },
+      limit: size => { selected = selected.slice(0, size); return query; },
+      maybeSingle: async () => ({ data: selected[0] ?? null }),
+      insert: row => ({ select: () => ({ single: async () => insert(row) }) }),
+      then: resolve => resolve({ data: selected })
+    };
+    return query;
+  });
+  getServiceDB.mockReturnValue({ from });
+  return { from, insert };
+}
+
+function original(id, projectId = 7, clientId = 4) {
+  return {
+    id, project_id: projectId, client_id: clientId, created_by: employee.id,
+    channel: 'TELEGRAM', language: 'tj', phone: '+79000000000', message: 'Салом',
+    status: 'LINK_REQUESTED', parent_id: null
+  };
+}
+
+async function call(endpoint, permission, request) {
+  const req = {
+    method: permission === 'sms.history' ? 'GET' : 'POST',
+    user: employee, ...request
+  };
+  const res = { set: vi.fn(), json: vi.fn() };
+  const next = vi.fn();
+  checkPermission(permission)(req, res, next);
+  if (!next.mock.lastCall?.[0]) await endpoint(req, res, next);
+  return next.mock.lastCall?.[0] || res.json.mock.lastCall?.[0]?.data;
+}
+
+it('returns the latest 100 of 103 authorized originals with matching late confirmations', async () => {
+  const originals = Array.from({ length: 103 }, (_, index) => original(index + 1));
+  const confirmation = (parent, id, overrides = {}) => ({
+    ...parent, id, parent_id: parent.id, status: 'MANUALLY_CONFIRMED', ...overrides
+  });
+  const late = confirmation(originals[3], 250);
+  journalFixture([
+    ...originals, original(201, 8), original(202, 7, 44), original(203, null),
+    late, confirmation(originals[2], 251), confirmation(originals[4], 252, { client_id: 44 }),
+    confirmation(originals[5], 253, { project_id: 8 }),
+    confirmation(originals[6], 254, { created_by: 6 })
+  ]);
+
+  const rows = await call(listManualNotifications, 'sms.history', { query: { clientId: '4' } });
+  expect(rows.map(row => row.id)).toEqual([250, ...originals.slice(3).reverse().map(row => row.id)]);
+  expect(rows.find(row => row.parent_id === 4)).toEqual(late);
+});
+
+it('enforces author and project before a write, and returns the same confirmation on retries', async () => {
+  const parent = original(4);
+  const { insert } = journalFixture([parent]);
+  const confirm = (user, operationId = operation) => call(confirmManualNotification, 'sms.send', {
+    params: { id: '4' }, body: { operationId }, user
+  });
+
+  expect(await confirm({ ...employee, id: 6 })).toMatchObject({ statusCode: 404 });
+  expect(await confirm({ ...employee, permissions: ['sms.send', 'sms.project.8'] })).toMatchObject({ statusCode: 403 });
+  expect(insert).not.toHaveBeenCalled();
+
+  const confirmed = await confirm(employee);
+  expect(confirmed).toMatchObject({ status: 'MANUALLY_CONFIRMED', parent_id: 4, created_by: employee.id });
+  const newOperation = '00000000-0000-4000-8000-000000000002';
+  expect(await confirm(employee)).toEqual(confirmed);
+  expect(await confirm(employee, newOperation)).toEqual(confirmed);
+  const rows = await call(listManualNotifications, 'sms.history', { query: { clientId: '4' } });
+  expect(rows).toEqual([confirmed, parent]);
+});
+
+it.each([
+  ['ADMIN', undefined, [], [2, 1]],
+  ['DIRECTOR', [8], [], [2]],
+  ['FINANCE_MANAGER', [7], ['sms.history'], [1]],
+  ['FINANCE_MANAGER', [7], [], null],
+  ['SALES_MANAGER', [8], ['sms.send', 'sms.project.7'], [2]],
+  ['SALES_MANAGER', [], ['sms.send'], []]
+])('applies SMS permission and project scope for %s (%j)', async (role, assigned_project_ids, permissions, ids) => {
+  journalFixture([original(1), original(2, 8)]);
+  const rows = await call(listManualNotifications, 'sms.history', {
+    user: { role, assigned_project_ids, permissions }, query: { clientId: '4' }
+  });
+  if (ids === null) expect(rows).toMatchObject({ statusCode: 403 });
+  else expect(rows.map(row => row.id)).toEqual(ids);
+});
+
+it('does not permit a history-only employee to confirm', async () => {
+  const { from } = journalFixture([original(4)]);
+  const result = await call(confirmManualNotification, 'sms.send', {
+    user: { ...employee, permissions: ['sms.history', 'sms.project.7'] },
+    params: { id: '4' }, body: { operationId: operation }
+  });
+  expect(result).toMatchObject({ statusCode: 403 });
+  expect(from).not.toHaveBeenCalled();
+});
 
 it('requires an explicit project grant for a staff member', () => {
   const employee = { role: 'SALES_MANAGER', permissions: ['sms.send', 'sms.project.7'] };
