@@ -60,4 +60,16 @@ describe('Direct authenticated routes and real permission matrix',()=>{
   const r=await request(app).get(path+'/22222/999/messages').set('x-role','ADMIN').set('x-grants','leads.view');
   expect(r.status).toBe(404);expect(mocks.messages).not.toHaveBeenCalled();
  });
+ it('blocks external send with 503 INSTAGRAM_LIVE_SEND_DISABLED and 0 provider calls by default',async()=>{
+  const prevSend=process.env.INSTAGRAM_LIVE_SEND_ENABLED;
+  delete process.env.INSTAGRAM_LIVE_SEND_ENABLED;
+  try{
+   const r=await request(app).post('/api/integrations/instagram/send/17841447499018452/999').set('x-role','ADMIN').set('x-grants','leads.view,leads.manage').send({text:'hi',idempotency_key:'r09_6_1_router_block'});
+   expect(r.status).toBe(503);
+   expect(r.body.code).toBe('INSTAGRAM_LIVE_SEND_DISABLED');
+   expect(mocks.send).not.toHaveBeenCalled();
+  }finally{
+   if(prevSend!==undefined)process.env.INSTAGRAM_LIVE_SEND_ENABLED=prevSend;
+  }
+ });
 });

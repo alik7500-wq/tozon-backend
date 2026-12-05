@@ -79,6 +79,8 @@ async function tryRecoverSavedHistory(operation, accountId, contactId) {
   }
 }
 
+export const liveInstagramSendEnabled = () => process.env.INSTAGRAM_LIVE_SEND_ENABLED === 'true';
+
 export async function executeIdempotentInstagramSend({
   actorUserId,
   accountId,
@@ -87,6 +89,9 @@ export async function executeIdempotentInstagramSend({
   idempotencyKey,
   client
 }) {
+  if (!liveInstagramSendEnabled()) {
+    throw new InboxError('INSTAGRAM_LIVE_SEND_DISABLED', 503);
+  }
   if (typeof text !== 'string' || !text.trim() || text.length > 1000) {
     throw new InboxError('INVALID_MESSAGE', 400);
   }

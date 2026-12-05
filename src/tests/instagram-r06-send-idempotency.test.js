@@ -187,6 +187,7 @@ describe('R06: Durable Instagram Send Idempotency, Concurrent Claim, Unknown Sta
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    process.env.INSTAGRAM_LIVE_SEND_ENABLED = 'true';
     mockClient.send.mockReset();
     mockClient.send.mockImplementation(async (contactId) => ({ messageId: `mid_${contactId}_1` }));
     state.liveEnabled = false;
@@ -198,9 +199,40 @@ describe('R06: Durable Instagram Send Idempotency, Concurrent Claim, Unknown Sta
         (2, 'Manager A', 'mgra@tozon.crm', 'SALES_MANAGER', '["access.v2","leads.view","leads.manage"]'::jsonb, 1, false),
         (3, 'Manager B', 'mgrb@tozon.crm', 'SALES_MANAGER', '["access.v2","leads.view","leads.manage"]'::jsonb, 1, false);
       INSERT INTO public.user_project_access (user_id, project_id, can_view) VALUES (2, 1, true), (3, 1, true);
-      INSERT INTO public.leads (id, full_name, responsible_user_id, interested_project_id) VALUES (10, 'Client 42', 2, 1), (11, 'Client 43', 2, 1);
-      INSERT INTO public.instagram_threads (instagram_account_id, contact_id, lead_id) VALUES ('11111', '42', 10), ('11111', '43', 11);
+      INSERT INTO public.leads (id, full_name, responsible_user_id, interested_project_id) VALUES (10, 'Client 42', 2, 1), (11, 'Client 43', 2, 1), (12, 'Client 44', 3, 1);
+      INSERT INTO public.instagram_threads (instagram_account_id, contact_id, lead_id) VALUES ('11111', '42', 10), ('11111', '43', 11), ('11111', '44', 12);
     `);
+  });
+
+  it('blocks external send with 503 INSTAGRAM_LIVE_SEND_DISABLED and 0 Meta calls when INSTAGRAM_LIVE_SEND_ENABLED is false even if sync/inbox are true', async () => {
+    const prevSend = process.env.INSTAGRAM_LIVE_SEND_ENABLED;
+    const prevInbox = process.env.INSTAGRAM_LIVE_INBOX_ENABLED;
+    const prevSync = process.env.INSTAGRAM_LIVE_SYNC_ENABLED;
+    delete process.env.INSTAGRAM_LIVE_SEND_ENABLED;
+    process.env.INSTAGRAM_LIVE_INBOX_ENABLED = 'true';
+    process.env.INSTAGRAM_LIVE_SYNC_ENABLED = 'true';
+    try {
+      const app = createApp();
+      const token = tokenFor(3);
+      const res = await request(app)
+        .post('/api/integrations/instagram/send/11111/44')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ text: 'Blocked live send', idempotency_key: 'r09_6_1_blocked_send_1' });
+
+      expect(res.status).toBe(503);
+      expect(res.body.code).toBe('INSTAGRAM_LIVE_SEND_DISABLED');
+      expect(mockClient.send).not.toHaveBeenCalled();
+
+      const ops = await state.db.query('SELECT id FROM public.crm_instagram_send_operations');
+      expect(ops.rows).toHaveLength(0);
+    } finally {
+      if (prevSend === undefined) delete process.env.INSTAGRAM_LIVE_SEND_ENABLED;
+      else process.env.INSTAGRAM_LIVE_SEND_ENABLED = prevSend;
+      if (prevInbox === undefined) delete process.env.INSTAGRAM_LIVE_INBOX_ENABLED;
+      else process.env.INSTAGRAM_LIVE_INBOX_ENABLED = prevInbox;
+      if (prevSync === undefined) delete process.env.INSTAGRAM_LIVE_SYNC_ENABLED;
+      else process.env.INSTAGRAM_LIVE_SYNC_ENABLED = prevSync;
+    }
   });
 
   it('prevents duplicate external send on two concurrent HTTP requests with the same idempotency_key', async () => {

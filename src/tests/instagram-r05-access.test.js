@@ -226,6 +226,7 @@ describe('R05: SALES_MANAGER access to Instagram Inbox through real protect + se
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    process.env.INSTAGRAM_LIVE_SEND_ENABLED = 'true';
     await state.db.exec(`
       TRUNCATE public.instagram_threads, public.user_project_access, public.leads, public.projects, public.users RESTART IDENTITY CASCADE;
       INSERT INTO public.projects (id, name) VALUES (1, 'Project 1'), (2, 'Project 2');
