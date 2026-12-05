@@ -22,8 +22,8 @@ export class DealsRepository {
         floors ( floor_number, name, sections ( id, name, buildings ( id, name, projects ( id, name, developer_name, currency ) ) ) )
       ),
       users!responsible_user_id ( name ),
-      payments ( amount_minor, status ),
-      deal_payment_schedules ( due_date, amount_minor, paid_amount_minor, status )
+      payments ( id, payment_date, created_at, amount_minor, status ),
+      deal_payment_schedules ( id, due_date, amount_minor, paid_amount_minor, status )
     `).order('created_at', { ascending: false });
 
     if (filters.status && filters.status !== 'ALL') {
@@ -92,9 +92,10 @@ export class DealsRepository {
       const paidPercent = deal.final_price_minor > 0 ? Number(((paidAmountMinor / deal.final_price_minor) * 100).toFixed(2)) : 0;
       const isOverdue = deal.status === 'RESERVED' && deal.reservation_expires_at && deal.reservation_expires_at < today;
 
-      // Authoritative overdue calculation based on due_date < today
+      // Use the same payment allocation as deal details and SMS templates.
       const rawSchedules = deal.deal_payment_schedules || [];
-      const overdueSchedules = rawSchedules.filter((s) => {
+      const { schedules } = allocatePaymentsFIFO(rawSchedules, activePayments, deal.down_payment_minor || 0, today);
+      const overdueSchedules = schedules.filter((s) => {
         const planned = s.amount_minor || 0;
         const paid = s.paid_amount_minor || 0;
         return s.due_date < today && planned - paid > 0;
