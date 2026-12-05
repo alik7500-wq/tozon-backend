@@ -242,10 +242,38 @@ try {
   `;
   const perfBeforeManual = await apiCall(`/api/leads/performance?projectId=${p1.id}&managerId=${m1.id}`, admHeaders);
   assert.equal(perfBeforeManual.status, 200);
-  const m1RowBefore = (perfBeforeManual.data?.data?.managers || [])
-    .find((r) => Number(r.id) === Number(m1.id));
-  const respSampleBefore = Number(m1RowBefore?.kpi?.firstResponseSampleSize ?? 0);
-  assert.equal(respSampleBefore, 0, `A39: automated task/system note must NOT count as first response (got ${respSampleBefore})`);
+  const m1RowBefore = (perfBeforeManual.data?.data?.managers || []).find((r) => Number(r.id) === Number(m1.id));
+  assert.ok(m1RowBefore, `A39: manager row for M1 (${m1.id}) must exist in performance.managers`);
+  assert.ok(m1RowBefore.kpi && Object.prototype.hasOwnProperty.call(m1RowBefore.kpi, 'firstResponseCount'), 'A39: kpi.firstResponseCount field must be present');
+  assert.ok(typeof m1RowBefore.kpi.firstResponseCount === 'number' && Number.isFinite(m1RowBefore.kpi.firstResponseCount), 'A39: kpi.firstResponseCount must be a finite number');
+  const firstResponseCountBefore = m1RowBefore.kpi.firstResponseCount;
+  assert.equal(firstResponseCountBefore, 0, `A39: automated task/system note must NOT count as first response (got ${firstResponseCountBefore})`);
+
+  // Add confirmed human communication by M1 via real API
+  const commRes = await apiCall(`/api/leads/${a39Lead.id}/communications`, m1Headers, 'POST', {
+    channel: 'PHONE',
+    direction: 'OUTBOUND',
+    event_type: 'CONNECTED_CALL',
+    outcome: 'CONNECTED',
+    notes: 'R09.5.2 confirmed human response by M1'
+  });
+  assert.equal(commRes.status, 200, `A39: POST /api/leads/:id/communications failed: ${JSON.stringify(commRes.data)}`);
+
+  const perfAfterManual = await apiCall(`/api/leads/performance?projectId=${p1.id}&managerId=${m1.id}`, admHeaders);
+  assert.equal(perfAfterManual.status, 200);
+  const m1RowAfter = (perfAfterManual.data?.data?.managers || []).find((r) => Number(r.id) === Number(m1.id));
+  assert.ok(m1RowAfter, `A39: manager row for M1 (${m1.id}) must exist after human communication`);
+  assert.ok(m1RowAfter.kpi && Object.prototype.hasOwnProperty.call(m1RowAfter.kpi, 'firstResponseCount'), 'A39: kpi.firstResponseCount field must be present after human communication');
+  assert.ok(typeof m1RowAfter.kpi.firstResponseCount === 'number' && Number.isFinite(m1RowAfter.kpi.firstResponseCount), 'A39: kpi.firstResponseCount must be a finite number after human communication');
+  const firstResponseCountAfter = m1RowAfter.kpi.firstResponseCount;
+  assert.equal(firstResponseCountAfter, 1, `A39: confirmed human communication by M1 must set firstResponseCount = 1 (got ${firstResponseCountAfter})`);
+
+  const perfAllAfterManual = await apiCall(`/api/leads/performance?projectId=${p1.id}`, admHeaders);
+  assert.equal(perfAllAfterManual.status, 200);
+  const m1bRowAfter = (perfAllAfterManual.data?.data?.managers || []).find((r) => Number(r.id) === Number(m1b.id));
+  assert.ok(m1bRowAfter && typeof m1bRowAfter.kpi?.firstResponseCount === 'number', 'A39: manager row for M1B must exist with numeric firstResponseCount');
+  const otherManagerFirstResponseCountAfter = m1bRowAfter.kpi.firstResponseCount;
+  assert.equal(otherManagerFirstResponseCountAfter, 0, `A39: human response by M1 must NOT be attributed to M1B (got ${otherManagerFirstResponseCountAfter})`);
 
   // --- A41: Historical seller preserved in deals & performance analytics after lead reassignment ---
   const a41LeadRes = await apiCall('/api/leads', admHeaders, 'POST', {
@@ -393,7 +421,14 @@ try {
     scenarios: {
       A06_crossProjectContactAndIsolation: 'PASS',
       A07_namesakesSeparateContacts: 'PASS',
-      A39_autoActionsExcludedFromFirstResponse: 'PASS',
+      A39_autoActionsExcludedFromFirstResponse: {
+        status: 'PASS',
+        managerId: Number(m1.id),
+        otherManagerId: Number(m1b.id),
+        firstResponseCountBefore,
+        firstResponseCountAfter,
+        otherManagerFirstResponseCountAfter
+      },
       A41_historicalSellerPreservedAfterReassign: 'PASS',
       A43_kpiDrilldownExcelConvergence: {
         status: 'PASS',

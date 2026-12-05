@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.5.1` — Закрытие оставшихся проверок (`A06/A07`, `A39`, `A41`, `A43`, `A50`) и исправление эксплуатационного пакета
-- **Статус:** **`DONE`** — на едином staging `PostgreSQL 17.6` пройдены все 6 оставшихся сценариев ([r09_5_1_remaining_pg_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_5_1_remaining_pg_result.json)), исправлены флаги (`is_enabled`, оба выключателя пула, обязательный `nginx` + изоляция `261018ef`), уточнено происхождение браузерного JSON и добавлены SHA в [verify-r09-4d-browser-load.mjs](file:///d:/tozon-crm/server/src/scripts/verify-r09-4d-browser-load.mjs); live `A02`/`A49` остаются `BLOCKED` — см. [R09_5_RELEASE_READINESS_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_5_RELEASE_READINESS_REPORT.md)
+- **ID задачи:** `R09.5.2` — Устранение ложноположительной проверки `A39` (`kpi.firstResponseCount`) и повторный прогон на едином `PostgreSQL 17.6`
+- **Статус:** **`DONE`** — [verify-r09-5-1-remaining-pg.mjs](file:///d:/tozon-crm/server/src/scripts/verify-r09-5-1-remaining-pg.mjs) переведён на явную проверку `kpi.firstResponseCount` (без `?? 0`): `0` на автозадаче/системной заметке, `1` после подтверждённой коммуникации `CONNECTED_CALL` с `actor_user_id` M1 (`0` у M1B), остальные сценарии (`A06/A07`, `A41`, `A43`, `A50`) повторно `PASS` ([r09_5_1_remaining_pg_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_5_1_remaining_pg_result.json)), очистка `0` строк; live `A02`/`A49` — `BLOCKED`.
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (база `04cd0f9c64329a3296f26e5739639c8aa74063cd`)
   - `alik7500-wq/tozon-crm`: `a00` (`34870040106d21a26a7b5c03bb62190c31fe0381`)

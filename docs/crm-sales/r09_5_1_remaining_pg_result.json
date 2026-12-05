@@ -1,10 +1,17 @@
 {
   "status": "PASS",
-  "runId": "883453f6",
+  "runId": "908668b8",
   "scenarios": {
     "A06_crossProjectContactAndIsolation": "PASS",
     "A07_namesakesSeparateContacts": "PASS",
-    "A39_autoActionsExcludedFromFirstResponse": "PASS",
+    "A39_autoActionsExcludedFromFirstResponse": {
+      "status": "PASS",
+      "managerId": 6,
+      "otherManagerId": 8,
+      "firstResponseCountBefore": 0,
+      "firstResponseCountAfter": 1,
+      "otherManagerFirstResponseCountAfter": 0
+    },
     "A41_historicalSellerPreservedAfterReassign": "PASS",
     "A43_kpiDrilldownExcelConvergence": {
       "status": "PASS",
@@ -17,7 +24,7 @@
     },
     "A50_dealsSchedulesPaymentsCashDesksGuards": {
       "status": "PASS",
-      "dealId": 5,
+      "dealId": 1,
       "schedulesCount": 4,
       "paymentAmountMinor": 10000000,
       "doubleSaleRejectedStatus": 409,
