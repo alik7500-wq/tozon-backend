@@ -1,0 +1,55 @@
+import {it,expect,beforeEach,afterEach} from 'vitest';
+import {PGlite} from '@electric-sql/pglite';
+import {readFileSync,readdirSync} from 'node:fs';
+import {COST_ORDER,costImportSQL} from './company-project-cost-import.mjs';
+import {TEST_IMPORT_REF} from './company-project-catalog-import.mjs';
+let db;
+const batch='00000000-0000-4000-8000-000000000036';
+beforeEach(async()=>{
+ db=new PGlite();
+ await db.exec(`SET TIME ZONE 'UTC';CREATE ROLE anon;CREATE ROLE authenticated;CREATE ROLE service_role;CREATE SCHEMA tozon_import;CREATE SCHEMA tozon_internal;
+ CREATE TABLE tozon_import.batches(id uuid PRIMARY KEY,source_ref text,snapshot_at timestamptz,description text);
+ CREATE TABLE tozon_import.rows(batch_id uuid,table_name text,source_id text,target_id text,payload_hash text,PRIMARY KEY(batch_id,table_name,source_id),UNIQUE(table_name,target_id));
+ CREATE TABLE cost_building_bases(building_id integer PRIMARY KEY,sellable_area_m2 numeric);
+ CREATE TABLE cost_expense_allocations(expense_id integer PRIMARY KEY,mode text,shares jsonb);
+ CREATE TABLE cost_material_usages(id uuid PRIMARY KEY,building_id integer,amount numeric);
+ CREATE TABLE cost_material_payment_links(id uuid PRIMARY KEY,expense_id integer,paid_amount numeric);
+ CREATE TABLE cost_audit(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,entity text,entity_id integer NOT NULL,before_data jsonb,after_data jsonb);
+ CREATE TABLE cost_material_audit(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,entity text,entity_id uuid NOT NULL,before_data jsonb,after_data jsonb);
+ CREATE TABLE payments(id integer PRIMARY KEY,amount_minor bigint);CREATE TABLE expenses(id integer PRIMARY KEY,amount_minor bigint);INSERT INTO expenses VALUES(7,100);
+ CREATE TABLE construction_settings(id integer,start_date date);INSERT INTO construction_settings VALUES(1,'2026-10-29');
+ CREATE TABLE tozon_internal.customer_pko_counter(id integer PRIMARY KEY,last_number bigint);INSERT INTO tozon_internal.customer_pko_counter VALUES(1,1);
+ CREATE TABLE sms_events(id integer);CREATE TABLE sms_messages(id integer);CREATE TABLE tasks(id integer);CREATE TABLE user_notifications(id integer);`);
+ for(const name of ['construction_warehouses','construction_materials','construction_documents','construction_stock_entries','construction_settlement_entries','construction_price_corrections','construction_expense_settlement_audit'])await db.exec(`CREATE TABLE ${name}(id text PRIMARY KEY)`);
+ await db.exec('CREATE TABLE construction_report_receipts(receipt_id text PRIMARY KEY)');
+ const cash=readFileSync('supabase/migrations/'+readdirSync('supabase/migrations').find(n=>n.endsWith('_company_project_legacy_cash_import.sql')),'utf8');await db.exec(cash.match(/CREATE FUNCTION tozon_internal\.is_verified_cash_import[\s\S]*?END \$guard\$;/)[0]);
+ await db.exec('REVOKE ALL ON FUNCTION tozon_internal.is_verified_cash_import(jsonb) FROM PUBLIC;GRANT EXECUTE ON FUNCTION tozon_internal.is_verified_cash_import(jsonb) TO service_role');
+ const migration=readdirSync('supabase/migrations').find(n=>n.endsWith('_company_project_legacy_cost_import.sql'));await db.exec(readFileSync('supabase/migrations/'+migration,'utf8'));
+});
+afterEach(async()=>db.close());
+const owner=async()=>{await db.query("INSERT INTO tozon_import.batches(id,source_ref) VALUES($1,'yeslzrrcwgcqfxhgbrqk')",[batch]);await db.query("SELECT set_config('tozon.import_batch',$1,false)",[batch]);};
+it('preserves FK primary keys, allocation weights, original audit snapshots and missing-entity provenance without changing expenses',async()=>{
+ const protectedHashes=(await db.query("SELECT 'expenses' table_name,id::text id,md5(to_jsonb(r)::text) hash FROM expenses r")).rows;
+ const rows={cost_building_bases:[{building_id:1001,sellable_area_m2:123.45}],cost_expense_allocations:[{expense_id:7,mode:'SHARED',shares:[{building_id:1001,weight:2},{building_id:1002,weight:1}]}],cost_audit:[{id:1001,entity:'ALLOCATION',entity_id:null,source_entity_id:99,before_data:null,after_data:{expense_id:99,shares:[{building_id:3,weight:2}]}}]};
+ const tables=COST_ORDER.map(table_name=>{const payload=rows[table_name]||[],pk_column=table_name==='cost_building_bases'?'building_id':table_name==='cost_expense_allocations'?'expense_id':'id';return {table_name,rows:payload.length,pk_column,keys:payload.map(r=>({source_id:String(r[pk_column]),target_id:String(r[pk_column])})),columns:payload.length?Object.keys(payload[0]):[pk_column],payload_b64:Buffer.from(JSON.stringify(payload)).toString('base64')};});
+ await db.exec(costImportSQL({targetRef:TEST_IMPORT_REF,batchId:batch,snapshotAt:'2026-11-26T18:52:38Z',tables,baseline:[],parentMap:[],protectedHashes}));
+ expect((await db.query('SELECT expense_id,shares FROM cost_expense_allocations')).rows[0]).toEqual({expense_id:7,shares:rows.cost_expense_allocations[0].shares});
+ expect((await db.query('SELECT entity_id,source_entity_id,after_data FROM cost_audit')).rows[0]).toEqual({entity_id:null,source_entity_id:99,after_data:rows.cost_audit[0].after_data});
+ await db.exec("INSERT INTO cost_audit(entity,entity_id) VALUES('ALLOCATION',7)");expect((await db.query('SELECT max(id) id FROM cost_audit')).rows[0].id).toBe(1002);
+ expect((await db.query('SELECT amount_minor FROM expenses WHERE id=7')).rows[0].amount_minor).toBe(100);
+});
+it('rejects source forgery by service role while retaining native writes',async()=>{
+ await owner();await db.exec('GRANT USAGE ON SCHEMA public,tozon_internal TO service_role;GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;SET ROLE service_role');
+ await expect(db.query('INSERT INTO cost_building_bases VALUES(1,100,$1)',[batch])).rejects.toThrow('OWNER_IMPORT_TRANSACTION_REQUIRED');
+ await db.exec('INSERT INTO cost_building_bases(building_id,sellable_area_m2) VALUES(1,100)');
+ await expect(db.query('UPDATE cost_building_bases SET source_import_batch_id=$1 WHERE building_id=1',[batch])).rejects.toThrow('IMPORT_SOURCE_IMMUTABLE');
+});
+it('keeps source history read-only and refuses native missing-entity audit records',async()=>{
+ await expect(db.exec("INSERT INTO cost_audit(entity,entity_id) VALUES('ALLOCATION',NULL)")).rejects.toThrow();
+ await owner();await db.query('INSERT INTO cost_building_bases VALUES(1,100,$1)',[batch]);
+ await expect(db.exec('UPDATE cost_building_bases SET sellable_area_m2=200 WHERE building_id=1')).rejects.toThrow('IMPORTED_COST_HISTORY_READ_ONLY');
+ await expect(db.exec('DELETE FROM cost_building_bases WHERE building_id=1')).rejects.toThrow('IMPORTED_COST_HISTORY_READ_ONLY');
+ await expect(db.exec('UPDATE cost_building_bases SET source_import_batch_id=NULL WHERE building_id=1')).rejects.toThrow('IMPORT_SOURCE_IMMUTABLE');
+ await expect(db.exec("INSERT INTO cost_audit(entity,entity_id,source_entity_id) VALUES('ALLOCATION',NULL,99)")).rejects.toThrow();
+});
+it('refuses production as an import destination',()=>expect(()=>costImportSQL({targetRef:'yeslzrrcwgcqfxhgbrqk'})).toThrow('TEST_DESTINATION_REQUIRED'));
