@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.5.2` — Устранение ложноположительной проверки `A39` (`kpi.firstResponseCount`) и повторный прогон на едином `PostgreSQL 17.6`
-- **Статус:** **`DONE`** — [verify-r09-5-1-remaining-pg.mjs](file:///d:/tozon-crm/server/src/scripts/verify-r09-5-1-remaining-pg.mjs) переведён на явную проверку `kpi.firstResponseCount` (без `?? 0`): `0` на автозадаче/системной заметке, `1` после подтверждённой коммуникации `CONNECTED_CALL` с `actor_user_id` M1 (`0` у M1B), остальные сценарии (`A06/A07`, `A41`, `A43`, `A50`) повторно `PASS` ([r09_5_1_remaining_pg_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_5_1_remaining_pg_result.json)), очистка `0` строк; live `A02`/`A49` — `BLOCKED`.
+- **ID задачи:** `R09.6` — Подготовка кандидата выпуска CRM-sales (`release/r09-crm-sales-candidate`)
+- **Статус:** **`READY FOR OWNER MERGE/DEPLOY`** — подготовлены кандидаты с интеграцией актуальных `origin/main` без конфликтов: backend `60689e9567a778f2da8dcac6b7c06478cdf40ff9` (`67dc0d07` + `80b1b0bc`), frontend `5d5e7ac3175af6667b3633bc3a1f354711f381ad` (`34870040` + `3e8050b5`); пройдены целевая регрессия (`29/29` = `122/122`, `4/4` = `22/22`, `11/11` = `45/45`), `vite build` (`6809` модулей) и staging `PG 17.6` smoke (`verify-r09-4f1-contract-run.mjs` + [r09_6_rc_remaining_smoke.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_6_rc_remaining_smoke.json)); Instagram и Call AI выключены (`BLOCKED` `A02`/`A49`) — см. [R09_6_RELEASE_CANDIDATE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_6_RELEASE_CANDIDATE_REPORT.md)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (база `04cd0f9c64329a3296f26e5739639c8aa74063cd`)
   - `alik7500-wq/tozon-crm`: `a00` (`34870040106d21a26a7b5c03bb62190c31fe0381`)
