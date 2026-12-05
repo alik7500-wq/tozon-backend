@@ -8,7 +8,7 @@
   - Backend `origin/main`: `80b1b0bc3f338a5025d02d9a00e32a02081cff84` (+`10` коммитов после `261018ef`)
   - Frontend `origin/main`: `3e8050b5db776f03751585dbaf01a6deab94f178` (+`10` коммитов после `27371824`)
 - **Точные SHA кандидатов выпуска (`release/r09-crm-sales-candidate`):**
-  - **Backend (`alik7500-wq/tozon-backend`, `release/r09-crm-sales-candidate`):** `60689e9567a778f2da8dcac6b7c06478cdf40ff9`
+  - **Backend (`alik7500-wq/tozon-backend`, `release/r09-crm-sales-candidate`):** `4dfd3e3922244c36e10ba7e1675bfc5557d7746f` (`60689e95` + запрет внешней отправки `INSTAGRAM_LIVE_SEND_ENABLED=false`)
   - **Frontend (`alik7500-wq/tozon-crm`, `release/r09-crm-sales-candidate`):** `5d5e7ac3175af6667b3633bc3a1f354711f381ad`
 - **Production / `main` / постоянные обработчики:** не изменялись и не включались.
 
@@ -32,7 +32,15 @@
 | **Frontend Production Build** (`vite build` + `buyer-static-entry.js`) | `5d5e7ac3` | **`PASS`** | **6809 модулей**, `built in 4.91s` |
 | **Staging PG 17.6 Smoke: контракты и RPC ACL** (`verify-r09-4f1-contract-run.mjs`) | `60689e95` | **`PASS`** | `2x` сидинг, RPC (`service_role` `200`, `anon` `401`/`42501`, `authenticated` `403`/`42501`, PG `42501`), `0` остаточных строк |
 | **Staging PG 17.6 Smoke: `A06/A07/A39/A41/A43/A50`** ([r09_6_rc_remaining_smoke.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_6_rc_remaining_smoke.json)) | `60689e95` | **`PASS`** | `A06`/`A07` `PASS`, `A39` (`firstResponseCount`: `0 -> 1` M1, `0` M1B), `A41` `PASS`, `A43` `PASS` (KPI/drilldown/Excel 1:1), `A50` (`POST /api/deals` на объединённом `deals.repository.js` при guard/PKO-триггерах `201`, `409`, `400`) |
+| **Запрет внешней отправки Instagram и затронутые тесты** (`R09.6.1`, `10` файлов) | `4dfd3e39` | **`PASS`** | **10/10 файлов, 56/56 тестов PASS** (`22.52s`): `INSTAGRAM_LIVE_SEND_ENABLED=false` (default) → `503 INSTAGRAM_LIVE_SEND_DISABLED`, `0` вызовов Meta даже при включённых `sync`/`inbox` |
+| **Полный staging-цикл отката на актуальном `main`** (`80b1b0bc` + `3e8050b5` за `nginx`) | `4dfd3e39` | **`PASS`** | [r09_6_1_rollback_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_6_1_rollback_result.json): `nginx -t` OK, `200|DIRECT_BLOCKED`, `GET /api/deals` `200` (`paid_amount_minor=25000000`), `14` маршрутов записи → `503`, повторное обновление `060–082` `PASS` |
 | **Очистка staging БД и снос стека** | — | **`PASS`** | `leads=0`, `projects=0`, `users=0`, `deals=0`, `payments=0`, `contacts=0`; `tozon-r09-4a-staging` удалён (`down -v`) |
+
+### Раздельные выключатели Instagram (`R09.6.1`, все `false` по умолчанию до `A02`)
+- `sync` / `inbox`: `INSTAGRAM_LIVE_INBOX_ENABLED=false` (`instagram-live.repository.js`)
+- `OAuth`: `INSTAGRAM_OAUTH_ENABLED=false` (`instagram.router.js`)
+- `webhook`: `INSTAGRAM_WEBHOOK_INGEST_ENABLED=false` (`instagram-ingest-gated.router.js`)
+- `send`: `INSTAGRAM_LIVE_SEND_ENABLED=false` (`instagram-send.service.js`, проверяется до вызова Meta и записи в БД, возвращает `503 INSTAGRAM_LIVE_SEND_DISABLED`)
 
 ---
 
@@ -44,16 +52,16 @@
 2. **Порядок миграций и выкладки:**
    - Применить `060` → `082` (`server/src/db/migrations/060_*.sql` … `082_*.sql`).
    - Проверить закрытие `PUBLIC`/`anon`/`authenticated` `EXECUTE` на функции и таблицы `060–082`.
-   - Выложить backend (`60689e9567a778f2da8dcac6b7c06478cdf40ff9`) и frontend (`5d5e7ac3175af6667b3633bc3a1f354711f381ad`) с выключенными воркерами.
+   - Выложить backend (`4dfd3e3922244c36e10ba7e1675bfc5557d7746f`) и frontend (`5d5e7ac3175af6667b3633bc3a1f354711f381ad`) с выключенными воркерами.
 3. **Назначение проектных прав (`ADMIN`, до работы менеджеров):**
    - Под `ADMIN` → «Сотрудники и роли доступа» (`UsersPage`) → «Проекты» (`ProjectAccessModal`) назначить каждому менеджеру конкретные ЖК либо явно отметить «Все проекты».
 4. **Включение обработчиков и режим живых каналов:**
    - Outbox-воркер: проверить `POST /api/outbox/run-once` (manual override под `ADMIN`), затем включить оба флага: `OUTBOX_WORKER_ENABLED=true` и `crm_outbox_settings.is_enabled = true`.
    - Пул автораспределения (по необходимости): включить оба выключателя пула — `LEAD_POOL_WORKER_ENABLED=true` и `lead_distribution_settings.pool_worker_enabled = true` (вместе с `enabled = true` по проекту).
-   - **Instagram (`INSTAGRAM_LIVE_SYNC_ENABLED=false`) и Call AI (`CALL_AI_ANALYSIS_ENABLED=false`, `call_ai_settings.is_enabled=false`) оставить ВЫКЛЮЧЕННЫМИ до отдельной живой приёмки `A02` / `A49`.**
-5. **Аварийный откат (с сохранением данных):**
+   - **Instagram (`INSTAGRAM_LIVE_SEND_ENABLED=false`, `INSTAGRAM_LIVE_INBOX_ENABLED=false`, `INSTAGRAM_OAUTH_ENABLED=false`, `INSTAGRAM_WEBHOOK_INGEST_ENABLED=false`) и Call AI (`CALL_AI_ANALYSIS_ENABLED=false`, `call_ai_settings.is_enabled=false`) оставить ВЫКЛЮЧЕННЫМИ до отдельной живой приёмки `A02` / `A49`.**
+5. **Аварийный откат (с сохранением данных, единственная точная пара отката):**
    - Остановить воркеры.
-   - Изолировать процесс предыдущего backend (`80b1b0bc` / `261018ef`) строго на `127.0.0.1` без прямого доступа извне и направить весь трафик через [nginx-rollback-060-082.conf](file:///d:/tozon-crm/server/docs/crm-sales/nginx-rollback-060-082.conf) (`503` на несовместимые записи).
+   - Изолировать процесс предыдущего релиза (backend `80b1b0bc3f338a5025d02d9a00e32a02081cff84`, frontend `3e8050b5db776f03751585dbaf01a6deab94f178`) строго на `127.0.0.1` без прямого доступа извне и направить весь трафик через [nginx-rollback-060-082.conf](file:///d:/tozon-crm/server/docs/crm-sales/nginx-rollback-060-082.conf) (`503` на несовместимые записи).
    - Выполнить идемпотентный скрипт [app_rollback_060_082_preserve_data.sql](file:///d:/tozon-crm/server/src/db/migrations/app_rollback_060_082_preserve_data.sql).
 
 ---
