@@ -81,7 +81,24 @@ export const listManualNotifications = endpoint(async (db, req) => {
   } else if (req.user.role !== 'ADMIN') {
     query = query.not('project_id', 'is', null);
   }
-  return read(query.order('id', { ascending: false }).limit(100));
+  // Page by original messages, not raw journal events. Otherwise a late
+  // confirmation can displace its original message from the 100-row window.
+  const originals = await read(query.eq('status', requestStatus)
+    .order('id', { ascending: false }).limit(100));
+  if (!originals.length) return [];
+
+  const originalIds = originals.map(row => row.id);
+  let confirmations = db.from(table).select(fields)
+    .in('parent_id', originalIds).eq('status', confirmedStatus);
+  if (!global) {
+    const projects = req.user.assigned_project_ids ?? (req.user.permissions || [])
+      .map(permission => /^sms\\.project\\.(\\d+)$/.exec(permission)?.[1]).filter(Boolean);
+    confirmations = confirmations.in('project_id', projects);
+  } else if (req.user.role !== 'ADMIN') {
+    confirmations = confirmations.not('project_id', 'is', null);
+  }
+  const confirmed = await read(confirmations);
+  return [...originals, ...confirmed].sort((a, b) => Number(b.id) - Number(a.id));
 });
 
 export const registerManualNotification = endpoint(async (db, req) => {
