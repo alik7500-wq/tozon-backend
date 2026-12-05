@@ -1,0 +1,345 @@
+{
+  "status": "PARTIAL",
+  "apiBenchmarkStatus": "PASS",
+  "acceptanceStatus": "PARTIAL",
+  "technicalPass": true,
+  "verdict": {
+    "passed": true,
+    "apiBenchmarkStatus": "PASS",
+    "acceptanceStatus": "PARTIAL",
+    "checks": {
+      "allMandatoryNonZero": true,
+      "readP95Ok": true,
+      "updatesOk": true,
+      "noHttpErrors": true,
+      "workersProcessed": true,
+      "invariantsOk": true,
+      "baselineVolumeKnown": true,
+      "scale2xMet": true,
+      "hasBrowserUiLatency": false,
+      "hasHistoryVerification": false
+    }
+  },
+  "invariants": {
+    "duplicateWebhookLeads": 0,
+    "webhookResponseMismatches": 0,
+    "accessViolations": 0,
+    "capacityViolations": 0,
+    "outboxDuplicateEffects": 0,
+    "taskEffectDuplicates": 0,
+    "notificationDuplicates": 0,
+    "automationExecutionDuplicates": 0,
+    "distributionAssignedCount": 49,
+    "outboxDoneCount": 325,
+    "outboxEffectsCreated": 3031,
+    "cleanupErrors": []
+  },
+  "metadata": {
+    "timestamp": "2026-12-05T19:52:35.807Z",
+    "nodeVersion": "v24.18.0",
+    "platform": "win32/x64",
+    "cpus": 12,
+    "totalMemMb": 16077,
+    "backendSha": "9268b9fa254694d68896626f4343544142fc255a",
+    "frontendSha": "34870040106d21a26a7b5c03bb62190c31fe0381",
+    "criteria": {
+      "readApiP95MsMax": 1500,
+      "pushEventP95MsMax": 3000,
+      "pollingEventP95MsMax": 7000,
+      "minBackendProcesses": 2,
+      "minUserSessions": 10,
+      "requiredScale": 2
+    },
+    "volumeConfig": {
+      "baseLeads": 100,
+      "scale": 3,
+      "totalLeads": 300,
+      "baselineVolumeKnown": true,
+      "scaleSatisfies2x": true,
+      "hasBrowserUiLatency": false,
+      "hasHistoryVerification": false,
+      "benchmarkMode": "SCALED_2X_FROM_BASELINE",
+      "scaleCaveat": "Scaled >= 2x from supplied baseline",
+      "sessions": 10,
+      "backendProcesses": 2,
+      "warmupMs": 10000,
+      "measureMs": 60000,
+      "requestTimeoutMs": 8000,
+      "projectsCount": 4,
+      "managersCount": 20,
+      "managerCapacity": 150,
+      "outPath": "d:\\tozon-crm\\server\\docs\\crm-sales\\r09_4f3_api_load_result.json"
+    },
+    "uiLatencyNote": "updates_event_a_to_b measures Process A write -> Process B /api/leads/updates visibility; browser UI render latency must be measured separately in real browser."
+  },
+  "warmup": {
+    "durationMs": 12204.3,
+    "metrics": {
+      "leads_list_page1": {
+        "count": 319,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 26.14,
+        "p50_ms": 54.8,
+        "p95_ms": 148.21,
+        "p99_ms": 252.94,
+        "max_ms": 291.27
+      },
+      "leads_list_next_cursor": {
+        "count": 21,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 1.72,
+        "p50_ms": 92.33,
+        "p95_ms": 184.92,
+        "p99_ms": 191.74,
+        "max_ms": 191.74
+      },
+      "leads_list_filtered": {
+        "count": 319,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 26.14,
+        "p50_ms": 50.47,
+        "p95_ms": 100.17,
+        "p99_ms": 183.5,
+        "max_ms": 272.01
+      },
+      "leads_board": {
+        "count": 319,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 26.14,
+        "p50_ms": 54.42,
+        "p95_ms": 138.59,
+        "p99_ms": 238.13,
+        "max_ms": 305.78
+      },
+      "leads_board_column_more": {
+        "count": 21,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 1.72,
+        "p50_ms": 77.84,
+        "p95_ms": 152.21,
+        "p99_ms": 159.4,
+        "max_ms": 159.4
+      },
+      "lead_card_detail": {
+        "count": 21,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 1.72,
+        "p50_ms": 66.84,
+        "p95_ms": 107.16,
+        "p99_ms": 116.49,
+        "max_ms": 116.49
+      },
+      "leads_stats": {
+        "count": 319,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 26.14,
+        "p50_ms": 51.83,
+        "p95_ms": 94.16,
+        "p99_ms": 178.48,
+        "max_ms": 205.08
+      },
+      "leads_performance": {
+        "count": 80,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 6.56,
+        "p50_ms": 113.86,
+        "p95_ms": 183.63,
+        "p99_ms": 213.28,
+        "max_ms": 213.28
+      },
+      "updates_event_a_to_b": {
+        "count": 3,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.25,
+        "p50_ms": 80.98,
+        "p95_ms": 100.9,
+        "p99_ms": 100.9,
+        "max_ms": 100.9
+      },
+      "webhook_to_db": {
+        "count": 3,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.25,
+        "p50_ms": 114.24,
+        "p95_ms": 126.2,
+        "p99_ms": 126.2,
+        "max_ms": 126.2
+      },
+      "distribution_pool_run_once": {
+        "count": 3,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.25,
+        "p50_ms": 95.92,
+        "p95_ms": 396.81,
+        "p99_ms": 396.81,
+        "max_ms": 396.81
+      },
+      "outbox_run_once": {
+        "count": 3,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.25,
+        "p50_ms": 1713.86,
+        "p95_ms": 1823.15,
+        "p99_ms": 1823.15,
+        "max_ms": 1823.15
+      },
+      "export_separate": {
+        "count": 2,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.16,
+        "p50_ms": 121.11,
+        "p95_ms": 157.54,
+        "p99_ms": 157.54,
+        "max_ms": 157.54
+      }
+    }
+  },
+  "measurement": {
+    "durationMs": 60428.2,
+    "metrics": {
+      "leads_list_page1": {
+        "count": 1527,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 25.27,
+        "p50_ms": 74.54,
+        "p95_ms": 116.09,
+        "p99_ms": 165.68,
+        "max_ms": 220.95
+      },
+      "leads_list_next_cursor": {
+        "count": 117,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 1.94,
+        "p50_ms": 105.14,
+        "p95_ms": 183.74,
+        "p99_ms": 227.06,
+        "max_ms": 231.49
+      },
+      "leads_list_filtered": {
+        "count": 1527,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 25.27,
+        "p50_ms": 69.73,
+        "p95_ms": 97.26,
+        "p99_ms": 123.26,
+        "max_ms": 171.63
+      },
+      "leads_board": {
+        "count": 1527,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 25.27,
+        "p50_ms": 78.39,
+        "p95_ms": 163.03,
+        "p99_ms": 227.71,
+        "max_ms": 296.47
+      },
+      "leads_board_column_more": {
+        "count": 117,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 1.94,
+        "p50_ms": 79.9,
+        "p95_ms": 133.35,
+        "p99_ms": 151.34,
+        "max_ms": 170.53
+      },
+      "lead_card_detail": {
+        "count": 117,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 1.94,
+        "p50_ms": 83.26,
+        "p95_ms": 116.72,
+        "p99_ms": 164.3,
+        "max_ms": 246.63
+      },
+      "leads_stats": {
+        "count": 1527,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 25.27,
+        "p50_ms": 69.43,
+        "p95_ms": 102.69,
+        "p99_ms": 152.62,
+        "max_ms": 235.25
+      },
+      "leads_performance": {
+        "count": 382,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 6.32,
+        "p50_ms": 161.05,
+        "p95_ms": 214.75,
+        "p99_ms": 288.49,
+        "max_ms": 348.84
+      },
+      "updates_event_a_to_b": {
+        "count": 20,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.33,
+        "p50_ms": 90.39,
+        "p95_ms": 122.19,
+        "p99_ms": 130.84,
+        "max_ms": 130.84
+      },
+      "webhook_to_db": {
+        "count": 8,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.13,
+        "p50_ms": 161.03,
+        "p95_ms": 215.12,
+        "p99_ms": 215.12,
+        "max_ms": 215.12
+      },
+      "distribution_pool_run_once": {
+        "count": 10,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.17,
+        "p50_ms": 97.21,
+        "p95_ms": 213.39,
+        "p99_ms": 213.39,
+        "max_ms": 213.39
+      },
+      "outbox_run_once": {
+        "count": 10,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.17,
+        "p50_ms": 1563.91,
+        "p95_ms": 2233.11,
+        "p99_ms": 2233.11,
+        "max_ms": 2233.11
+      },
+      "export_separate": {
+        "count": 9,
+        "errors": 0,
+        "timeouts": 0,
+        "rps": 0.15,
+        "p50_ms": 193.06,
+        "p95_ms": 250.05,
+        "p99_ms": 250.05,
+        "max_ms": 250.05
+      }
+    }
+  }
+}
