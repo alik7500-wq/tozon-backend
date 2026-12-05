@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.5` — Итоговая матрица приёмки и пакет выпуска TOZON CRM
-- **Статус:** **`DONE` (готово к решению владельца по выпуску; живые каналы `A02`/`A49` — `BLOCKED`)** — обновлена матрица `F-01–F-20`, `N-01–N-03`, `A01–A52`, собран объединённый JSON [r09_4f3_combined_acceptance.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_4f3_combined_acceptance.json), пройдена финальная целевая регрессия (`server` `29/29` = `122/122`, `client` `10/10` = `44/44`, `vite build` `PASS`), выполнена read-only сверка с `origin/main` (`0` конфликтов) — см. [R09_5_RELEASE_READINESS_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_5_RELEASE_READINESS_REPORT.md)
+- **ID задачи:** `R09.5.1` — Закрытие оставшихся проверок (`A06/A07`, `A39`, `A41`, `A43`, `A50`) и исправление эксплуатационного пакета
+- **Статус:** **`DONE`** — на едином staging `PostgreSQL 17.6` пройдены все 6 оставшихся сценариев ([r09_5_1_remaining_pg_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_5_1_remaining_pg_result.json)), исправлены флаги (`is_enabled`, оба выключателя пула, обязательный `nginx` + изоляция `261018ef`), уточнено происхождение браузерного JSON и добавлены SHA в [verify-r09-4d-browser-load.mjs](file:///d:/tozon-crm/server/src/scripts/verify-r09-4d-browser-load.mjs); live `A02`/`A49` остаются `BLOCKED` — см. [R09_5_RELEASE_READINESS_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_5_RELEASE_READINESS_REPORT.md)
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (база `04cd0f9c64329a3296f26e5739639c8aa74063cd`)
   - `alik7500-wq/tozon-crm`: `a00` (`34870040106d21a26a7b5c03bb62190c31fe0381`)

@@ -384,6 +384,15 @@ async function main() {
     stopLoad = true;
     await Promise.allSettled(bgLoops);
 
+    const gitHead = (repoDir) => {
+      try {
+        const res = spawnSync('git', ['-C', repoDir, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+        return res.status === 0 ? res.stdout.trim() : null;
+      } catch {
+        return null;
+      }
+    };
+
     const uiSummary = summarizeLatencies(uiLatenciesMs, 0, 0, Math.max(1, uiLatenciesMs.reduce((a, b) => a + b, 0)));
     const historySummary = summarizeLatencies(historyLatenciesMs, 0, 0, Math.max(1, historyLatenciesMs.reduce((a, b) => a + b, 0)));
     const result = {
@@ -399,6 +408,13 @@ async function main() {
         && pageErrors.length === 0
         && api5xx.length === 0
       ) ? 'PASS' : 'FAIL',
+      metadata: {
+        timestamp: new Date().toISOString(),
+        backendSha: gitHead(serverDir),
+        frontendSha: gitHead(cli.clientDir),
+        nodeVersion: process.version,
+        platform: `${process.platform}/${process.arch}`
+      },
       runId,
       observations: cli.observations,
       samplesMs: uiLatenciesMs,

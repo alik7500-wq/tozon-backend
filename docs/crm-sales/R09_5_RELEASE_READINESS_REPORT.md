@@ -33,7 +33,10 @@
 
 Источник без изменения исходных файлов: [r09_4f3_combined_acceptance.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_4f3_combined_acceptance.json) (объединяет [r09_4f3_api_load_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_4f3_api_load_result.json) и [r09_4f3_browser_load_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_4f3_browser_load_result.json)).
 
-- **Происхождение и согласованность SHA:** `apiBackendSha = 9268b9fa254694d68896626f4343544142fc255a`, `apiFrontendSha = 34870040106d21a26a7b5c03bb62190c31fe0381` (`shaConsistent = true`), стек `tozon-r09-4a-staging` (`PostgreSQL 17.6-alpine` + `PostgREST v12.2.3` + `nginx:1.27-alpine`).
+- **Подтверждённые метаданные внутри исходных JSON:**
+  - `r09_4f3_api_load_result.json` содержит `metadata.timestamp = 2026-12-05T19:52:35.807Z`, `metadata.backendSha = 9268b9fa254694d68896626f4343544142fc255a`, `metadata.frontendSha = 34870040106d21a26a7b5c03bb62190c31fe0381`.
+  - `r09_4f3_browser_load_result.json` содержит `runId = mxatxld9b`, `observations = 20`, без встроенного поля `metadata.backendSha`/`frontendSha` (исходный JSON сохранён без дописывания).
+- **Сведения отчёта / контекста сессии `R09.4F.3`:** оба прогона выполнены последовательно на одном стенде `tozon-r09-4a-staging` (`PostgreSQL 17.6-alpine` + `PostgREST v12.2.3` + `nginx:1.27-alpine`) при `git rev-parse HEAD`: `9268b9fa254694d68896626f4343544142fc255a` (backend) и `34870040106d21a26a7b5c03bb62190c31fe0381` (frontend). Для будущих прогонов в [verify-r09-4d-browser-load.mjs](file:///d:/tozon-crm/server/src/scripts/verify-r09-4d-browser-load.mjs) добавлен вывод `metadata: { timestamp, backendSha, frontendSha, nodeVersion, platform }`.
 - **API Benchmark:** `apiBenchmarkStatus = PASS`, `benchmarkMode = SCALED_2X_FROM_BASELINE`, `baselineVolumeKnown = true`, `scaleSatisfies2x = true`, `warmupDurationMs = 12204.3`, `measurementDurationMs = 60428.2`, `maxReadP95Ms = 214.75`, `totalApiErrorsAndTimeouts = 0`, все инварианты дублей/доступа/вместимости = `0`.
 - **Chromium Browser Benchmark:** `status = PASS`, `observations = 20`, `uiAppearP50Ms = 5001.78`, `uiAppearP95Ms = 5258.01`, `uiAppearMaxMs = 5589.58`, `meetsFallbackPollingSla = true`, `meetsPushSla = false`, `historyObservations = 20`, `historyFirstPageP95Ms = 812.74`, `historyWithinReadSla = true`, `backgroundRequests = 13578`, `backgroundErrors = 0`, `consoleErrors = []`, `pageErrors = []`, `api5xx = []`.
 
@@ -84,23 +87,22 @@
 | `F-13` | Точные сроки `due_at`, задачи, отмена при отказе | `076_gap08_task_due_time` (4/4), `TasksPageDueTime` (3/3), rollback exact task | `BE-final` / `BE-load` / `FE` | PGlite + jsdom + PG 17.6 | `PASS` | — |
 | `F-14` | SLA (`Asia/Dushanbe`), паузы, эскалация | `070_r09_1_consistency`, `068_outbox_worker` | `BE-final` | PGlite | `PASS` | Длительный cron SLA на live не запускался |
 | `F-15` | Единый критерий покупателя (`SIGNED`) | `060`, `075`–`078` | `BE-final` | PGlite | `PASS` | — |
-| `F-16` | Аналитика: 4 режима | `gap06_sales_analytics`, `gap06_1`, `gap06_2` (12/12), `ManagerPerformanceView` | `BE-final` / `FE` | Unit + jsdom | `PASS` | Не сверялось с live Excel на prod-данных |
-| `F-17` | Формулы аналитики (медиана/P90/P95, когорты) | `gap06_sales_analytics`, `gap06_2`, `R09_GAP06_ANALYTICS_FORMULAS.md` | `BE-final` / `FE` | Unit + jsdom | `PASS` | То же |
-| `F-18` | Drilldown и Excel-экспорт | `gap06_1`, `gap06_2`, `ManagerPerformanceView` | `BE-final` / `FE` | Unit + jsdom | `PASS` | То же |
+| `F-16` | Аналитика: 4 режима | `gap06_*` (12/12), `ManagerPerformanceView`, [r09_5_1_remaining_pg_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_5_1_remaining_pg_result.json) (`A39`/`A41`/`A43` на PG 17.6) | `BE-final` / `FE` | Unit + jsdom + PG 17.6 | `PASS` | — |
+| `F-17` | Формулы аналитики (медиана/P90/P95, когорты) | `gap06_*`, `R09_GAP06_ANALYTICS_FORMULAS.md`, `A39` на PG 17.6 | `BE-final` / `FE` | Unit + jsdom + PG 17.6 | `PASS` | — |
+| `F-18` | Drilldown и Excel-экспорт | `gap06_1`, `gap06_2`, `ManagerPerformanceView`, `A43` (1:1 сходимость KPI/drilldown/Excel на PG 17.6) | `BE-final` / `FE` | Unit + jsdom + PG 17.6 | `PASS` | — |
 | `F-19` | Конструктор правил `/crm-rules` | `079_gap03_crm_rules_full_cycle`, `079_gap03_1`, `CrmRulesPanel` (2/2) | `BE-final` / `FE` | PGlite + Supertest + jsdom | `PASS` | — |
 | `F-20` | ИИ-анализ звонков | `080`–`082` (12/12), `CallAiTab` (7/7), `verify-gap02c-browser-e2e`, `verify-gap02c-call-ai-pg` | `BE-final` / `FE` | PGlite + jsdom + Chromium + PG | **`PARTIAL`** (`BLOCKED` `A49`) | Live Moizvonki + OpenAI на RU/TJ выборке `BLOCKED` |
 | `N-01` | Автообновление без потери контекста/черновика | `LeadsAutoRefreshR07` (5/5), `InstagramInboxPage` (11/11), Chromium `N=20` | `FE` / `BE-load` | jsdom + Chromium + PG 17.6 | `PASS` | — |
 | `N-02` | SLA P95 при ≥2x нагрузке (2 backend + 10 сессий) | `r09_4f3_combined_acceptance.json`: read P95 `97.26–214.75 ms`, DOM polling P95 `5258.01 ms`, `0` ошибок | `BE-load` / `FE` | PG 17.6 + PostgREST + Chromium | `PASS` (read + polling) | Push ≤ `3000 ms` не заявляется (polling `5000 ms`) |
 | `N-03` | Надёжность, outbox, карантин, gate, RPC ACL | `068`, `070`, `071` (5/5), `R09.4F.2` RPC matrix (`401`/`403` + PG `42501`) | `BE-final` / `BE-load` | PGlite + PG 17.6 + PostgREST | `PASS` | — |
 
-### 4.2 Сценарии приёмки `A01–A52` (актуализированная сводка и ключевые/изменившиеся пункты)
+### 4.2 Сценарии приёмки `A01–A52` (актуализированная сводка, включая `R09.5.1`)
 
-- **Подтверждены на едином staging `PG 17.6` (`R09.4F.1–R09.4F.3`, `BE-load` / `FE`):**
-  - `A01`, `A03`, `A05`, `A08`, `A10`, `A11`, `A12`, `A13`, `A14`, `A16`, `A19`, `A23`, `A24`, `A28`, `A29`, `A34`, `A35`, `A36`, `A37`, `A38`, `A44`, `A45`, `A46`, **`A51`** (полный откат `261018ef` + `nginx` + повторный накат `060–082` — `PASS`), **`A52`** (`2x` профиль от confirmed baseline, API `60s` + Chromium `N=20` — `PASS` для read/polling SLA; push `≤ 3s` не заявляется).
-- **Подтверждены в PGlite / Unit / jsdom (`BE-final` / `FE`, `04cd0f9c` / `34870040`), без live-БД E2E:**
+- **Подтверждены на едином staging `PG 17.6` (`R09.4F.1–R09.5.1`, `BE-final` / `BE-load` / `FE`):**
+  - `A01`, `A03`, `A05`, **`A06`** (единый контакт в разных проектах при сохранении проектной изоляции — [r09_5_1_remaining_pg_result.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_5_1_remaining_pg_result.json)), **`A07`** (однофамильцы с разными телефонами не склеиваются), `A08`, `A10`, `A11`, `A12`, `A13`, `A14`, `A16`, `A19`, `A23`, `A24`, `A28`, `A29`, `A34`, `A35`, `A36`, `A37`, `A38`, **`A39`** (автозадача и системная заметка исключены из первого ответа), **`A41`** (исторический продавец сохранён в сделках и аналитике после переназначения лида), **`A43`** (1:1 сходимость KPI, drilldown и Excel `.xlsx`), `A44`, `A45`, `A46`, **`A50`** (совместимость договоров, графиков рассрочки, платежей и касс через `POST /api/deals` при активных production guard/PKO-триггерах, отклонение двойной продажи `409` и отсутствующей кассы `400`), **`A51`** (полный откат `261018ef` + `nginx` + повторный накат `060–082` — `PASS`), **`A52`** (`2x` профиль от confirmed baseline, API `60s` + Chromium `N=20` — `PASS` для read/polling SLA; push `≤ 3s` не заявляется).
+- **Подтверждены в PGlite / Unit / jsdom (`BE-final` / `FE`), без live-БД E2E:**
   - `A04`, `A09` (`PARTIAL` — догрузка большой партии на live `NOT_RUN`), `A15` (гонка `070` `PASS`; перенос задач в браузерном E2E `NOT_RUN`), `A17`, `A18`, `A20`, `A21`, `A22`, `A25`, `A26`, `A27`, `A30`, `A31`, `A32`, `A33`, `A40`, `A42`, `A47`, `A48`.
-- **Остаются `NOT_RUN` (нужен отдельный целевой интеграционный тест на живой схеме):**
-  - `A06` (один контакт в другом проекте в API E2E), `A07` (одинаковое имя/разные контакты в API), `A39` (полная сверка всех веток автозадач в `salesAnalytics.service.js`), `A41` (сохранение исторического продавца в `managerPerformance` при смене менеджера), `A43` (сверка чисел drilldown и Excel на реальных данных), `A50` (полный прогон непрофильных модулей договоров/ПКО/касс — не менялись в ветках, см. классификацию падений в разделе 3).
+- **Остаются `NOT_RUN`:** нет (все ранее невыполненные `A06`, `A07`, `A39`, `A41`, `A43`, `A50` пройдены на едином staging `PG 17.6` в `R09.5.1`).
 - **Остаются `BLOCKED` (требуют живых ключей/доступов):**
   - `A02` (живой входящий Instagram webhook/Meta API), `A49` (живая оценка точности ИИ-звонков на контрольной выборке RU/TJ с Moizvonki + OpenAI).
 
@@ -129,10 +131,12 @@
    - Войти под `ADMIN` → «Сотрудники и роли доступа» (`UsersPage`) → кнопка **«Проекты»** (`ProjectAccessModal`).
    - Для каждого менеджера выбрать конкретные ЖК или явно отметить **«Все проекты»** (только для сотрудников с глобальным доступом).
 3. **Порядок включения обработчиков (строго после проверки БД и прав):**
-   - По умолчанию `OUTBOX_WORKER_ENABLED`, `LEAD_POOL_WORKER_ENABLED`, `CALL_AI_ANALYSIS_ENABLED` (и `crm_outbox_settings.enabled`, `call_ai_settings.enabled`) **выключены**.
-   - Включать поэтапно: сначала проверить `POST /api/outbox/run-once` (manual override под `ADMIN`), затем включать `OUTBOX_WORKER_ENABLED=true` и `crm_outbox_settings.enabled=true`; далее при необходимости — `LEAD_POOL_WORKER_ENABLED=true`.
-   - `CALL_AI_ANALYSIS_ENABLED=true` включать **только** после отдельной живой приёмки `A49` (RU/TJ контрольная выборка).
+   - По умолчанию `OUTBOX_WORKER_ENABLED`, `LEAD_POOL_WORKER_ENABLED`, `CALL_AI_ANALYSIS_ENABLED` (а также `crm_outbox_settings.is_enabled`, `lead_distribution_settings.pool_worker_enabled` и `call_ai_settings.is_enabled`) **выключены**.
+   - **Outbox-обработчик:** сначала проверить `POST /api/outbox/run-once` (manual override под `ADMIN`), затем включить оба выключателя: `OUTBOX_WORKER_ENABLED=true` и `crm_outbox_settings.is_enabled = true`.
+   - **Пул автораспределения (при необходимости):** включить оба выключателя пула — `LEAD_POOL_WORKER_ENABLED=true` и `lead_distribution_settings.pool_worker_enabled = true` (вместе с `lead_distribution_settings.enabled = true` для нужного проекта).
+   - **Call AI-обработчик:** включать оба выключателя (`CALL_AI_ANALYSIS_ENABLED=true` и `call_ai_settings.is_enabled = true`) **только** после отдельной живой приёмки `A49` (RU/TJ контрольная выборка).
 4. **Порядок аварийного отката (сохранение данных):**
-   - Остановить воркеры и переключить gateway на [nginx-rollback-060-082.conf](file:///d:/tozon-crm/server/docs/crm-sales/nginx-rollback-060-082.conf) (или `APP_ROLLBACK_COMPAT_MODE=true`), закрыв прямой доступ к порту backend.
+   - Остановить все фоновые воркеры (`OUTBOX_WORKER_ENABLED=false`, `LEAD_POOL_WORKER_ENABLED=false`, `CALL_AI_ANALYSIS_ENABLED=false`).
+   - **Обязательная изоляция старого backend и gateway `nginx`:** старый backend `261018ef` не содержит `rollbackWriteGuard`, поэтому его процесс обязан слушать только loopback (`127.0.0.1`) без прямого доступа из клиентской/внешней сети, а весь внешний трафик должен идти строго через [nginx-rollback-060-082.conf](file:///d:/tozon-crm/server/docs/crm-sales/nginx-rollback-060-082.conf) (блокирующего несовместимую запись кодом `503`). Включение только `APP_ROLLBACK_COMPAT_MODE=true` недостаточно для `261018ef`.
    - Выполнить идемпотентный скрипт [app_rollback_060_082_preserve_data.sql](file:///d:/tozon-crm/server/src/db/migrations/app_rollback_060_082_preserve_data.sql).
-   - Развернуть предыдущий релиз (`261018ef` + `27371824`); подробный чеклист — в [R09_GAP07_ROLLBACK_RUNBOOK.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_GAP07_ROLLBACK_RUNBOOK.md).
+   - Развернуть предыдущий релиз (`261018ef` + `27371824`) за изолированным `nginx`; подробный чеклист — в [R09_GAP07_ROLLBACK_RUNBOOK.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_GAP07_ROLLBACK_RUNBOOK.md).

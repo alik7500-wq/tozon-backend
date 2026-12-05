@@ -3,13 +3,24 @@
   "provenance": {
     "apiResultFile": "docs/crm-sales/r09_4f3_api_load_result.json",
     "browserResultFile": "docs/crm-sales/r09_4f3_browser_load_result.json",
-    "apiTimestamp": "2026-12-05T19:52:35.807Z",
-    "apiBackendSha": "9268b9fa254694d68896626f4343544142fc255a",
-    "apiFrontendSha": "34870040106d21a26a7b5c03bb62190c31fe0381",
-    "browserRunId": "mxatxld9b",
-    "expectedBackendSha": "9268b9fa254694d68896626f4343544142fc255a",
-    "expectedFrontendSha": "34870040106d21a26a7b5c03bb62190c31fe0381",
-    "shaConsistent": true,
+    "apiEmbeddedMetadata": {
+      "timestamp": "2026-12-05T19:52:35.807Z",
+      "backendSha": "9268b9fa254694d68896626f4343544142fc255a",
+      "frontendSha": "34870040106d21a26a7b5c03bb62190c31fe0381"
+    },
+    "browserEmbeddedMetadata": {
+      "runId": "mxatxld9b",
+      "observations": 20,
+      "backendSha": null,
+      "frontendSha": null,
+      "note": "r09_4f3_browser_load_result.json was generated prior to adding metadata.backendSha/frontendSha to verify-r09-4d-browser-load.mjs; original JSON is preserved unmodified."
+    },
+    "sessionReportContext": {
+      "verifiedSessionBackendSha": "9268b9fa254694d68896626f4343544142fc255a",
+      "verifiedSessionFrontendSha": "34870040106d21a26a7b5c03bb62190c31fe0381",
+      "apiShaMatchesSession": true,
+      "browserShaEmbeddedInJson": false
+    },
     "stagingStack": "tozon-r09-4a-staging (PostgreSQL 17.6-alpine + PostgREST v12.2.3 + nginx:1.27-alpine)"
   },
   "apiBenchmark": {
