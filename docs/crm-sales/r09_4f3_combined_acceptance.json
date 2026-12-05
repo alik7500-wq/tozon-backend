@@ -1,0 +1,73 @@
+{
+  "stage": "R09.4F.3",
+  "provenance": {
+    "apiResultFile": "docs/crm-sales/r09_4f3_api_load_result.json",
+    "browserResultFile": "docs/crm-sales/r09_4f3_browser_load_result.json",
+    "apiTimestamp": "2026-12-05T19:52:35.807Z",
+    "apiBackendSha": "9268b9fa254694d68896626f4343544142fc255a",
+    "apiFrontendSha": "34870040106d21a26a7b5c03bb62190c31fe0381",
+    "browserRunId": "mxatxld9b",
+    "expectedBackendSha": "9268b9fa254694d68896626f4343544142fc255a",
+    "expectedFrontendSha": "34870040106d21a26a7b5c03bb62190c31fe0381",
+    "shaConsistent": true,
+    "stagingStack": "tozon-r09-4a-staging (PostgreSQL 17.6-alpine + PostgREST v12.2.3 + nginx:1.27-alpine)"
+  },
+  "apiBenchmark": {
+    "status": "PASS",
+    "benchmarkMode": "SCALED_2X_FROM_BASELINE",
+    "baselineVolumeKnown": true,
+    "scaleSatisfies2x": true,
+    "baseLeads": 100,
+    "scale": 3,
+    "totalLeads": 300,
+    "backendProcesses": 2,
+    "sessions": 10,
+    "warmupDurationMs": 12204.3,
+    "measurementDurationMs": 60428.2,
+    "maxReadP95Ms": 214.75,
+    "totalApiErrorsAndTimeouts": 0,
+    "invariants": {
+      "duplicateWebhookLeads": 0,
+      "webhookResponseMismatches": 0,
+      "accessViolations": 0,
+      "capacityViolations": 0,
+      "outboxDuplicateEffects": 0,
+      "taskEffectDuplicates": 0,
+      "notificationDuplicates": 0,
+      "automationExecutionDuplicates": 0,
+      "distributionAssignedCount": 49,
+      "outboxDoneCount": 325,
+      "outboxEffectsCreated": 3031,
+      "cleanupErrors": []
+    }
+  },
+  "browserBenchmark": {
+    "status": "PASS",
+    "observations": 20,
+    "uiAppearP50Ms": 5001.78,
+    "uiAppearP95Ms": 5258.01,
+    "uiAppearMaxMs": 5589.58,
+    "meetsFallbackPollingSla": true,
+    "meetsPushSla": false,
+    "historyObservations": 20,
+    "historyFirstPageP95Ms": 812.74,
+    "historyWithinReadSla": true,
+    "views": {
+      "boardViewVerified": true,
+      "listViewVerified": true,
+      "cardOpenVerified": true,
+      "historyFirstPageVerified": true
+    },
+    "backgroundRequests": 13578,
+    "backgroundErrors": 0,
+    "browserHealth": {
+      "consoleErrors": [],
+      "pageErrors": [],
+      "api5xx": []
+    }
+  },
+  "combinedVerdict": {
+    "n02_a52_status": "PASS",
+    "pushChannel3000ms": "NOT_CLAIMED (polling 5000ms used on /leads)"
+  }
+}

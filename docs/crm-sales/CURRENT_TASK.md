@@ -1,9 +1,9 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.4F.3` — Финальная нагрузочная приёмка `N-02` / `A52` на едином staging `PostgreSQL 17.6`
-- **Статус:** **`PASS`** — на едином staging `PostgreSQL 17.6` (`121` функция, `40` триггеров, `060–082` `23/23`) выполнен API-прогон `60s` (`2` процесса, `10` сессий, профиль `≥ 2x` подтверждённого baseline: все read P95 ≤ `214.75 ms`, `0` ошибок/таймаутов/нарушений инвариантов) и Chromium E2E (`N = 20` A → B DOM: fallback polling P95 = `5258.01 ms ≤ 7000 ms`, история в DOM `20/20` P95 = `812.74 ms`, `0` ошибок браузера; push ≤ `3000 ms` не заявляется) — см. [R09_4F_3_FINAL_LOAD_ACCEPTANCE_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_4F_3_FINAL_LOAD_ACCEPTANCE_REPORT.md)
+- **ID задачи:** `R09.5` — Итоговая матрица приёмки и пакет выпуска TOZON CRM
+- **Статус:** **`DONE` (готово к решению владельца по выпуску; живые каналы `A02`/`A49` — `BLOCKED`)** — обновлена матрица `F-01–F-20`, `N-01–N-03`, `A01–A52`, собран объединённый JSON [r09_4f3_combined_acceptance.json](file:///d:/tozon-crm/server/docs/crm-sales/r09_4f3_combined_acceptance.json), пройдена финальная целевая регрессия (`server` `29/29` = `122/122`, `client` `10/10` = `44/44`, `vite build` `PASS`), выполнена read-only сверка с `origin/main` (`0` конфликтов) — см. [R09_5_RELEASE_READINESS_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_5_RELEASE_READINESS_REPORT.md)
 - **Ветки:**
-  - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (база `9268b9fa254694d68896626f4343544142fc255a`)
+  - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (база `04cd0f9c64329a3296f26e5739639c8aa74063cd`)
   - `alik7500-wq/tozon-crm`: `a00` (`34870040106d21a26a7b5c03bb62190c31fe0381`)
 - **Что сделано:**
   - Инвентаризированы миграции `060`–`074`, зафиксированы совместимые сочетания версий приложения и схемы, ограничения и условия безопасного возобновления обработчиков в [R09_GAP07_ROLLBACK_RUNBOOK.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_GAP07_ROLLBACK_RUNBOOK.md).
