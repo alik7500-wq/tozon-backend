@@ -70,7 +70,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS manual_notification_one_confirmation
 CREATE INDEX IF NOT EXISTS manual_notification_client_time
  ON public.manual_notification_history(client_id, created_at DESC);
 ALTER TABLE public.manual_notification_history ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.manual_notification_history FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT ON public.manual_notification_history TO service_role;
+REVOKE ALL ON TABLE public.manual_notification_history
+  FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT, INSERT ON TABLE public.manual_notification_history TO service_role;
+
+REVOKE ALL ON SEQUENCE public.manual_notification_history_id_seq
+  FROM PUBLIC, anon, authenticated, service_role;
 GRANT USAGE, SELECT ON SEQUENCE public.manual_notification_history_id_seq TO service_role;
+
+REVOKE ALL ON FUNCTION public.guard_manual_notification_history()
+  FROM PUBLIC, anon, authenticated, service_role;
 COMMIT;
