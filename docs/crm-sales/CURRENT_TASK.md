@@ -1,7 +1,7 @@
 # CURRENT_TASK.md
 
-- **ID задачи:** `R09.7` — Проверка допуска к выпуску CRM-sales (`Production Preflight`)
-- **Статус:** **`BLOCKED`** — Render live SHA подтверждён (`80b1b0bc3f338a5025d02d9a00e32a02081cff84`), таблицы `060–082` на prod ещё не применены (`PGRST205`), `r09_6_1_rollback_result.json` очищен от логов ([r09_6_1_rollback_raw.log](file:///d:/tozon-crm/server/docs/crm-sales/r09_6_1_rollback_raw.log)), подготовлен список `2` проектов и `10` сотрудников; **блокеры:** отсутствует свежий production `pg_dump` + тест восстановления (`HAS_DATABASE_URL_ENV=False`), нет доступа к env Render / git SHA Vercel / `pg_catalog` после `2026-12-05` — см. [R09_7_PRODUCTION_PREFLIGHT_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_7_PRODUCTION_PREFLIGHT_REPORT.md)
+- **ID задачи:** `R09.7.1` — Актуализация блокеров выпуска CRM-sales (`SECURITY_FAIL` vs `ACCESS_BLOCKED`)
+- **Статус:** **`BLOCKED`** — дополнен отчёт [R09_7_PRODUCTION_PREFLIGHT_REPORT.md](file:///d:/tozon-crm/server/docs/crm-sales/R09_7_PRODUCTION_PREFLIGHT_REPORT.md): подтверждён `SECURITY_FAIL` (`users`/`leads`/`deals`/`projects` с `relrowsecurity=false` и `anon`/`authenticated` CRUD в каталоге `2026-12-03` и live `anon` `206`), отделён от `ACCESS_BLOCKED` (`DATABASE_URL`/Render env/Vercel SHA), согласован порядок с веткой `R10–R15` (`origin/fix/r10-supabase-access`) без конкурирующего фикса и зафиксирована процедура свежего `pg_dump` + изолированного `pg_restore`.
 - **Ветки:**
   - `alik7500-wq/tozon-backend`: `feat/crm-sales-completion` (база `04cd0f9c64329a3296f26e5739639c8aa74063cd`)
   - `alik7500-wq/tozon-crm`: `a00` (`34870040106d21a26a7b5c03bb62190c31fe0381`)
