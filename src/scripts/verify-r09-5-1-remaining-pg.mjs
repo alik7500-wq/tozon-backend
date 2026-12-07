@@ -28,10 +28,12 @@ const pgrstUrl = (process.env.TEST_SUPABASE_URL || 'http://127.0.0.1:55433').rep
 const pgrstSecret = process.env.PGRST_JWT_SECRET || 'tozon_r09_4a_staging_jwt_secret_at_least_32_chars';
 const serviceKey = process.env.TEST_SUPABASE_SERVICE_ROLE_KEY
   || jwt.sign({ role: 'service_role', iss: 'postgrest' }, pgrstSecret, { expiresIn: '1h' });
+const anonKey = process.env.TEST_SUPABASE_ANON_KEY
+  || jwt.sign({ role: 'anon', iss: 'postgrest' }, pgrstSecret, { expiresIn: '1h' });
 
 process.env.NODE_ENV = 'test';
 process.env.SUPABASE_URL = pgrstUrl;
-process.env.SUPABASE_KEY = serviceKey;
+process.env.SUPABASE_KEY = anonKey;
 process.env.SUPABASE_SERVICE_ROLE_KEY = serviceKey;
 process.env.JWT_SECRET = process.env.JWT_SECRET || `r0951_jwt_${crypto.randomBytes(6).toString('hex')}`;
 process.env.INSTAGRAM_LIVE_SYNC_ENABLED = 'false';
