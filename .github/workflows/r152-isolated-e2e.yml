@@ -1,0 +1,57 @@
+name: R15.2 isolated Supabase browser rehearsal
+on:
+  push:
+    branches: [codex/r15-2-isolated-e2e]
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm install --prefix scripts/r152/web --no-save --package-lock=false react@19.3.0 react-dom@19.3.0 axios@1.20.0 vite@8.3.4 @playwright/test@1.55.0
+          (cd scripts/r152/web && npx playwright install --with-deps chromium)
+      - name: Run synthetic rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/r152-stack"
+          mkdir -p "$scratch"
+          (cd "$scratch" && supabase init && supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor)
+          envfile="$RUNNER_TEMP/r152.env"
+          (cd "$scratch" && supabase status -o env > "$envfile")
+          export SUPABASE_URL=http://127.0.0.1:54321 TEST_SUPABASE_URL=http://127.0.0.1:54321
+          export SUPABASE_KEY="$(sed -n 's/^ANON_KEY="\(.*\)"$/\1/p' "$envfile")"
+          export TEST_SUPABASE_SERVICE_ROLE_KEY="$(sed -n 's/^SERVICE_ROLE_KEY="\(.*\)"$/\1/p' "$envfile")"
+          test -n "$SUPABASE_KEY" && test -n "$TEST_SUPABASE_SERVICE_ROLE_KEY"
+          export NODE_ENV=test JWT_SECRET=r152-fixture-signing-only
+          db="$(docker ps --filter name=supabase_db_ --format '{{.Names}}')"
+          test "$(wc -l <<< "$db")" = 1 && test -n "$db"
+          sql() { docker exec -i "$db" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql < scripts/r152/fixture.sql
+          migration=src/db/migrations/20261202_manual_notification_history.sql
+          sql < "$migration"
+          sql < "$migration"
+          sql < scripts/r152/check.sql
+          sql < scripts/r152/assert-acl.sql
+          sql -c "NOTIFY pgrst, 'reload schema';"
+          NODE_OPTIONS=--import=./scripts/test-network-guard.js node scripts/r152/backend.mjs > "$RUNNER_TEMP/r152-backend.log" 2>&1 &
+          (cd scripts/r152/web; NODE_ENV=development VITE_API_URL=http://127.0.0.1:17843/api node node_modules/vite/bin/vite.js) > "$RUNNER_TEMP/r152-vite.log" 2>&1 &
+          trap 'cat "$RUNNER_TEMP/r152-backend.log" "$RUNNER_TEMP/r152-vite.log" >&2' ERR
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:17842/ready
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:17843/ > /dev/null
+          NODE_OPTIONS=--import=./scripts/test-network-guard.js node scripts/r152/web/scenario.mjs
+          sql < "$migration"
+          sql -At -c "SELECT (SELECT count(*) FROM public.manual_notification_history WHERE status='MANUALLY_CONFIRMED')=2 AND (SELECT status FROM public.sms_events WHERE id=21)='CANCELLED' AND (SELECT status FROM public.sms_events WHERE id=22)='PROCESSING' AND (SELECT sum(amount) FROM public.payments)=125.25" | grep -Fx t
