@@ -60,6 +60,14 @@ export class Visual3DRepository {
     return scenes;
   }
 
+  static async getSceneProjectId(sceneId) {
+    const { data, error } = await getDB().from('scene_3d').select('project_id')
+      .eq('id', sceneId).maybeSingle();
+    if (error) throw error;
+    if (!data) throw new AppError('3D сцена не найдена', 404);
+    return data.project_id;
+  }
+
   /**
    * Find single scene by ID
    */
@@ -293,7 +301,7 @@ export class Visual3DRepository {
   /**
    * Get all mapped entities for a scene
    */
-  static async getEntities(sceneId) {
+  static async getEntities(sceneId, projectId = null) {
     const db = getDB();
     const { data: entities, error } = await db.from('scene_3d_entities')
       .select('*')
@@ -309,9 +317,12 @@ export class Visual3DRepository {
 
     let unitsMap = {};
     if (unitIds.length > 0) {
-      const { data: units } = await db.from('units')
-        .select('id, unit_number, rooms, area_m2_x100, price_per_m2_minor, manual_total_price_minor, status, block_reason, floors(floor_number, name, sections(name, buildings(name)))')
+      let query = db.from('units')
+        .select('id, unit_number, rooms, area_m2_x100, price_per_m2_minor, manual_total_price_minor, status, block_reason, floors!inner(floor_number, name, sections!inner(name, buildings!inner(name, project_id)))')
         .in('id', unitIds);
+      if (projectId != null) query = query.eq('floors.sections.buildings.project_id', projectId);
+      const { data: units, error: unitsError } = await query;
+      if (unitsError) throw unitsError;
 
       (units || []).forEach(u => {
         unitsMap[u.id] = {
