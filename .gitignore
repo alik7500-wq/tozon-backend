@@ -9,3 +9,4 @@ backups/
 scratch/
 
 supabase/.temp/
+.render-gateway/
