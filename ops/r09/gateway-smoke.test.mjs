@@ -8,11 +8,11 @@ import path from 'node:path';
 const tmp = await mkdtemp(path.join(os.tmpdir(), 'gateway-test-'));
 const entry = path.join(tmp, 'application.mjs');
 await writeFile(entry, `import http from 'node:http'; const s=http.createServer((q,r)=>{r.end('APPLICATION')});s.listen(process.env.PORT,()=>console.log('BIND:'+s.address().address));`);
-const state='/tmp/tozon-r09-gateway';
+const state=path.join(tmp,'state');
 try {
  for (const mode of ['candidate', 'rollback', 'maintenance']) {
   await rm(state, { recursive: true, force: true });
-  const child=spawn(process.execPath, ['ops/r09/render-gateway.mjs'], {env:{...process.env, PORT:'19273',GATEWAY_INTERNAL_PORT:'19274',GATEWAY_APP_ENTRY:entry,GATEWAY_ROLLBACK_MODE:String(mode==='rollback'),CUTOVER_MAINTENANCE:String(mode==='maintenance')},stdio:['ignore','pipe','pipe']});
+  const child=spawn(process.execPath, ['ops/r09/render-gateway.mjs'], {env:{...process.env, GATEWAY_STATE_DIR:state, PORT:'19273',GATEWAY_INTERNAL_PORT:'19274',GATEWAY_APP_ENTRY:entry,GATEWAY_ROLLBACK_MODE:String(mode==='rollback'),CUTOVER_MAINTENANCE:String(mode==='maintenance')},stdio:['ignore','pipe','pipe']});
   let logs='';child.stdout.on('data',d=>{logs+=d});child.stderr.on('data',d=>{logs+=d});
   const exited=once(child,'exit');
   try {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const state = '/tmp/tozon-r09-gateway';
+const state = process.env.GATEWAY_STATE_DIR || '/tmp/tozon-r09-gateway';
 mkdirSync(state, { recursive: true });
 const port = Number(process.env.PORT || 3000);
 const internalPort = Number(process.env.GATEWAY_INTERNAL_PORT || 4101);
