@@ -1,0 +1,32 @@
+{
+  "task": "R09.9.2",
+  "rollbackBackendSha": "53bd062274e239f7a9495da41a79a4f54458c033",
+  "composeFile": "docs/crm-sales/docker-compose.r09-9-2-rollback-isolation.yml",
+  "nginxConfig": "docs/crm-sales/nginx-r09-9-2-rollback-gateway.conf",
+  "rollbackBackendInternalIp": "172.18.0.5",
+  "readsViaNginx": {
+    "login": 200,
+    "projects": 200,
+    "leads": 200,
+    "deals": 200,
+    "financeIncome": 200
+  },
+  "blockedWritesViaNginx": {
+    "postLeads": { "status": 503, "code": "ROLLBACK_COMPAT_LEADS_WRITE_BLOCKED" },
+    "patchLeadStatus": { "status": 503, "code": "ROLLBACK_COMPAT_STAGE_BLOCKED" },
+    "patchLeadAssign": { "status": 503, "code": "ROLLBACK_COMPAT_ASSIGNMENT_BLOCKED" },
+    "postTasks": { "status": 503, "code": "ROLLBACK_COMPAT_TASKS_BLOCKED" },
+    "postContacts": { "status": 503, "code": "ROLLBACK_COMPAT_CONTACTS_BLOCKED" },
+    "postCallAi": { "status": 503, "code": "ROLLBACK_COMPAT_CALL_AI_BLOCKED" },
+    "postIgSend": { "status": 503, "code": "ROLLBACK_COMPAT_READ_ONLY_INSTAGRAM" }
+  },
+  "directBypassFromClientProbe": {
+    "dnsHealth": { "reachable": false, "error": 23 },
+    "dnsPostLeads": { "reachable": false, "error": 23 },
+    "ipTcp4101": { "reachable": false, "error": "ETIMEDOUT" }
+  },
+  "dbCountsBefore": { "leads": 1, "tasks": 0, "contacts": 0, "lead_stage_history": 0, "ig_send_ops": 0 },
+  "dbCountsAfter": { "leads": 1, "tasks": 0, "contacts": 0, "lead_stage_history": 0, "ig_send_ops": 0 },
+  "dbUnchanged": true,
+  "backupStatus": "SKIPPED_BY_OWNER"
+}

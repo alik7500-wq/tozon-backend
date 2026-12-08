@@ -1,0 +1,61 @@
+# R09.9.2 Reproducible Rollback Gateway Isolation Topology
+# - rollback_gateway (nginx) is exposed on rb_client_net (and optionally 127.0.0.1:4102)
+# - rollback_backend (53bd062274e239f7a9495da41a79a4f54458c033) is attached ONLY to internal rb_internal (+ staging DB network), with ZERO published ports
+# - client_probe is attached ONLY to rb_client_net and cannot reach rollback_backend directly
+
+networks:
+  rb_client_net:
+    driver: bridge
+  rb_internal:
+    driver: bridge
+    internal: true
+  tozon-r09-4a-staging_default:
+    external: true
+
+services:
+  rollback_backend:
+    image: node:24-alpine
+    container_name: tozon-r09-9-2-rb-backend
+    working_dir: /app
+    command: ["node", "src/server.js"]
+    volumes:
+      - ${ROLLBACK_REPO_DIR}:/app
+      - ${ROLLBACK_NODE_MODULES_DIR}:/app/node_modules:ro
+    environment:
+      NODE_ENV: staging
+      PORT: "4101"
+      SUPABASE_URL: http://tozon-r09-4a-gateway
+      SUPABASE_KEY: ${STAGING_ANON_JWT}
+      SUPABASE_SERVICE_ROLE_KEY: ${STAGING_SERVICE_JWT}
+      SUPABASE_SERVER_ACCESS: service_role
+      JWT_SECRET: tozon_r09_9_staging_app_jwt_secret_at_least_32_chars
+      BUYER_PORTAL_ENABLED: "false"
+      BUYER_NOTIFICATIONS_ENABLED: "false"
+      FINANCE_BOT_ENABLED: "false"
+      LEADS_ROUND_ROBIN_ENABLED: "false"
+    networks:
+      - rb_internal
+      - tozon-r09-4a-staging_default
+    # Intentionally NO ports: section — unreachable from host or rb_client_net
+
+  rollback_gateway:
+    image: nginx:1.27-alpine
+    container_name: tozon-r09-9-2-rb-gateway
+    depends_on:
+      - rollback_backend
+    ports:
+      - "127.0.0.1:4102:80"
+    volumes:
+      - ./nginx-r09-9-2-rollback-gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - rb_client_net
+      - rb_internal
+
+  client_probe:
+    image: node:24-alpine
+    container_name: tozon-r09-9-2-client-probe
+    depends_on:
+      - rollback_gateway
+    command: ["sleep", "300"]
+    networks:
+      - rb_client_net
