@@ -15,9 +15,10 @@ if ldd "$binary" | grep -q 'not found'; then echo 'Gateway dependency missing' >
 sha256sum nginx_*.deb > "$prefix/nginx-package-sha256.txt"
 cd "$root"
 rollback="$prefix/rollback"
-if [ ! -d "$rollback/.git" ]; then
-  git clone --single-branch --branch rollback/r09-9-1-80b1b0bc-service-role --depth 1 https://github.com/alik7500-wq/tozon-backend.git "$rollback"
-fi
+# Render may restore cached build artifacts without their nested .git directory.
+# This directory contains generated rollback build files only, never application data.
+rm -rf "$rollback"
+git clone --single-branch --branch rollback/r09-9-1-80b1b0bc-service-role --depth 1 https://github.com/alik7500-wq/tozon-backend.git "$rollback"
 test "$(git -C "$rollback" rev-parse HEAD)" = '53bd062274e239f7a9495da41a79a4f54458c033'
 (cd "$rollback" && npm ci --omit=dev)
 echo 'Gateway and pinned rollback artifact ready'
