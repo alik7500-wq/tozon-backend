@@ -1,6 +1,6 @@
-# R09.10 production cutover — pending reopening
+# R09.10 production cutover — reopened
 
-Status: DEPLOYED_MAINTENANCE_ON. Public release is NOT yet verified complete.
+Status: DEPLOYED_PUBLIC_HTTP_VERIFIED. Maintenance disabled by owner; final authenticated browser smoke remains NOT_RUN.
 
 ## Authorization and versions
 Owner authorized production cutover and explicitly skipped backup: SKIPPED_BY_OWNER. No backup was created.
@@ -27,15 +27,20 @@ No project assignments were inferred. Restricted employees require explicit admi
 
 ## Read-only runtime smoke
 On initial gateway revision 88b4b44, after production SQL changes: Admin auth/me, projects, leads, board, stats, performance, deals, finance income/cashflow/plan-fact returned 200. ROP and Sherali lead lists returned 200; restricted employee and restricted test ADMIN returned total 0.
-These checks are not a final public smoke on a4a681a. Final clean build is LIVE, but public access remains blocked by Render platform Maintenance Mode.
-Outbox, lead pool, automation, Call AI, Instagram send/inbox/sync/OAuth/webhook, buyer notifications and finance bot disabled. CUTOVER_MAINTENANCE=false saved before final clean deploy; platform maintenance still enabled.
+These checks are not a final public smoke on a4a681a. Final clean build is LIVE; owner subsequently disabled Render platform Maintenance Mode. See final public verification below.
+Outbox, lead pool, automation, Call AI, Instagram send/inbox/sync/OAuth/webhook, buyer notifications and finance bot disabled. CUTOVER_MAINTENANCE=false saved before final clean deploy; platform maintenance subsequently disabled by owner.
 Security advisors: no ERROR; INFO server-only RLS tables and two mutable-search-path warnings observed, not silently remediated.
 
 ## Operational correction
 An additional gateway smoke test used the live temporary directory. Platform maintenance stayed enabled, protecting external users. Fixed test isolation with GATEWAY_STATE_DIR (35d8b74), then fixed generated rollback build-cache recreation (a4a681a) and completed clean redeploy. Business app source unchanged.
 
-## Pending recovery action
-Browser controls failed HTTP 401, including a fresh tab, while Render connector has no maintenance toggle.
-Render get_service independently confirms maintenanceMode.enabled=true.
-Owner asked to disable Maintenance Mode at https://dashboard.render.com/web/srv-da2q0vr7uimc73b6je9g/settings.
-After disabling, verify public /api/health, UI login/projects/leads/deals and approved access, then update this report to completed or record concrete failure. Do not claim the release fully available before this.
+## Final public verification after owner reopened service
+Render get_service confirms maintenanceMode.enabled=false.
+External HTTP checks on 2026-12-08T20:37Z:
+- https://tozon-crm.vercel.app/ — 200 HTML.
+- https://tozon-backend.onrender.com/api/health — 200, status ok, exact runtime SHA a4a681af6bcaeb2529fa753d517316a6a6ed2868.
+- /__gateway_health — 200.
+- /api/leads?limit=1 and /api/projects without credentials — 401, expected authentication denial.
+Health confirms finance bot not configured/running, buyer portal and notifications disabled, round robin disabled.
+Browser navigation still fails Chat API HTTP 401 even after retry; this is a browser-control failure, not the application's 401. Final authenticated production UI smoke on the clean deployment is NOT_RUN. Earlier in-process authorized read checks are recorded separately above; do not represent them as final browser acceptance.
+No further production data changes or worker enablement in this verification.
