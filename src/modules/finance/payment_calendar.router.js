@@ -4,11 +4,34 @@ import { protect } from '../../middleware/auth.middleware.js';
 import { allocatePaymentsFIFO, getDushanbeCurrentDateStr } from '../../utils/fifoPaymentAllocation.js';
 import { matchSearchQuery } from '../../utils/searchUtils.js';
 
+import { canReadProjectPaymentCalendar } from '../../middleware/sectionAccess.js';
+import { AppError } from '../../shared/errors/errorHandler.js';
+import { assignedCustomerProjectIds, isProjectSalesManager, restrictCustomerProjects, sameDealOwner } from '../deals/projectCustomerAccess.js';
+
+const CALENDAR_PAGE_SIZE = 500;
+
+async function readCalendarPages(buildQuery) {
+  const rows = [];
+  for (let start = 0; ; start += CALENDAR_PAGE_SIZE) {
+    const { data, error } = await buildQuery().range(start, start + CALENDAR_PAGE_SIZE - 1);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < CALENDAR_PAGE_SIZE) return rows;
+  }
+}
+
 const router = express.Router();
 router.use(protect);
 
 router.get('/calendar', async (req, res, next) => {
   try {
+    const projectView = isProjectSalesManager(req.user);
+    if (projectView && !canReadProjectPaymentCalendar(req.user)) {
+      throw new AppError('Нет доступа к календарю платежей', 403);
+    }
+    if (projectView) res.set('Cache-Control', 'no-store');
+    const projectIds = projectView ? assignedCustomerProjectIds(req.user) : undefined;
+    const join = projectView ? '!inner' : '';
     const db = getDB();
 
     const {
@@ -29,12 +52,13 @@ router.get('/calendar', async (req, res, next) => {
     const thirtyDaysLaterStr = thirtyDaysLaterDate.toISOString().split('T')[0];
 
     // 1. Fetch active/signed/reserved deals
-    let dealsQuery = db.from('deals')
-      .select('id, contract_number, currency, status, final_price_minor, down_payment_minor, lead_id, unit_id, leads(full_name, phone), units(unit_number, floors(sections(buildings(projects(id, name)))))')
-      .in('status', ['SIGNED', 'RESERVED']);
-
-    const { data: dealsData, error: dealsErr } = await dealsQuery;
-    if (dealsErr) throw dealsErr;
+    const dealsData = projectIds?.length === 0 ? [] : await readCalendarPages(() => {
+      const query = db.from('deals')
+        .select(`id, contract_number, currency, status, final_price_minor, down_payment_minor, lead_id, unit_id, responsible_user_id, leads(full_name, phone), units${join}(unit_number, floors${join}(sections${join}(buildings${join}(projects${join}(id, name)))))`)
+        .in('status', ['SIGNED', 'RESERVED'])
+        .order('id');
+      return restrictCustomerProjects(query, projectIds);
+    });
 
     const dealIds = (dealsData || []).map(d => d.id);
     if (dealIds.length === 0) {
@@ -61,21 +85,20 @@ router.get('/calendar', async (req, res, next) => {
       });
     }
 
-    // 2. Fetch all schedules for these deals
-    const { data: schedulesData, error: schedErr } = await db.from('deal_payment_schedules')
-      .select('*')
-      .in('deal_id', dealIds)
-      .order('due_date', { ascending: true })
-      .order('id', { ascending: true });
-
-    if (schedErr) throw schedErr;
-
-    // 3. Fetch all active/posted payments for these deals
-    const { data: paymentsData, error: pmtsErr } = await db.from('payments')
-      .select('id, deal_id, amount_minor, payment_date, reference, status')
-      .in('deal_id', dealIds);
-
-    if (pmtsErr) throw pmtsErr;
+    // Fetch every schedule and payment for the selected deals before applying FIFO.
+    const schedulesData = [];
+    const paymentsData = [];
+    for (let offset = 0; offset < dealIds.length; offset += CALENDAR_PAGE_SIZE) {
+      const ids = dealIds.slice(offset, offset + CALENDAR_PAGE_SIZE);
+      const [schedules, payments] = await Promise.all([
+        readCalendarPages(() => db.from('deal_payment_schedules')
+          .select('*').in('deal_id', ids).order('due_date').order('id')),
+        readCalendarPages(() => db.from('payments')
+          .select('id, deal_id, amount_minor, payment_date, reference, status').in('deal_id', ids).order('id'))
+      ]);
+      schedulesData.push(...schedules);
+      paymentsData.push(...payments);
+    }
 
     // Group schedules and payments by deal_id
     const dealsMap = new Map();
@@ -129,7 +152,8 @@ router.get('/calendar', async (req, res, next) => {
           lead_phone: dealObj.leads?.phone,
           unit_number: dealObj.units?.unit_number,
           project_id: proj.id,
-          project_name: proj.name
+          project_name: proj.name,
+          project_read_only: projectView && !sameDealOwner(req.user, dealObj)
         });
       });
     }

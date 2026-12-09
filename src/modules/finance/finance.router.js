@@ -33,6 +33,8 @@ import {
 import paymentCalendarRouter from './payment_calendar.router.js';
 import { MarketingCommissionsService } from './marketingCommissions.service.js';
 
+import { isProjectSalesManager } from '../deals/projectCustomerAccess.js';
+
 const router = Router();
 
 // Public rate information
@@ -40,7 +42,11 @@ router.get('/rates/eskhata', getEskhataRate);
 
 // All other finance operations require authentication and cash desk authorization
 router.use(protect);
-router.use(resolveCashDeskAccess);
+router.use((req, res, next) => {
+  const isCalendarRead = ['GET', 'HEAD'].includes(req.method) && /^\/calendar\/?$/.test(req.path);
+  if (isCalendarRead && isProjectSalesManager(req.user)) return next();
+  return resolveCashDeskAccess(req, res, next);
+});
 
 router.get('/access', (req, res) => {
   const a = req.cashDeskAccess || {};

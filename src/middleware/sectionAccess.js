@@ -2,6 +2,8 @@ import { AppError } from '../shared/errors/errorHandler.js';
 import { getServiceDB } from '../db/connection.js';
 import { matchSectionRoute } from './sectionRegistry.js';
 
+import { isProjectSalesManager } from '../modules/deals/projectCustomerAccess.js';
+
 export const ACCESS_PROFILE = 'access.v2';
 const pairs = {
   'inventory.view': 'inventory.manage', 'leads.view': 'leads.manage',
@@ -18,6 +20,10 @@ export const hasSection = (user, key, write = false) => {
   if (isMatrixUser(user)) return permissions.includes(key) && (!write || permissions.includes(writeKey(key)));
   return permissions.includes('*') || permissions.includes(key);
 };
+export const canReadProjectPaymentCalendar = user =>
+  isProjectSalesManager(user) && hasSection(user, 'deals.view')
+  && (hasSection(user, 'finance.debtors') || hasSection(user, 'finance.payment_calendar'));
+
 const financeReads = ['finance.view','finance.payments','finance.expenses','finance.debtors','finance.cashflow'];
 const constructionReads = ['construction.stock','construction.advance','construction.settlements','construction.settings'];
 const hasAny = (user, keys, write = false) => keys.some(key => hasSection(user, key, write));
@@ -32,6 +38,11 @@ export const authorizeSectionRequest = async req => {
   const read = ['GET','HEAD'].includes(req.method);
   let key;
   let allowed;
+  if (read && path === '/api/finance/calendar' && isProjectSalesManager(user)) {
+    if (!canReadProjectPaymentCalendar(user)) throw new AppError('Нет доступа к календарю платежей', 403);
+    req.sectionAccessGranted = true;
+    return;
+  }
   // Optional granular permissions: preserve access.v2 accounts until explicit migration.
   // These are actual finance router endpoints, not frontend URLs.
   if (user.permissions?.includes('access.granular.v1')) {
