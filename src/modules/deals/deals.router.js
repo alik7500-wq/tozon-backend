@@ -11,8 +11,29 @@ import rateLimit from 'express-rate-limit';
 import { buyerIdentity,buyerMaterials,buyerCommunications } from '../buyer-portal/instance.js';
 import multer from 'multer';
 import { buyerEnabled, BuyerPortalError } from '../buyer-portal/identity.service.js';
+import { hasSection } from '../../middleware/sectionAccess.js';
+import { assignedCustomerProjectIds, isProjectSalesManager, projectCustomerDeal, sameDealOwner } from './projectCustomerAccess.js';
 
 const router = express.Router();
+
+function readsProjectCustomers(req) {
+  return req.query.view === 'project-customers'
+    && isProjectSalesManager(req.user) && hasSection(req.user, 'deals.view');
+}
+
+async function requireOwnDealForWrite(req, _res, next) {
+  if (!isProjectSalesManager(req.user)) return next();
+  try {
+    const id = parseRequiredBigInt(req.params.id, 'id');
+    const deal = await DealsRepository.findOwner(id);
+    if (!deal || !sameDealOwner(req.user, deal)) {
+      throw new AppError('Изменять можно только закреплённые сделки', 403);
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
 
 router.use(protect);
 router.use('/:id/buyer-inquiries',(req,res,next)=>buyerEnabled()?next():res.sendStatus(404));
@@ -76,7 +97,9 @@ router.post('/:id/buyer-unlink',
 
 router.get('/stats', async (req, res, next) => {
   try {
-    const stats = await DealsRepository.getStats();
+    const projectView = readsProjectCustomers(req);
+    const stats = await DealsRepository.getStats(projectView ? assignedCustomerProjectIds(req.user) : undefined);
+    if (projectView) res.set('Cache-Control', 'no-store');
     res.status(200).json({ status: 'success', data: { stats } });
   } catch (error) {
     next(error);
@@ -96,20 +119,22 @@ router.get('/available-units', async (req, res, next) => {
 router.get('/', async (req, res, next) => {
   try {
     const isSalesManager = req.user?.role === 'SALES_MANAGER';
+    const projectView = readsProjectCustomers(req);
     const filters = {
       search: req.query.search,
       status: req.query.status,
       projectId: parseOptionalBigInt(req.query.projectId),
       buildingId: parseOptionalBigInt(req.query.buildingId),
-      managerId: isSalesManager ? req.user.id : parseOptionalBigInt(req.query.managerId || req.query.responsibleUserId),
+      managerId: isSalesManager && !projectView ? req.user.id : parseOptionalBigInt(req.query.managerId || req.query.responsibleUserId),
+      projectIds: projectView ? assignedCustomerProjectIds(req.user) : undefined,
       paymentType: req.query.paymentType,
       period: req.query.period,
     };
     const deals = await DealsRepository.findAll(filters);
-    // RBAC: SALES_MANAGER is strictly restricted to viewing only their own assigned deals
-    const effectiveDeals = isSalesManager
-      ? deals.filter(d => Number(d.responsible_user_id) === Number(req.user.id))
-      : deals;
+    const effectiveDeals = projectView
+      ? deals.map(deal => projectCustomerDeal(req.user, deal))
+      : isSalesManager ? deals.filter(deal => sameDealOwner(req.user, deal)) : deals;
+    if (projectView) res.set('Cache-Control', 'no-store');
     res.status(200).json({ status: 'success', data: { deals: effectiveDeals } });
   } catch (error) {
     next(error);
@@ -119,15 +144,16 @@ router.get('/', async (req, res, next) => {
 router.get('/:id', async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
-    const deal = await DealsRepository.getDealById(cleanId);
+    const projectView = readsProjectCustomers(req);
+    const deal = await DealsRepository.getDealById(cleanId, projectView ? assignedCustomerProjectIds(req.user) : undefined);
     if (!deal) {
       return next(new AppError('Сделка не найдена', 404));
     }
-    // RBAC: SALES_MANAGER can only inspect their own deals
-    if (req.user?.role === 'SALES_MANAGER' && Number(deal.responsible_user_id) !== Number(req.user.id)) {
+    if (!projectView && req.user?.role === 'SALES_MANAGER' && !sameDealOwner(req.user, deal)) {
       return next(new AppError('У вас нет доступа к сделкам других менеджеров', 403));
     }
-    res.status(200).json({ status: 'success', data: { deal } });
+    if (projectView) res.set('Cache-Control', 'no-store');
+    res.status(200).json({ status: 'success', data: { deal: projectView ? projectCustomerDeal(req.user, deal) : deal } });
   } catch (error) {
     next(error);
   }
@@ -143,7 +169,7 @@ router.get('/:id/amendments', restrictTo('ADMIN'), async (req, res, next) => {
   }
 });
 
-router.post('/:id/amend', restrictTo('ADMIN'), async (req, res, next) => {
+router.post('/:id/amend', requireOwnDealForWrite, restrictTo('ADMIN'), async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
     const deal = await DealsRepository.amendDeal(cleanId, req.body, req.user.id);
@@ -153,7 +179,7 @@ router.post('/:id/amend', restrictTo('ADMIN'), async (req, res, next) => {
   }
 });
 
-router.patch('/:id', restrictTo('ADMIN'), async (req, res, next) => {
+router.patch('/:id', requireOwnDealForWrite, restrictTo('ADMIN'), async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
     const deal = await DealsRepository.updateDeal(cleanId, req.body, req.user.id);
@@ -205,7 +231,7 @@ router.post('/', (req, res, next) => recordsInitialPayment(req.body) ? resolveCa
   }
 });
 
-router.post('/:id/sign', async (req, res, next) => {
+router.post('/:id/sign', requireOwnDealForWrite, async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
     const deal = await DealsRepository.signDeal(cleanId, req.user.id, req.body);
@@ -217,16 +243,9 @@ router.post('/:id/sign', async (req, res, next) => {
   }
 });
 
-router.patch('/:id/sales-source', async (req, res, next) => {
+router.patch('/:id/sales-source', requireOwnDealForWrite, async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
-    if (req.user?.role === 'SALES_MANAGER') {
-      const existingDeal = await DealsRepository.getDealById(cleanId);
-      if (!existingDeal) return next(new AppError('Сделка не найдена', 404));
-      if (Number(existingDeal.responsible_user_id) !== Number(req.user.id)) {
-        return next(new AppError('У вас нет доступа к сделкам других менеджеров', 403));
-      }
-    }
     const deal = await marketingAttributionService.updateDealSalesSource(cleanId, req.body, req.user);
     res.status(200).json({ status: 'success', data: { deal } });
   } catch (error) {
@@ -244,14 +263,9 @@ router.patch('/:id/commission', async (req, res, next) => {
   }
 });
 
-router.post('/:id/cancel', restrictTo('ADMIN', 'SALES_MANAGER', 'MANAGER'), async (req, res, next) => {
+router.post('/:id/cancel', requireOwnDealForWrite, restrictTo('ADMIN', 'SALES_MANAGER', 'MANAGER'), async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
-    const existingDeal = await DealsRepository.getDealById(cleanId);
-    if (!existingDeal) return next(new AppError('Сделка не найдена', 404));
-    if (req.user?.role === 'SALES_MANAGER' && Number(existingDeal.responsible_user_id) !== Number(req.user.id)) {
-      return next(new AppError('У вас нет доступа к отмене сделок других менеджеров', 403));
-    }
     const { reason } = req.body;
     const deal = await DealsRepository.cancelDeal(cleanId, reason, req.user.id, req.user.role);
     res.status(200).json({ status: 'success', data: { deal } });
@@ -260,7 +274,7 @@ router.post('/:id/cancel', restrictTo('ADMIN', 'SALES_MANAGER', 'MANAGER'), asyn
   }
 });
 
-router.post('/:id/terminate', restrictTo('ADMIN'), resolveCashDeskAccess, async (req, res, next) => {
+router.post('/:id/terminate', requireOwnDealForWrite, restrictTo('ADMIN'), resolveCashDeskAccess, async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
     const deal = await DealsRepository.terminateDeal(cleanId, req.body, req.user.id, req.user.role);
@@ -270,14 +284,9 @@ router.post('/:id/terminate', restrictTo('ADMIN'), resolveCashDeskAccess, async 
   }
 });
 
-router.post('/:id/extend-reservation', async (req, res, next) => {
+router.post('/:id/extend-reservation', requireOwnDealForWrite, async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
-    const existingDeal = await DealsRepository.getDealById(cleanId);
-    if (!existingDeal) return next(new AppError('Сделка не найдена', 404));
-    if (req.user?.role === 'SALES_MANAGER' && Number(existingDeal.responsible_user_id) !== Number(req.user.id)) {
-      return next(new AppError('У вас нет доступа к сделкам других менеджеров', 403));
-    }
     const { reservation_expires_at } = req.body;
     if (!reservation_expires_at) {
       return next(new AppError('Укажите новую дату окончания брони', 400));
@@ -290,7 +299,7 @@ router.post('/:id/extend-reservation', async (req, res, next) => {
 });
 
 
-router.post('/:id/payments', resolveCashDeskAccess, async (req, res, next) => {
+router.post('/:id/payments', requireOwnDealForWrite, resolveCashDeskAccess, async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
     const { 

@@ -10,16 +10,20 @@ import { NotificationsService } from '../notifications/notifications.service.js'
 import { getDealRules } from '../document-settings/configuration.js';
 import { marketingAttributionService } from '../reports/marketingAttribution.service.js';
 
+import { restrictCustomerProjects } from './projectCustomerAccess.js';
+
 export class DealsRepository {
   static async findAll(filters = {}) {
+    if (filters.projectIds?.length === 0) return [];
+    const join = filters.projectIds ? '!inner' : '';
     const db = getDB();
     
     let query = db.from('deals').select(`
       *,
       leads ( full_name, phone, passport_series, passport_number, inn ),
-      units ( 
+      units${join} (
         unit_number, unit_kind, rooms, area_m2_x100, price_per_m2_minor,
-        floors ( floor_number, name, sections ( id, name, buildings ( id, name, projects ( id, name, developer_name, currency ) ) ) )
+        floors${join} ( floor_number, name, sections${join} ( id, name, buildings${join} ( id, name, projects${join} ( id, name, developer_name, currency ) ) ) )
       ),
       users!responsible_user_id ( name ),
       payments ( id, payment_date, created_at, amount_minor, status ),
@@ -36,6 +40,7 @@ export class DealsRepository {
       query = query.eq('responsible_user_id', filters.managerId);
     }
     
+    query = restrictCustomerProjects(query, filters.projectIds);
     const { data, error } = await query;
     if (error) throw error;
 
@@ -159,9 +164,14 @@ export class DealsRepository {
     }
   }
 
-  static async getStats() {
+  static async getStats(projectIds) {
     const db = getDB();
-    const { data: deals, error } = await db.from('deals').select('status, final_price_minor, payment_type');
+    const baseFields = 'status, final_price_minor, payment_type';
+    const projectFields = 'units!inner(floors!inner(sections!inner(buildings!inner(projects!inner(id))))), payments(amount_minor, status), deal_payment_schedules(paid_amount_minor)';
+    const query = db.from('deals').select(projectIds ? `${baseFields}, ${projectFields}` : baseFields);
+    const { data: deals, error } = projectIds?.length === 0
+      ? { data: [], error: null }
+      : await restrictCustomerProjects(query, projectIds);
     if (error) throw error;
     
     let total_deals = 0, signed_count = 0, total_signed_revenue_minor = 0;
@@ -184,8 +194,12 @@ export class DealsRepository {
       }
     });
 
-    const { data: pmts } = await db.from('payments').select('amount_minor, status, deal_id').not('deal_id', 'is', null).neq('status', 'VOIDED');
-    const { data: scheds } = await db.from('deal_payment_schedules').select('paid_amount_minor');
+    const pmts = projectIds
+      ? deals.flatMap(deal => deal.payments.filter(payment => payment.status && payment.status !== 'VOIDED'))
+      : (await db.from('payments').select('amount_minor, status, deal_id').not('deal_id', 'is', null).neq('status', 'VOIDED')).data;
+    const scheds = projectIds
+      ? deals.flatMap(deal => deal.deal_payment_schedules)
+      : (await db.from('deal_payment_schedules').select('paid_amount_minor')).data;
     
     const paymentsSum = (pmts || []).reduce((acc, p) => acc + (p.amount_minor || 0), 0);
     const scheduleSum = (scheds || []).reduce((acc, s) => acc + (s.paid_amount_minor || 0), 0);
@@ -206,20 +220,29 @@ export class DealsRepository {
     };
   }
 
-  static async getDealById(id) {
+  static async findOwner(id) {
+    const { data, error } = await getDB().from('deals').select('responsible_user_id').eq('id', id).maybeSingle();
+    if (error) throw error;
+    return data;
+  }
+
+  static async getDealById(id, projectIds) {
+    if (projectIds?.length === 0) return null;
+    const join = projectIds ? '!inner' : '';
     const db = getDB();
-    const { data: deal, error } = await db.from('deals').select(`
+    const query = db.from('deals').select(`
       *,
       leads ( full_name, phone, secondary_phone, passport_series, passport_number, passport_issued_by, passport_issue_date, birth_date, registration_address, inn ),
-      units ( 
+      units${join} (
         unit_number, unit_kind, rooms, area_m2_x100, price_per_m2_minor, status,
         layout_types ( id, name, code, image_path, technical_plan_path, furnished_plan_path ),
-        floors ( floor_number, name, sections ( name, buildings ( name, projects ( id, name, developer_name, address, currency ) ) ) )
+        floors${join} ( floor_number, name, sections${join} ( name, buildings${join} ( name, projects${join} ( id, name, developer_name, address, currency ) ) ) )
       ),
       users!responsible_user_id ( name, email ),
       payments ( *, users!created_by_user_id ( name ) ),
       deal_payment_schedules ( * )
-    `).eq('id', id).single();
+    `).eq('id', id);
+    const { data: deal, error } = await restrictCustomerProjects(query, projectIds).single();
     
     if (error && error.code !== 'PGRST116') throw error;
     if (!deal) return null;
