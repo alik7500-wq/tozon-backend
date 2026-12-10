@@ -1,5 +1,6 @@
 import { getServiceDB } from '../../db/connection.js';
 import { parseOptionalBigInt, parseRequiredBigInt } from '../../utils/idNormalizer.js';
+import { isPayomDeliveryUnknown } from './payomDelivery.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
 
 export class SmsRepository {
@@ -67,9 +68,50 @@ export class SmsRepository {
     return data;
   }
 
-  /**
-   * Get single message by ID.
-   */
+  static async startSending(id, fields = {}) {
+    try {
+      const attempt = await SmsRepository.updateMessageStatus(id, { ...fields, status: 'sending' });
+      if (!attempt?.id) {
+        throw new AppError('Не удалось подтвердить начало отправки SMS', 500, 'SMS_DB_UPDATE_FAILED');
+      }
+    } catch (error) {
+      if (error.code !== 'SMS_DUPLICATE_DISPATCH') throw error;
+      await SmsRepository.updateMessageStatus(id, {
+        status: 'failed',
+        errorCode: error.code,
+        errorMessage: error.message
+      });
+      throw error;
+    }
+  }
+
+  static isPayomReviewable(row) {
+    return row?.provider === 'PAYOM' && !row.payom_checked_status && (
+      row.status === 'delivery_unknown'
+      || (row.status === 'failed' && isPayomDeliveryUnknown(row.error_code))
+    );
+  }
+
+  static async recordPayomReview(id, userId, outcome) {
+    const row = await SmsRepository.getById(id);
+    const conflict = () => new AppError('Попытка недоступна для сверки или уже проверена', 409, 'SMS_REVIEW_CONFLICT');
+    if (!SmsRepository.isPayomReviewable(row)) throw conflict();
+
+    const db = getServiceDB();
+    const { data, error } = await db.from('sms_messages')
+      .update({ payom_checked_status: outcome, payom_checked_at: new Date().toISOString(), payom_checked_by: userId })
+      .eq('id', id)
+      .eq('status', row.status)
+      .eq('updated_at', row.updated_at)
+      .is('payom_checked_status', null)
+      .select('id, event_id')
+      .maybeSingle();
+    if (error) throw new AppError('Не удалось сохранить результат сверки SMS', 500, 'SMS_REVIEW_FAILED');
+    if (!data) throw conflict();
+    return data;
+  }
+
+  /** Get single message by ID. */
   static async getById(id) {
     const cleanId = parseOptionalBigInt(id);
     if (!cleanId) return null;
@@ -160,6 +202,9 @@ export class SmsRepository {
       .single();
 
     if (error) {
+      if (error.code === 'P4091') {
+        throw new AppError('Повтор заблокирован. Проверьте предыдущую попытку в истории SMS и в Payom.', 409, 'SMS_DUPLICATE_DISPATCH');
+      }
       console.error('DB error updating sms_messages status:', error.message);
       if (process.env.NODE_ENV === 'production') {
         throw new AppError(`Не удалось обновить статус SMS в базе данных: ${error.message}`, 500, 'SMS_DB_UPDATE_FAILED');
@@ -232,6 +277,7 @@ export class SmsRepository {
 
     return (data || []).map(row => ({
       ...row,
+      can_review_payom: user?.role === 'ADMIN' && SmsRepository.isPayomReviewable(row),
       client_name: row.leads?.full_name || null,
       client_phone: row.leads?.phone || null,
       created_by_name: row.users?.name || 'Система',

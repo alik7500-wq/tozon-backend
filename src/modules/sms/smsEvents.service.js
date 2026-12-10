@@ -1,3 +1,4 @@
+import { isPayomDeliveryUnknown } from './payomDelivery.js';
 import { SmsSettingsRepository } from './smsSettings.repository.js';
 import crypto from 'crypto';
 import { getBusinessDate } from '../../utils/businessTime.js';
@@ -297,7 +298,7 @@ export class SmsEventsService {
         const failureCode = sendResult.error?.code || 'PAYOM_DISPATCH_FAILED';
         const failureMessage = sendResult.error?.message || 'Ошибка отправки через провайдер';
 
-        if (failureCode === 'PAYOM_TIMEOUT') {
+        if (isPayomDeliveryUnknown(failureCode)) {
           const updated = await SmsEventsRepository.markDeliveryUnknown({ id: claimedEvent.id, failureCode, failureMessage });
           return { success: false, event: updated, error: sendResult.error };
         } else {
@@ -358,9 +359,13 @@ export class SmsEventsService {
       return { success: false, event, reconciled: false, reason: 'Нет связанных попыток отправки в sms_messages' };
     }
 
-    const hasSent = messages.some(m => m.status === 'sent' || m.status === 'delivered');
-    const hasDeliveryUnknown = messages.some(m => m.status === 'delivery_unknown');
-    const hasFailed = messages.some(m => m.status === 'failed');
+    const hasSent = messages.some(message =>
+      ['sent', 'delivered'].includes(message.payom_checked_status || message.status));
+    const hasDeliveryUnknown = messages.some(message =>
+      !message.payom_checked_status && (message.status === 'delivery_unknown'
+        || (message.status === 'failed' && isPayomDeliveryUnknown(message.error_code))));
+    const lastFailed = messages.find(message =>
+      message.payom_checked_status === 'not_accepted' || message.status === 'failed');
 
     let updatedEvent = null;
     let targetStatus = null;
@@ -375,15 +380,14 @@ export class SmsEventsService {
         failureCode: 'DELIVERY_UNKNOWN',
         failureMessage: 'Статус провайдера неопределён'
       });
-    } else if (hasFailed) {
+    } else if (lastFailed) {
       targetStatus = 'FAILED';
-      const lastFailed = messages.find(m => m.status === 'failed');
       updatedEvent = await SmsEventsRepository.markFailed({
         id: cleanEventId,
-        failureCode: lastFailed?.error_code || 'PROVIDER_FAILED',
-        failureMessage: lastFailed?.error_message || 'Отправка завершилась ошибкой'
+        failureCode: lastFailed.payom_checked_status === 'not_accepted' ? 'PAYOM_NOT_ACCEPTED' : lastFailed.error_code || 'PROVIDER_FAILED',
+        failureMessage: lastFailed.payom_checked_status === 'not_accepted' ? 'Payom не принял SMS по результатам сверки' : lastFailed.error_message || 'Отправка завершилась ошибкой'
       });
-      if (lastFailed) {
+      if (lastFailed.payom_checked_status !== 'not_accepted') {
         NotificationsService.notifySmsFailed(lastFailed).catch(err => {
           console.warn('Failed to dispatch SMS_FAILED notification on reconcile:', err.message);
         });
