@@ -1,5 +1,6 @@
 import { getDB } from '../../db/connection.js';
 import { normalizeSmsLanguage, resolveSmsTemplateLanguage } from './smsLanguages.js';
+import { isPayomDeliveryUnknown, PAYOM_DELIVERY_UNKNOWN_MESSAGE } from './payomDelivery.js';
 import { PayomSmsProvider } from './sms.provider.js';
 import { SmsRepository } from './sms.repository.js';
 import { LeadsRepository } from '../leads/leads.repository.js';
@@ -733,27 +734,11 @@ export class SmsService {
       throw new AppError('Сообщение содержит незаполненные переменные шаблона', 400);
     }
 
-    // Reuse pre-created outbox attempt record if existingMessageId provided
-    let dbRecord = null;
+    // Outbox events already have an audit row. Standalone sends create one before calling Payom.
     const cleanExistingId = parseOptionalBigInt(existingMessageId);
-    if (cleanExistingId) {
-      dbRecord = await SmsRepository.getById(cleanExistingId);
-      if (!dbRecord) {
-        throw new AppError('Предварительно созданная запись SMS не найдена. Отправка отменена', 500, 'SMS_ATTEMPT_NOT_FOUND');
-      }
-      if (dbRecord) {
-        await SmsRepository.updateMessageStatus(dbRecord.id, {
-          phone: normalizedPhone,
-          message: cleanedText,
-          language: smsLanguage,
-          status: 'sending'
-        });
-      }
-    }
-
-    if (!dbRecord) {
-      // Create initial queued record in DB FIRST (Audit Trail for non-outbox / standalone sends)
-      dbRecord = await SmsRepository.createMessage({
+    const dbRecord = cleanExistingId
+      ? await SmsRepository.getById(cleanExistingId)
+      : await SmsRepository.createMessage({
         clientId: normClientId,
         dealId: normDealId,
         contractId,
@@ -767,12 +752,18 @@ export class SmsService {
         createdBy: userId
       });
 
-      if (!dbRecord || !dbRecord.id) {
-        throw new AppError('Не удалось зарегистрировать сообщение в базе данных (Audit Trail error)', 500);
+    if (!dbRecord?.id) {
+      if (cleanExistingId) {
+        throw new AppError('Предварительно созданная запись SMS не найдена. Отправка отменена', 500, 'SMS_ATTEMPT_NOT_FOUND');
       }
-
-      await SmsRepository.updateMessageStatus(dbRecord.id, { status: 'sending' });
+      throw new AppError('Не удалось зарегистрировать сообщение в базе данных (Audit Trail error)', 500);
     }
+
+    await SmsRepository.startSending(dbRecord.id, {
+      phone: normalizedPhone,
+      message: cleanedText,
+      language: smsLanguage
+    });
 
     // 6. Call SMS Provider (Only reached if DB persistence succeeded)
     const providerResult = await this.provider.sendSms({
@@ -810,31 +801,35 @@ export class SmsService {
         }
       };
     } else {
+      const deliveryUnknown = isPayomDeliveryUnknown(providerResult.errorCode);
+      const status = deliveryUnknown ? 'delivery_unknown' : 'failed';
       await SmsRepository.updateMessageStatus(dbRecord.id, {
-        status: 'failed',
+        status,
         errorCode: providerResult.errorCode,
         errorMessage: providerResult.errorMessage
       });
 
-      NotificationsService.notifySmsFailed({
-        id: dbRecord.id,
-        recipient_phone: normalizedPhone,
-        error_message: providerResult.errorMessage || providerResult.errorCode || 'Сбой доставки',
-        created_at: now
-      }).catch(err => {
-        console.warn('Failed to dispatch SMS_FAILED notification:', err.message);
-      });
+      if (!deliveryUnknown) {
+        NotificationsService.notifySmsFailed({
+          id: dbRecord.id,
+          recipient_phone: normalizedPhone,
+          error_message: providerResult.errorMessage || providerResult.errorCode || 'Сбой доставки',
+          created_at: now
+        }).catch(err => {
+          console.warn('Failed to dispatch SMS_FAILED notification:', err.message);
+        });
+      }
 
       return {
         success: false,
         error: {
           code: providerResult.errorCode || 'SMS_SEND_FAILED',
-          message: providerResult.errorMessage || 'Не удалось отправить SMS'
+          message: deliveryUnknown ? PAYOM_DELIVERY_UNKNOWN_MESSAGE : providerResult.errorMessage || 'Не удалось отправить SMS'
         },
         data: {
           id: dbRecord.id,
           phone: normalizedPhone,
-          status: 'failed'
+          status
         }
       };
     }

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { protect, checkPermission, restrictTo } from '../../middleware/auth.middleware.js';
-import { sendSms, getHistory, getTemplates, previewSms, getTemplateAvailability } from './sms.controller.js';
+import { sendSms, getHistory, reviewPayomDelivery, getTemplates, previewSms, getTemplateAvailability } from './sms.controller.js';
 import { listEvents, getEventById, previewEvent, cancelEvent, confirmEvent, reconcileEvent, dryRunPaymentReminderDetector, runPaymentReminderDetector } from './smsEvents.controller.js';
 
 import {buyerOnboarding} from '../buyer-portal/instance.js';
@@ -35,6 +35,7 @@ router.post('/template-availability', checkPermission('sms.send'), getTemplateAv
 router.post('/preview', checkPermission('sms.send'), previewSms);
 router.post('/send', checkPermission('sms.send'), sendSms);
 router.get('/history', checkPermission('sms.history'), getHistory);
+router.post('/history/:id/payom-review', reviewPayomDelivery);
 router.get('/templates', getTemplates);
 
 export default router;

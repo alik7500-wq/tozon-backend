@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('../sms.repository.js', () => ({
   SmsRepository: {
     createMessage: vi.fn(),
+    startSending: vi.fn(),
     updateMessageStatus: vi.fn(),
     getById: vi.fn()
   }
@@ -34,6 +35,28 @@ describe('manual bilingual SMS dispatch with a fake provider (no Payom requests)
       expect(fakeProvider.sendSms).toHaveBeenCalledWith(expect.objectContaining({ text }));
     });
   }
+
+  it('records a returned timeout as unknown, and stops before Payom when a repeat is blocked', async () => {
+    const fakeProvider = {
+      sendSms: vi.fn().mockResolvedValue({ success: false, errorCode: 'PAYOM_TIMEOUT' })
+    };
+    const service = new SmsService(fakeProvider);
+    const request = { phone: '+992927000000', text: 'Салом', language: 'tj' };
+
+    const result = await service.sendSms(request);
+    expect(result).toMatchObject({
+      success: false, error: { code: 'PAYOM_TIMEOUT' }, data: { status: 'delivery_unknown' }
+    });
+    expect(SmsRepository.updateMessageStatus).toHaveBeenCalledWith(101, expect.objectContaining({
+      status: 'delivery_unknown', errorCode: 'PAYOM_TIMEOUT'
+    }));
+
+    SmsRepository.startSending.mockRejectedValueOnce(Object.assign(new Error('Повтор заблокирован'), {
+      code: 'SMS_DUPLICATE_DISPATCH'
+    }));
+    await expect(service.sendSms(request)).rejects.toMatchObject({ code: 'SMS_DUPLICATE_DISPATCH' });
+    expect(fakeProvider.sendSms).toHaveBeenCalledOnce();
+  });
 
   it('does not call provider when saving the SMS attempt fails', async () => {
     SmsRepository.createMessage.mockRejectedValueOnce(new Error('DB unavailable'));

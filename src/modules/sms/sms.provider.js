@@ -107,12 +107,11 @@ export class PayomSmsProvider extends BaseSmsProvider {
         signal: controller.signal
       });
 
-      clearTimeout(timer);
-
       let responseData;
       try {
         responseData = await response.json();
-      } catch {
+      } catch (error) {
+        if (controller.signal.aborted) throw error;
         responseData = { rawText: 'Non-JSON response from Payom' };
       }
 
@@ -150,9 +149,7 @@ export class PayomSmsProvider extends BaseSmsProvider {
       };
 
     } catch (err) {
-      clearTimeout(timer);
-
-      const isAbort = err.name === 'AbortError';
+      const isAbort = controller.signal.aborted || err.name === 'AbortError';
       const sanitizedError = this._sanitizeErrorMessage(err, activeToken);
 
       return {
@@ -162,6 +159,8 @@ export class PayomSmsProvider extends BaseSmsProvider {
         errorMessage: isAbort ? `Payom API request timed out after ${this.timeoutMs}ms` : sanitizedError,
         responseRaw: null
       };
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

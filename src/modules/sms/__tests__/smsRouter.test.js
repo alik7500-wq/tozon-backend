@@ -62,6 +62,23 @@ describe('SMS API Routes (/api/sms)', () => {
     managerToken = jwt.sign({ id: 2, role: 'MANAGER' }, secret);
   });
 
+  it('accepts Payom reconciliation only from an authenticated admin', async () => {
+    const recordReview = vi.spyOn(SmsRepository, 'recordPayomReview').mockResolvedValue({ id: 188 });
+    vi.spyOn(UsersRepository, 'findById').mockResolvedValueOnce({
+      id: 2, role: 'MANAGER', is_active: 1, permissions: ['sms.send', 'sms.history']
+    });
+    const sendReview = token => request(app).post('/api/sms/history/188/payom-review')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ outcome: 'delivered' });
+
+    expect((await sendReview(managerToken)).status).toBe(403);
+    expect(recordReview).not.toHaveBeenCalled();
+    const response = await sendReview(adminToken);
+    expect(response.status).toBe(200);
+    expect(recordReview).toHaveBeenCalledWith(188, 1, 'delivered');
+    recordReview.mockRestore();
+  });
+
   it('should reject unauthenticated requests with 401', async () => {
     const res = await request(app)
       .post('/api/sms/send')

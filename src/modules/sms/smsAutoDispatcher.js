@@ -1,3 +1,4 @@
+import { isPayomDeliveryUnknown, PAYOM_DELIVERY_UNKNOWN_MESSAGE } from './payomDelivery.js';
 import { SmsSettingsRepository } from './smsSettings.repository.js';
 import { SmsEventsRepository } from './smsEvents.repository.js';
 import { defaultSmsEventsService } from './smsEvents.service.js';
@@ -124,69 +125,43 @@ export class SmsAutoDispatcher {
           continue;
         }
 
-        // 5. Pre-send attempt record in sms_messages (status: queued)
+        // 5. Register and claim the same Payom payload used by the provider.
+        const senderName = this.smsService.provider.defaultSenderName || 'TOZON-PLAZA';
+        const text = preview.text.trim();
         const attemptRow = await SmsRepository.createMessage({
           clientId: claimedEvent.client_id,
           dealId: claimedEvent.deal_id,
           paymentId: claimedEvent.payment_id,
           eventId: claimedEvent.id,
           phone: normPhone.normalized,
-          message: preview.text,
+          message: text,
+          senderName,
           status: 'queued',
           provider: 'PAYOM',
           createdBy: null
         });
 
         const attemptId = attemptRow.id;
+        await SmsRepository.startSending(attemptId);
 
         // 6. Provider Call
         let providerResult;
         try {
           providerResult = await this.smsService.provider.sendSms({
             phone: normPhone.normalized,
-            text: preview.text
+            text,
+            senderName
           });
-        } catch (sendErr) {
-          const isTimeoutOrNetwork =
-            sendErr.code === 'ETIMEDOUT' ||
-            sendErr.code === 'ECONNRESET' ||
-            sendErr.code === 'ENOTFOUND' ||
-            sendErr.message?.toLowerCase().includes('timeout');
-
-          if (isTimeoutOrNetwork) {
-            await SmsRepository.updateMessageStatus(attemptId, {
-              status: 'DELIVERY_UNKNOWN',
-              errorCode: 'PAYOM_TIMEOUT',
-              errorMessage: sendErr.message
-            });
-            await SmsEventsRepository.markDeliveryUnknown({
-              id: claimedEvent.id,
-              failureCode: 'PAYOM_TIMEOUT',
-              failureMessage: sendErr.message
-            });
-            stats.deliveryUnknown++;
-            continue;
-          } else {
-            await SmsRepository.updateMessageStatus(attemptId, {
-              status: 'failed',
-              errorCode: sendErr.code || 'PROVIDER_ERROR',
-              errorMessage: sendErr.message
-            });
-            await SmsEventsRepository.markFailed({
-              id: claimedEvent.id,
-              failureCode: sendErr.code || 'PROVIDER_ERROR',
-              failureMessage: sendErr.message
-            });
-            stats.failed++;
-            continue;
-          }
+        } catch (error) {
+          // The request may have reached Payom even if the provider threw before acknowledging it.
+          providerResult = { success: false, errorCode: 'PAYOM_NETWORK_ERROR', errorMessage: error.message };
         }
 
         // 7. Process Provider Result
         if (providerResult && providerResult.success) {
           await SmsRepository.updateMessageStatus(attemptId, {
             status: 'sent',
-            providerMessageId: providerResult.data?.provider_message_id || null,
+            providerMessageId: providerResult.providerMessageId || providerResult.data?.provider_message_id || null,
             sentAt: new Date().toISOString()
           });
           await SmsEventsRepository.markSent({
@@ -195,25 +170,31 @@ export class SmsAutoDispatcher {
           });
           stats.sent++;
         } else {
-          const errMsg = providerResult?.error?.message || 'Payom отклонил отправку SMS';
-          const errCode = providerResult?.error?.code || 'PAYOM_REJECTED';
+          const failureCode = providerResult?.errorCode || providerResult?.error?.code || 'PAYOM_REJECTED';
+          const failureMessage = providerResult?.errorMessage || providerResult?.error?.message || 'Payom отклонил отправку SMS';
+          const deliveryUnknown = isPayomDeliveryUnknown(failureCode);
           await SmsRepository.updateMessageStatus(attemptId, {
-            status: 'failed',
-            errorCode: errCode,
-            errorMessage: errMsg
+            status: deliveryUnknown ? 'delivery_unknown' : 'failed',
+            errorCode: failureCode,
+            errorMessage: failureMessage
           });
-          await SmsEventsRepository.markFailed({
-            id: claimedEvent.id,
-            failureCode: errCode,
-            failureMessage: errMsg
-          });
-          stats.failed++;
+          if (deliveryUnknown) {
+            await SmsEventsRepository.markDeliveryUnknown({
+              id: claimedEvent.id,
+              failureCode,
+              failureMessage: PAYOM_DELIVERY_UNKNOWN_MESSAGE
+            });
+            stats.deliveryUnknown++;
+          } else {
+            await SmsEventsRepository.markFailed({ id: claimedEvent.id, failureCode, failureMessage });
+            stats.failed++;
+          }
         }
       } catch (err) {
         console.error(`Error auto-dispatching event ${event.id}:`, err.message);
         await SmsEventsRepository.markFailed({
           id: claimedEvent.id,
-          failureCode: 'AUTO_DISPATCH_ERROR',
+          failureCode: err.code || 'AUTO_DISPATCH_ERROR',
           failureMessage: err.message
         });
         stats.errors++;
