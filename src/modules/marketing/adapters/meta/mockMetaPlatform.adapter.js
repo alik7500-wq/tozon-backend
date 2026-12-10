@@ -1,6 +1,8 @@
 import { AdPlatformAdapter } from '../adPlatform.interface.js';
 import {
   AdAccountSchema,
+  AdSchema,
+  AdSetSchema,
   CampaignSchema,
   DailyInsightSchema,
   PageSummarySchema,
@@ -18,7 +20,7 @@ import {
   SANDBOX_TOZON_PLAZA_ACCOUNT,
 } from '../../fixtures/metaSandbox.fixtures.js';
 
-export const M01_REQUIRED_META_SCOPES = Object.freeze(['ads_read', 'pages_show_list']);
+export const M01_REQUIRED_META_SCOPES = Object.freeze(['ads_read']);
 
 /**
  * Deterministic in-memory mock implementation of AdPlatformAdapter for M00.2/M01 sandbox.
@@ -31,9 +33,11 @@ export class MockMetaPlatformAdapter extends AdPlatformAdapter {
     this.isMock = true;
     this.accounts = options.accounts ?? [SANDBOX_TOZON_PLAZA_ACCOUNT];
     this.campaigns = options.campaigns ?? SANDBOX_CAMPAIGNS;
+    this.adSets = options.adSets ?? [];
+    this.ads = options.ads ?? [];
     this.insights = options.insights ?? SANDBOX_INSIGHTS_DAILY;
     this.pages = options.pages ?? SANDBOX_PAGES;
-    this.grantedScopes = options.grantedScopes ?? ['ads_read', 'pages_show_list', 'business_management'];
+    this.grantedScopes = options.grantedScopes ?? ['ads_read', 'pages_show_list'];
     this.simulateFailure = options.simulateFailure ?? null;
     this.rateLimitHeaders = options.rateLimitHeaders ?? {
       'x-ad-account-usage': JSON.stringify({ acc_id_util_pct: 12 }),
@@ -70,7 +74,7 @@ export class MockMetaPlatformAdapter extends AdPlatformAdapter {
       isValid,
       status: isValid ? 'ACTIVE' : 'ERROR',
       appId: SANDBOX_META_APP_ID,
-      expiresAt: null, // System User non-expiring token model
+      expiresAt: null,
       grantedScopes: [...this.grantedScopes],
       missingRequiredScopes,
       checkedAt: new Date().toISOString(),
@@ -105,6 +109,26 @@ export class MockMetaPlatformAdapter extends AdPlatformAdapter {
     const filtered = this.campaigns.filter(c => c.externalAccountId === externalAccountId);
     return {
       items: filtered.map(c => CampaignSchema.parse(c)),
+      rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders),
+      isMock: true,
+    };
+  }
+
+  async listAdSets(externalAccountId) {
+    this._maybeThrowSimulatedFailure();
+    const filtered = this.adSets.filter(s => s.externalAccountId === externalAccountId);
+    return {
+      items: filtered.map(s => AdSetSchema.parse(s)),
+      rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders),
+      isMock: true,
+    };
+  }
+
+  async listAds(externalAccountId) {
+    this._maybeThrowSimulatedFailure();
+    const filtered = this.ads.filter(a => a.externalAccountId === externalAccountId);
+    return {
+      items: filtered.map(a => AdSchema.parse(a)),
       rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders),
       isMock: true,
     };

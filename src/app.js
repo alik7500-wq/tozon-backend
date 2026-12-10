@@ -42,6 +42,7 @@ import smsRouter from './modules/sms/sms.router.js';
 import smsInternalRouter from './modules/sms/smsInternal.router.js';
 import apartmentsRouter from './modules/apartments/apartments.router.js';
 import { automationRouter } from './modules/automation/automation.router.js';
+import { marketingRouter } from './modules/marketing/marketing.router.js';
 import uploadRouter from './modules/upload/upload.routes.js';
 import dictionariesRouter from './modules/dictionaries/dictionaries.router.js';
 import visual3dRouter from './modules/visual3d/visual3d.router.js';
@@ -179,6 +180,7 @@ app.use('/api/search', searchRouter);
 app.use('/api/documents', documentsRouter);
 app.use('/api/document-settings', documentSettingsRouter);
 app.use('/api/sales-plans', salesPlansRouter);
+app.use('/api/marketing', marketingRouter);
 
 // Global Error Handler
 app.use(errorHandler);

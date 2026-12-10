@@ -9,7 +9,8 @@ const pairs = {
   'inventory.view': 'inventory.manage', 'leads.view': 'leads.manage',
   'deals.view': 'deals.manage', 'contracts.view': 'contracts.manage',
   'tasks.view': 'tasks.manage', 'automation.view': 'automation.manage',
-  'users.view': 'users.manage', 'settings.view': 'settings.manage'
+  'users.view': 'users.manage', 'settings.view': 'settings.manage',
+  'marketing.view': 'marketing.manage'
 };
 export const readKey = key => Object.keys(pairs).find(k => pairs[k] === key) || key;
 export const writeKey = key => pairs[key] || `${key}.write`;
@@ -152,6 +153,10 @@ export const authorizeSectionRequest = async req => {
   else if (path.startsWith('/api/sales-plans')) {
     key = 'leads.view';
     if (user.role === 'FINANCE_MANAGER') allowed = false;
+  }
+  else if (path.startsWith('/api/marketing')) {
+    key = 'marketing.view';
+    if (!read) allowed = false;
   }
   else if (path.startsWith('/api/tasks')) key = 'tasks.view';
   else if (path.startsWith('/api/roles')) key = 'users.view';

@@ -54,12 +54,38 @@ export const CampaignSchema = z.object({
   stopTime: z.string().datetime().nullable().optional(),
 });
 
+export const AdSetSchema = z.object({
+  externalAdSetId: z.string().min(1),
+  externalCampaignId: z.string().min(1),
+  externalAccountId: z.string().min(1),
+  platform: z.enum(AD_PLATFORMS).default('META'),
+  organizationId: z.number().int().positive().default(1),
+  name: z.string().min(1).max(255),
+  status: z.enum(['ACTIVE', 'PAUSED', 'ARCHIVED', 'DELETED']),
+  effectiveStatus: z.string().min(1),
+  optimizationGoal: z.string().nullable().optional(),
+  dailyBudgetMinor: z.number().int().nonnegative().nullable(),
+  currency: z.string().length(3).toUpperCase(),
+});
+
+export const AdSchema = z.object({
+  externalAdId: z.string().min(1),
+  externalAdSetId: z.string().min(1),
+  externalCampaignId: z.string().min(1),
+  externalAccountId: z.string().min(1),
+  platform: z.enum(AD_PLATFORMS).default('META'),
+  organizationId: z.number().int().positive().default(1),
+  name: z.string().min(1).max(255),
+  status: z.enum(['ACTIVE', 'PAUSED', 'ARCHIVED', 'DELETED']),
+  effectiveStatus: z.string().min(1),
+});
+
 export const DailyInsightSchema = z.object({
   externalAccountId: z.string().min(1),
   externalCampaignId: z.string().min(1),
   externalAdSetId: z.string().min(1).nullable().optional(),
   externalAdId: z.string().min(1).nullable().optional(),
-  grain: z.enum(['CAMPAIGN', 'AD']).default('CAMPAIGN'),
+  grain: z.enum(['ACCOUNT', 'CAMPAIGN', 'AD']).default('CAMPAIGN'),
   metricDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'metricDate must be YYYY-MM-DD'),
   currency: z.string().length(3).toUpperCase(),
   spendMinor: z.number().int().nonnegative(),
@@ -68,6 +94,7 @@ export const DailyInsightSchema = z.object({
   clicks: z.number().int().nonnegative(),
   inlineLinkClicks: z.number().int().nonnegative().default(0),
   platformLeads: z.number().int().nonnegative().default(0),
+  resultsCount: z.number().int().nonnegative().default(0),
 });
 
 export const PageSummarySchema = z.object({
@@ -91,6 +118,7 @@ export const SyncLogEntrySchema = z.object({
 /**
  * Deterministic backend KPI calculator using integer minor units.
  * Zero-division safe: returns null when denominator is 0.
+ * CPL is calculated strictly when reliable platformLeads > 0.
  */
 export function computeMarketingKpis(rows = []) {
   let spendMinor = 0;
@@ -99,6 +127,7 @@ export function computeMarketingKpis(rows = []) {
   let clicks = 0;
   let inlineLinkClicks = 0;
   let platformLeads = 0;
+  let resultsCount = 0;
 
   for (const row of rows) {
     const parsed = DailyInsightSchema.parse(row);
@@ -108,12 +137,14 @@ export function computeMarketingKpis(rows = []) {
     clicks += parsed.clicks;
     inlineLinkClicks += parsed.inlineLinkClicks;
     platformLeads += parsed.platformLeads;
+    resultsCount += parsed.resultsCount > 0 ? parsed.resultsCount : parsed.platformLeads;
   }
 
   const ctrPct = impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : null;
   const cpcMinor = clicks > 0 ? Math.round(spendMinor / clicks) : null;
-  const cplMinor = platformLeads > 0 ? Math.round(spendMinor / platformLeads) : null;
   const cpmMinor = impressions > 0 ? Math.round((spendMinor * 1000) / impressions) : null;
+  const cplMinor = platformLeads > 0 ? Math.round(spendMinor / platformLeads) : null;
+  const costPerResultMinor = resultsCount > 0 ? Math.round(spendMinor / resultsCount) : null;
 
   return {
     spendMinor,
@@ -122,9 +153,11 @@ export function computeMarketingKpis(rows = []) {
     clicks,
     inlineLinkClicks,
     platformLeads,
+    resultsCount,
     ctrPct,
     cpcMinor,
-    cplMinor,
     cpmMinor,
+    cplMinor,
+    costPerResultMinor,
   };
 }

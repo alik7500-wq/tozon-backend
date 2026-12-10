@@ -2,7 +2,7 @@ import { MarketingNotImplementedError } from '../errors/marketingErrors.js';
 
 /**
  * Platform-agnostic advertising adapter interface (M01 read-only surface).
- * Future adapters (MetaPlatformAdapter, GoogleAdsAdapter, TelegramAdsAdapter)
+ * Future adapters (MetaMarketingPlatformAdapter, GoogleAdsAdapter, TelegramAdsAdapter)
  * must implement all read methods and validate outputs against marketing.contracts.js.
  */
 export class AdPlatformAdapter {
@@ -24,6 +24,14 @@ export class AdPlatformAdapter {
 
   async listCampaigns(_externalAccountId, _options) {
     throw new Error('AdPlatformAdapter.listCampaigns() must be implemented');
+  }
+
+  async listAdSets(_externalAccountId, _options) {
+    throw new Error('AdPlatformAdapter.listAdSets() must be implemented');
+  }
+
+  async listAds(_externalAccountId, _options) {
+    throw new Error('AdPlatformAdapter.listAds() must be implemented');
   }
 
   async getDailyInsights(_externalAccountId, _options) {

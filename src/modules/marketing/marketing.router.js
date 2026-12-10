@@ -1,0 +1,43 @@
+import express from 'express';
+import { protect } from '../../middleware/auth.middleware.js';
+import { createMarketingController } from './marketing.controller.js';
+import { MarketingService } from './marketing.service.js';
+
+export function createMarketingRouter({ service = null, authMiddleware = protect } = {}) {
+  const router = express.Router();
+  const controller = createMarketingController(service || new MarketingService());
+
+  router.use(authMiddleware);
+
+  // Strictly Read-Only GET endpoints in M01.
+  router.get('/status', controller.getStatus);
+  router.get('/overview', controller.getOverview);
+  router.get('/campaigns', controller.getCampaigns);
+  router.get('/adsets', controller.getAdSets);
+  router.get('/ads', controller.getAds);
+  router.get('/insights', controller.getInsights);
+
+  // Explicit 405 Method Not Allowed for any non-GET request on /api/marketing.
+  router.use((req, res) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return res.status(405).json({
+        success: false,
+        error: {
+          code: 'MARKETING_READ_ONLY_M01',
+          message: 'Модуль маркетинга работает в режиме только чтение (M01)',
+        },
+      });
+    }
+    return res.status(404).json({
+      success: false,
+      error: {
+        code: 'MARKETING_ROUTE_NOT_FOUND',
+        message: 'Маршрут маркетинга не найден',
+      },
+    });
+  });
+
+  return router;
+}
+
+export const marketingRouter = createMarketingRouter();
