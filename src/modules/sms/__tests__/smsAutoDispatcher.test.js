@@ -169,7 +169,10 @@ describe('V1.6A AUTO PAYMENT_REMINDER Implementation Tests', () => {
     expect(result.deliveryUnknown).toBe(1);
     expect(SmsEventsRepository.markDeliveryUnknown).toHaveBeenCalledWith(expect.objectContaining({
       id: 52,
-      failureCode: 'PAYOM_TIMEOUT'
+      failureCode: 'PAYOM_NETWORK_ERROR'
+    }));
+    expect(SmsRepository.updateMessageStatus).toHaveBeenCalledWith(903, expect.objectContaining({
+      status: 'delivery_unknown'
     }));
     expect(SmsEventsRepository.revertToAwaitingConfirmation).not.toHaveBeenCalled();
   });
