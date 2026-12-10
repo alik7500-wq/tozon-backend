@@ -1,0 +1,62 @@
+name: R16 isolated security remediation
+on:
+  push:
+    branches: [codex/r16-security-remediation]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      DOTENV_CONFIG_PATH: /dev/null
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.6.0
+      - run: npm ci
+      - name: Targeted SQL and server policy tests
+        run: |
+          NODE_ENV=test SUPABASE_URL=http://127.0.0.1:1 TEST_SUPABASE_URL=http://127.0.0.1:1 SUPABASE_KEY=fixture NODE_OPTIONS=--import=./ops/r16/test-network-guard.mjs npm test -- ops/r10 ops/r11
+      - name: Install isolated browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/r16-browser" --no-save --package-lock=false @playwright/test@1.55.0
+          "$RUNNER_TEMP/r16-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Native Supabase Data API and Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/r16-stack"
+          mkdir -p "$scratch"
+          (cd "$scratch" && supabase init && supabase start -x realtime,storage-api,imgproxy,mailpit,postgres-meta,studio,edge-runtime,logflare,vector,supavisor) >"$RUNNER_TEMP/r16-stack.log" 2>&1
+          (cd "$scratch" && supabase status -o env > "$RUNNER_TEMP/r16.env")
+          export SUPABASE_URL=http://127.0.0.1:54321 TEST_SUPABASE_URL=http://127.0.0.1:54321
+          export SUPABASE_KEY="$(sed -n 's/^ANON_KEY="\(.*\)"$/\1/p' "$RUNNER_TEMP/r16.env")"
+          export TEST_SUPABASE_SERVICE_ROLE_KEY="$(sed -n 's/^SERVICE_ROLE_KEY="\(.*\)"$/\1/p' "$RUNNER_TEMP/r16.env")"
+          export R16_LOCAL_AUTH_JWT="$(sed -n 's/^JWT_SECRET="\(.*\)"$/\1/p' "$RUNNER_TEMP/r16.env")"
+          test -n "$SUPABASE_KEY" && test -n "$TEST_SUPABASE_SERVICE_ROLE_KEY"
+          export NODE_ENV=test JWT_SECRET=r16-synthetic-user-token SUPABASE_SERVER_ACCESS=service_role
+          export NODE_OPTIONS=--import="$PWD/ops/r16/test-network-guard.mjs"
+          db="$(docker ps --filter name=supabase_db_ --format '{{.Names}}')"
+          test "$(wc -l <<< "$db")" = 1 && test -n "$db"
+          sql() { docker exec -i "$db" psql -X -U postgres -d postgres -v ON_ERROR_STOP=1 "$@"; }
+          node ops/r16/native-fixture.mjs | sql
+          sql < ops/r16/effective-access.sql
+          for _ in 1 2; do
+            sql < ops/r10/restrict-sensitive-data.sql
+            sql < ops/r11/restrict-remaining-tables.sql
+          done
+          sql < ops/r16/effective-access.sql
+          sql -At -c "SELECT (SELECT amount FROM public.payments WHERE id=1)=7510 AND (SELECT project_id FROM public.identity_documents WHERE id=1)=1 AND (SELECT count(*) FROM public.unit_status_history)=0" | grep -Fx t
+          sql -c "NOTIFY pgrst, 'reload schema';"
+          node ops/r16/native-api.mjs
+          node ops/r16/native-app.mjs > "$RUNNER_TEMP/r16-app.log" 2>&1 &
+          trap 'cat "$RUNNER_TEMP/r16-app.log" >&2' ERR
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:17842/ready
+          NODE_PATH="$RUNNER_TEMP/r16-browser/node_modules" node ops/r16/browser.cjs
