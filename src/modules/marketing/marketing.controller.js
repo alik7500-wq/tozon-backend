@@ -51,6 +51,9 @@ export function createMarketingController(service = new MarketingService()) {
     getCampaigns: async (req, res) => {
       try {
         const data = await service.getCampaigns(req.user, {
+          period: req.query?.period || 'last_7d',
+          dateFrom: req.query?.date_from || null,
+          dateTo: req.query?.date_to || null,
           accountId: req.query?.account_id || null,
           forceRefresh: isRefresh(req),
         });
@@ -60,9 +63,30 @@ export function createMarketingController(service = new MarketingService()) {
       }
     },
 
+    exportCampaignsExcel: async (req, res) => {
+      try {
+        const { buffer, filename } = await service.exportCampaignsExcel(req.user, {
+          period: req.query?.period || 'last_7d',
+          dateFrom: req.query?.date_from || null,
+          dateTo: req.query?.date_to || null,
+          accountId: req.query?.account_id || null,
+          forceRefresh: isRefresh(req),
+        });
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        return res.status(200).send(Buffer.from(buffer));
+      } catch (err) {
+        return handleMarketingError(err, res);
+      }
+    },
+
     getAdSets: async (req, res) => {
       try {
         const data = await service.getAdSets(req.user, {
+          campaignId: req.query?.campaign_id || null,
+          period: req.query?.period || 'last_7d',
+          dateFrom: req.query?.date_from || null,
+          dateTo: req.query?.date_to || null,
           accountId: req.query?.account_id || null,
           forceRefresh: isRefresh(req),
         });
@@ -75,6 +99,11 @@ export function createMarketingController(service = new MarketingService()) {
     getAds: async (req, res) => {
       try {
         const data = await service.getAds(req.user, {
+          campaignId: req.query?.campaign_id || null,
+          adSetId: req.query?.adset_id || null,
+          period: req.query?.period || 'last_7d',
+          dateFrom: req.query?.date_from || null,
+          dateTo: req.query?.date_to || null,
           accountId: req.query?.account_id || null,
           forceRefresh: isRefresh(req),
         });

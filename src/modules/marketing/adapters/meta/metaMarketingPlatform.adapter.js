@@ -122,10 +122,30 @@ export function resolveDushanbePeriod({ period = 'last_7d', dateFrom = null, dat
   };
 
   if (period === 'today') return { since: until, until, period: 'today' };
+  if (period === 'yesterday') {
+    const yday = subtractDays(1);
+    return { since: yday, until: yday, period: 'yesterday' };
+  }
   if (period === 'last_14d') return { since: subtractDays(13), until, period: 'last_14d' };
   if (period === 'last_30d') return { since: subtractDays(29), until, period: 'last_30d' };
   if (period === 'this_month') return { since: `${until.slice(0, 8)}01`, until, period: 'this_month' };
   return { since: subtractDays(6), until, period: 'last_7d' };
+}
+
+/**
+ * Computes the immediately preceding equal-length date range (Asia/Dushanbe YYYY-MM-DD).
+ */
+export function resolvePreviousPeriod({ since, until }) {
+  const startMs = new Date(`${since}T00:00:00Z`).getTime();
+  const endMs = new Date(`${until}T00:00:00Z`).getTime();
+  const days = Math.max(1, Math.round((endMs - startMs) / 86400000) + 1);
+  const prevEnd = new Date(startMs - 86400000);
+  const prevStart = new Date(prevEnd.getTime() - (days - 1) * 86400000);
+  return {
+    since: prevStart.toISOString().slice(0, 10),
+    until: prevEnd.toISOString().slice(0, 10),
+    days,
+  };
 }
 
 /**
@@ -431,62 +451,71 @@ export class MetaMarketingPlatformAdapter extends AdPlatformAdapter {
     return result;
   }
 
-  async listAdSets(externalAccountId, { forceRefresh = false, currency = 'USD' } = {}) {
+  async listAdSets(externalAccountId, { forceRefresh = false, currency = 'USD', campaignId = null } = {}) {
     const accountId = this._assertAccountAllowed(externalAccountId);
     const cacheKey = `adsets:${accountId}`;
-    const cached = this._getCached(cacheKey, forceRefresh);
-    if (cached) return cached;
+    let cached = this._getCached(cacheKey, forceRefresh);
+    if (!cached) {
+      const { items: rawItems, rateLimit, pagesFetched } = await this._graphGetPaginated(`/${accountId}/adsets`, {
+        fields: 'id,name,campaign_id,status,effective_status,optimization_goal,daily_budget',
+        limit: 50,
+      });
 
-    const { items: rawItems, rateLimit, pagesFetched } = await this._graphGetPaginated(`/${accountId}/adsets`, {
-      fields: 'id,name,campaign_id,status,effective_status,optimization_goal,daily_budget',
-      limit: 50,
-    });
+      const allItems = rawItems.map(s => AdSetSchema.parse({
+        externalAdSetId: String(s.id),
+        externalCampaignId: String(s.campaign_id),
+        externalAccountId: accountId,
+        platform: 'META',
+        organizationId: 1,
+        name: String(s.name || s.id),
+        status: normalizeStatus(s.status),
+        effectiveStatus: String(s.effective_status || s.status || 'UNKNOWN'),
+        optimizationGoal: s.optimization_goal ? String(s.optimization_goal) : null,
+        dailyBudgetMinor: toBudgetMinor(s.daily_budget),
+        currency: String(currency || 'USD').toUpperCase(),
+      }));
 
-    const items = rawItems.map(s => AdSetSchema.parse({
-      externalAdSetId: String(s.id),
-      externalCampaignId: String(s.campaign_id),
-      externalAccountId: accountId,
-      platform: 'META',
-      organizationId: 1,
-      name: String(s.name || s.id),
-      status: normalizeStatus(s.status),
-      effectiveStatus: String(s.effective_status || s.status || 'UNKNOWN'),
-      optimizationGoal: s.optimization_goal ? String(s.optimization_goal) : null,
-      dailyBudgetMinor: toBudgetMinor(s.daily_budget),
-      currency: String(currency || 'USD').toUpperCase(),
-    }));
+      cached = { items: allItems, rateLimit, pagesFetched, isMock: false };
+      this._setCached(cacheKey, cached);
+    }
 
-    const result = { items, rateLimit, pagesFetched, isMock: false };
-    this._setCached(cacheKey, result);
-    return result;
+    const items = campaignId
+      ? cached.items.filter(s => s.externalCampaignId === String(campaignId))
+      : cached.items;
+    return { ...cached, items };
   }
 
-  async listAds(externalAccountId, { forceRefresh = false } = {}) {
+  async listAds(externalAccountId, { forceRefresh = false, campaignId = null, adSetId = null } = {}) {
     const accountId = this._assertAccountAllowed(externalAccountId);
     const cacheKey = `ads:${accountId}`;
-    const cached = this._getCached(cacheKey, forceRefresh);
-    if (cached) return cached;
+    let cached = this._getCached(cacheKey, forceRefresh);
+    if (!cached) {
+      const { items: rawItems, rateLimit, pagesFetched } = await this._graphGetPaginated(`/${accountId}/ads`, {
+        fields: 'id,name,adset_id,campaign_id,status,effective_status',
+        limit: 50,
+      });
 
-    const { items: rawItems, rateLimit, pagesFetched } = await this._graphGetPaginated(`/${accountId}/ads`, {
-      fields: 'id,name,adset_id,campaign_id,status,effective_status',
-      limit: 50,
-    });
+      const allItems = rawItems.map(a => AdSchema.parse({
+        externalAdId: String(a.id),
+        externalAdSetId: String(a.adset_id),
+        externalCampaignId: String(a.campaign_id),
+        externalAccountId: accountId,
+        platform: 'META',
+        organizationId: 1,
+        name: String(a.name || a.id),
+        status: normalizeStatus(a.status),
+        effectiveStatus: String(a.effective_status || a.status || 'UNKNOWN'),
+      }));
 
-    const items = rawItems.map(a => AdSchema.parse({
-      externalAdId: String(a.id),
-      externalAdSetId: String(a.adset_id),
-      externalCampaignId: String(a.campaign_id),
-      externalAccountId: accountId,
-      platform: 'META',
-      organizationId: 1,
-      name: String(a.name || a.id),
-      status: normalizeStatus(a.status),
-      effectiveStatus: String(a.effective_status || a.status || 'UNKNOWN'),
-    }));
+      cached = { items: allItems, rateLimit, pagesFetched, isMock: false };
+      this._setCached(cacheKey, cached);
+    }
 
-    const result = { items, rateLimit, pagesFetched, isMock: false };
-    this._setCached(cacheKey, result);
-    return result;
+    const items = cached.items.filter(a =>
+      (!campaignId || a.externalCampaignId === String(campaignId))
+      && (!adSetId || a.externalAdSetId === String(adSetId)),
+    );
+    return { ...cached, items };
   }
 
   async getDailyInsights(externalAccountId, { period = 'last_7d', dateFrom = null, dateTo = null, level = 'campaign', currency = 'USD', forceRefresh = false } = {}) {
@@ -518,6 +547,55 @@ export class MetaMarketingPlatformAdapter extends AdPlatformAdapter {
         spendMinor: toMinor(r.spend),
         impressions: Math.max(0, Math.round(Number(r.impressions || 0))),
         reach: Math.max(0, Math.round(Number(r.reach || 0))),
+        clicks: Math.max(0, Math.round(Number(r.clicks || 0))),
+        inlineLinkClicks: Math.max(0, Math.round(Number(r.inline_link_clicks || 0))),
+        platformLeads: reliableLeads,
+        resultsCount,
+      });
+    });
+
+    const result = { items, range, rateLimit, pagesFetched, isMock: false };
+    this._setCached(cacheKey, result);
+    return result;
+  }
+
+  /**
+   * Fetches Meta period-aggregated insights WITHOUT time_increment so Meta returns
+   * true deduplicated reach and frequency for the entire period (never summed across days).
+   */
+  async getPeriodInsights(externalAccountId, { period = 'last_7d', dateFrom = null, dateTo = null, level = 'account', currency = 'USD', forceRefresh = false } = {}) {
+    const accountId = this._assertAccountAllowed(externalAccountId);
+    const range = resolveDushanbePeriod({ period, dateFrom, dateTo });
+    const cacheKey = `period_insights:${accountId}:${level}:${range.since}:${range.until}`;
+    const cached = this._getCached(cacheKey, forceRefresh);
+    if (cached) return cached;
+
+    const { items: rawItems, rateLimit, pagesFetched } = await this._graphGetPaginated(`/${accountId}/insights`, {
+      level,
+      time_range: { since: range.since, until: range.until },
+      fields: 'campaign_id,adset_id,ad_id,date_start,spend,impressions,reach,frequency,clicks,inline_link_clicks,actions',
+      limit: 100,
+    });
+
+    const grainMap = { account: 'ACCOUNT', campaign: 'CAMPAIGN', adset: 'ADSET', ad: 'AD' };
+    const items = rawItems.map(r => {
+      const reliableLeads = extractReliableLeads(r.actions);
+      const resultsCount = extractResultsCount(r.actions, reliableLeads);
+      const freq = r.frequency !== undefined && r.frequency !== null && Number.isFinite(Number(r.frequency))
+        ? Number(Number(r.frequency).toFixed(2))
+        : null;
+      return DailyInsightSchema.parse({
+        externalAccountId: accountId,
+        externalCampaignId: String(r.campaign_id || 'account'),
+        externalAdSetId: r.adset_id ? String(r.adset_id) : null,
+        externalAdId: r.ad_id ? String(r.ad_id) : null,
+        grain: grainMap[level] || 'ACCOUNT',
+        metricDate: String(r.date_start || range.since),
+        currency: String(currency || 'USD').toUpperCase(),
+        spendMinor: toMinor(r.spend),
+        impressions: Math.max(0, Math.round(Number(r.impressions || 0))),
+        reach: Math.max(0, Math.round(Number(r.reach || 0))),
+        frequency: freq,
         clicks: Math.max(0, Math.round(Number(r.clicks || 0))),
         inlineLinkClicks: Math.max(0, Math.round(Number(r.inline_link_clicks || 0))),
         platformLeads: reliableLeads,

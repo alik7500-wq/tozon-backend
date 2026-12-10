@@ -9,10 +9,11 @@ export function createMarketingRouter({ service = null, authMiddleware = protect
 
   router.use(authMiddleware);
 
-  // Strictly Read-Only GET endpoints in M01.
+  // Strictly Read-Only GET endpoints in M01–M02.
   router.get('/status', controller.getStatus);
   router.get('/overview', controller.getOverview);
   router.get('/campaigns', controller.getCampaigns);
+  router.get('/campaigns/export', controller.exportCampaignsExcel);
   router.get('/adsets', controller.getAdSets);
   router.get('/ads', controller.getAds);
   router.get('/insights', controller.getInsights);
@@ -24,7 +25,7 @@ export function createMarketingRouter({ service = null, authMiddleware = protect
         success: false,
         error: {
           code: 'MARKETING_READ_ONLY_M01',
-          message: 'Модуль маркетинга работает в режиме только чтение (M01)',
+          message: 'Модуль маркетинга работает в режиме только чтение',
         },
       });
     }

@@ -179,7 +179,8 @@ describe('MetaMarketingPlatformAdapter (Live Read-Only with HTTP stubs)', () => 
     const kpis = computeMarketingKpis(insights.items);
     expect(kpis.spendMinor).toBe(6000);
     expect(kpis.impressions).toBe(15000);
-    expect(kpis.reach).toBe(12200);
+    expect(kpis.reach).toBeNull(); // M02 accuracy rule: never sum unique reach across days/campaigns
+    expect(computeMarketingKpis(insights.items, { aggregatedReach: 10500 }).reach).toBe(10500);
     expect(kpis.clicks).toBe(350);
     expect(kpis.ctrPct).toBe(2.33);
     expect(kpis.cpcMinor).toBe(17);

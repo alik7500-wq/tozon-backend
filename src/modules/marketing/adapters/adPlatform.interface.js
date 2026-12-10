@@ -1,9 +1,7 @@
 import { MarketingNotImplementedError } from '../errors/marketingErrors.js';
 
 /**
- * Platform-agnostic advertising adapter interface (M01 read-only surface).
- * Future adapters (MetaMarketingPlatformAdapter, GoogleAdsAdapter, TelegramAdsAdapter)
- * must implement all read methods and validate outputs against marketing.contracts.js.
+ * Platform-agnostic advertising adapter interface (M01–M02 read-only surface).
  */
 export class AdPlatformAdapter {
   getPlatform() {
@@ -38,11 +36,15 @@ export class AdPlatformAdapter {
     throw new Error('AdPlatformAdapter.getDailyInsights() must be implemented');
   }
 
+  async getPeriodInsights(_externalAccountId, _options) {
+    throw new Error('AdPlatformAdapter.getPeriodInsights() must be implemented');
+  }
+
   async listPages(_context) {
     throw new Error('AdPlatformAdapter.listPages() must be implemented');
   }
 
-  // Write operations are intentionally blocked in M01–M02 MVP.
+  // Write operations are intentionally blocked in M01–M02 read-only stages.
   async createCampaign() {
     throw new MarketingNotImplementedError('createCampaign');
   }

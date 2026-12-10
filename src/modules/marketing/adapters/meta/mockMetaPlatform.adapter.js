@@ -22,20 +22,42 @@ import {
 
 export const M01_REQUIRED_META_SCOPES = Object.freeze(['ads_read']);
 
-/**
- * Deterministic in-memory mock implementation of AdPlatformAdapter for M00.2/M01 sandbox.
- * IMPORTANT: Passing tests with this adapter verifies contracts, error handling, and RBAC ONLY.
- * It NEVER substitutes for real Meta Graph API verification.
- */
 export class MockMetaPlatformAdapter extends AdPlatformAdapter {
   constructor(options = {}) {
     super();
     this.isMock = true;
     this.accounts = options.accounts ?? [SANDBOX_TOZON_PLAZA_ACCOUNT];
     this.campaigns = options.campaigns ?? SANDBOX_CAMPAIGNS;
-    this.adSets = options.adSets ?? [];
-    this.ads = options.ads ?? [];
+    this.adSets = options.adSets ?? [
+      {
+        externalAdSetId: 'as_900001',
+        externalCampaignId: '238500000001',
+        externalAccountId: 'act_9000000001',
+        platform: 'META',
+        organizationId: 1,
+        name: 'Душанбе 25–55 · Семьи · 2к квартиры',
+        status: 'ACTIVE',
+        effectiveStatus: 'ACTIVE',
+        optimizationGoal: 'LEAD_GENERATION',
+        dailyBudgetMinor: 5000,
+        currency: 'USD',
+      },
+    ];
+    this.ads = options.ads ?? [
+      {
+        externalAdId: 'ad_900001',
+        externalAdSetId: 'as_900001',
+        externalCampaignId: '238500000001',
+        externalAccountId: 'act_9000000001',
+        platform: 'META',
+        organizationId: 1,
+        name: 'Видео-обзор планировки 62.5 м² (RU)',
+        status: 'ACTIVE',
+        effectiveStatus: 'ACTIVE',
+      },
+    ];
     this.insights = options.insights ?? SANDBOX_INSIGHTS_DAILY;
+    this.periodAccountReach = options.periodAccountReach ?? 18400; // Strictly < sum of daily reach (24100)
     this.pages = options.pages ?? SANDBOX_PAGES;
     this.grantedScopes = options.grantedScopes ?? ['ads_read', 'pages_show_list'];
     this.simulateFailure = options.simulateFailure ?? null;
@@ -114,9 +136,11 @@ export class MockMetaPlatformAdapter extends AdPlatformAdapter {
     };
   }
 
-  async listAdSets(externalAccountId) {
+  async listAdSets(externalAccountId, { campaignId = null } = {}) {
     this._maybeThrowSimulatedFailure();
-    const filtered = this.adSets.filter(s => s.externalAccountId === externalAccountId);
+    const filtered = this.adSets.filter(s =>
+      s.externalAccountId === externalAccountId && (!campaignId || s.externalCampaignId === campaignId),
+    );
     return {
       items: filtered.map(s => AdSetSchema.parse(s)),
       rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders),
@@ -124,9 +148,13 @@ export class MockMetaPlatformAdapter extends AdPlatformAdapter {
     };
   }
 
-  async listAds(externalAccountId) {
+  async listAds(externalAccountId, { campaignId = null, adSetId = null } = {}) {
     this._maybeThrowSimulatedFailure();
-    const filtered = this.ads.filter(a => a.externalAccountId === externalAccountId);
+    const filtered = this.ads.filter(a =>
+      a.externalAccountId === externalAccountId
+      && (!campaignId || a.externalCampaignId === campaignId)
+      && (!adSetId || a.externalAdSetId === adSetId),
+    );
     return {
       items: filtered.map(a => AdSchema.parse(a)),
       rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders),
@@ -144,6 +172,78 @@ export class MockMetaPlatformAdapter extends AdPlatformAdapter {
     });
     return {
       items: filtered.map(r => DailyInsightSchema.parse(r)),
+      rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders),
+      isMock: true,
+    };
+  }
+
+  async getPeriodInsights(externalAccountId, { dateFrom = null, dateTo = null, level = 'account' } = {}) {
+    this._maybeThrowSimulatedFailure();
+    const daily = (await this.getDailyInsights(externalAccountId, { dateFrom, dateTo })).items;
+    if (daily.length === 0) {
+      return { items: [], rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders), isMock: true };
+    }
+
+    if (level === 'account') {
+      const spendMinor = daily.reduce((s, r) => s + r.spendMinor, 0);
+      const impressions = daily.reduce((s, r) => s + r.impressions, 0);
+      const clicks = daily.reduce((s, r) => s + r.clicks, 0);
+      const inlineLinkClicks = daily.reduce((s, r) => s + r.inlineLinkClicks, 0);
+      const platformLeads = daily.reduce((s, r) => s + r.platformLeads, 0);
+      const reach = Math.min(impressions, this.periodAccountReach);
+      return {
+        items: [DailyInsightSchema.parse({
+          externalAccountId,
+          externalCampaignId: 'account',
+          grain: 'ACCOUNT',
+          metricDate: dateFrom || daily[0].metricDate,
+          currency: daily[0].currency,
+          spendMinor,
+          impressions,
+          reach,
+          frequency: reach > 0 ? Number((impressions / reach).toFixed(2)) : null,
+          clicks,
+          inlineLinkClicks,
+          platformLeads,
+          resultsCount: platformLeads,
+        })],
+        rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders),
+        isMock: true,
+      };
+    }
+
+    // Group by campaignId for campaign-level period summary (deduplicated reach per campaign)
+    const byCamp = new Map();
+    for (const r of daily) {
+      const cur = byCamp.get(r.externalCampaignId) || {
+        externalAccountId,
+        externalCampaignId: r.externalCampaignId,
+        grain: 'CAMPAIGN',
+        metricDate: dateFrom || r.metricDate,
+        currency: r.currency,
+        spendMinor: 0,
+        impressions: 0,
+        reach: 0,
+        clicks: 0,
+        inlineLinkClicks: 0,
+        platformLeads: 0,
+        resultsCount: 0,
+      };
+      cur.spendMinor += r.spendMinor;
+      cur.impressions += r.impressions;
+      cur.reach = Math.max(cur.reach, r.reach); // deduplicated mock reach (never summed)
+      cur.clicks += r.clicks;
+      cur.inlineLinkClicks += r.inlineLinkClicks;
+      cur.platformLeads += r.platformLeads;
+      cur.resultsCount += r.resultsCount > 0 ? r.resultsCount : r.platformLeads;
+      byCamp.set(r.externalCampaignId, cur);
+    }
+
+    return {
+      items: [...byCamp.values()].map(x => DailyInsightSchema.parse({
+        ...x,
+        frequency: x.reach > 0 ? Number((x.impressions / x.reach).toFixed(2)) : null,
+      })),
       rateLimit: parseMetaRateLimitHeaders(this.rateLimitHeaders),
       isMock: true,
     };

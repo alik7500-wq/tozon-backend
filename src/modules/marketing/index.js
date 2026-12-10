@@ -6,8 +6,10 @@ export {
   MetaMarketingPlatformAdapter,
   formatDushanbeDate,
   resolveDushanbePeriod,
+  resolvePreviousPeriod,
 } from './adapters/meta/metaMarketingPlatform.adapter.js';
 export * from './config/marketingConfig.js';
+export { buildCampaignsExcelBuffer } from './export/marketingExcel.service.js';
 export { MarketingService } from './marketing.service.js';
 export { createMarketingController } from './marketing.controller.js';
 export { createMarketingRouter, marketingRouter } from './marketing.router.js';
