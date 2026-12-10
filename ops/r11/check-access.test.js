@@ -18,5 +18,5 @@ it('limits 3D inventory staff to explicitly granted projects', () => {
   expect(() => requireVisualProject(user, 8)).toThrow(expect.objectContaining({statusCode:403}));
   expect(() => requireVisualProject({role:'SALES_MANAGER', permissions:['*']}, 7))
     .toThrow(expect.objectContaining({statusCode:403}));
-  expect(() => requireVisualProject({role:'DIRECTOR'}, 7)).not.toThrow();
+  expect(() => requireVisualProject({role:'DIRECTOR'}, 7)).toThrow(expect.objectContaining({statusCode:403}));
 });

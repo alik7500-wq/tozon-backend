@@ -68,6 +68,14 @@ export class Visual3DRepository {
     return data.project_id;
   }
 
+  static async getEntityProjectId(entityId) {
+    const { data, error } = await getDB().from('scene_3d_entities').select('scene_3d!inner(project_id)')
+      .eq('id', entityId).maybeSingle();
+    if (error) throw error;
+    if (!data) throw new AppError('Связь меша не найдена', 404);
+    return data.scene_3d.project_id;
+  }
+
   /**
    * Find single scene by ID
    */
@@ -342,7 +350,7 @@ export class Visual3DRepository {
       });
     }
 
-    return (entities || []).map(e => ({
+    return (entities || []).filter(e => projectId == null || e.entity_type !== 'UNIT' || unitsMap[e.entity_id]).map(e => ({
       ...e,
       unit: e.entity_type === 'UNIT' ? (unitsMap[e.entity_id] || null) : null
     }));

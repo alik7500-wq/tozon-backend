@@ -2,6 +2,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
+SET LOCAL search_path = pg_catalog;
 
 DO $r11$
 DECLARE
@@ -16,7 +17,8 @@ BEGIN
   FOREACH object_name IN ARRAY ARRAY[
     'buildings', 'dictionaries', 'floors', 'layout_types', 'map_hotspots',
     'panorama_360', 'panorama_hotspots', 'project_media', 'projects',
-    'scene_3d', 'scene_3d_entities', 'sections', 'tours_360', 'units', 'visual_maps'
+    'scene_3d', 'scene_3d_entities', 'sections', 'tours_360', 'units', 'visual_maps',
+    'unit_status_history' -- defense in depth, outside the 27 audited tables
   ] LOOP
     relation := ('public.' || object_name)::regclass;
     SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) INTO column_list

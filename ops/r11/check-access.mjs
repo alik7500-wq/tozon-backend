@@ -5,21 +5,23 @@ import { checkAccess } from '../r10/check-access.mjs';
 const first = await readFile(new URL('./stop-default-client-grants.sql', import.meta.url), 'utf8');
 const managed = await readFile(new URL('./stop-managed-default-client-grants.sql', import.meta.url), 'utf8');
 const last = await readFile(new URL('./restrict-remaining-tables.sql', import.meta.url), 'utf8');
-const tables = [
+export const tables = [
   'buildings', 'dictionaries', 'floors', 'layout_types', 'map_hotspots', 'panorama_360',
   'panorama_hotspots', 'project_media', 'projects', 'scene_3d', 'scene_3d_entities',
   'sections', 'tours_360', 'units', 'visual_maps'
 ];
+
+export const remainingFixtureSql = tables.filter(name => !['units','projects'].includes(name)).map(name => `
+  CREATE TABLE public.${name}(id integer PRIMARY KEY);
+  GRANT ALL ON public.${name} TO anon, authenticated, service_role;
+`).join('');
 
 export async function checkR11(db) {
   await checkAccess(db);
   await db.exec(`
     CREATE ROLE supabase_admin;
     GRANT CREATE ON SCHEMA public TO supabase_admin;
-    ${tables.filter(name => name !== 'units').map(name => `
-      CREATE TABLE public.${name}(id integer PRIMARY KEY);
-      GRANT ALL ON public.${name} TO anon, authenticated, service_role;
-    `).join('')}
+    ${remainingFixtureSql}
     ${['postgres', 'supabase_admin'].map(role => ['TABLES', 'FUNCTIONS', 'SEQUENCES'].map(kind => `
       ALTER DEFAULT PRIVILEGES FOR ROLE ${role} IN SCHEMA public
       GRANT ALL ON ${kind} TO anon, authenticated, service_role;
@@ -57,11 +59,15 @@ export async function checkR11(db) {
   const { rows: [{ count }] } = await db.query(
     "SELECT count(*)::int AS count FROM pg_class WHERE relnamespace='public'::regnamespace AND relrowsecurity"
   );
-  assert.equal(count, 27);
+  assert.equal(count, 28); // 27 audited tables plus unit_status_history
   for (const client of ['anon', 'authenticated']) {
     await db.exec(`SET ROLE ${client}`);
-    for (const name of tables) {
-      await assert.rejects(db.query(`SELECT id FROM public.${name} WHERE false`), {code:'42501'});
+    for (const name of [...tables, 'unit_status_history']) {
+      const column = name === 'unit_status_history' ? 'unit_id' : 'id';
+      await assert.rejects(db.query(`SELECT ${column} FROM public.${name} WHERE false`), {code:'42501'});
+      await assert.rejects(db.query(`INSERT INTO public.${name} (${column}) VALUES (99)`), {code:'42501'});
+      await assert.rejects(db.query(`UPDATE public.${name} SET ${column}=99 WHERE false`), {code:'42501'});
+      await assert.rejects(db.query(`DELETE FROM public.${name} WHERE false`), {code:'42501'});
     }
     await db.exec('RESET ROLE');
   }
