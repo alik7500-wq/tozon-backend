@@ -91,7 +91,7 @@ export class MockAIProvider extends AIProvider {
       ? `Рассрочка до ${installment.maxMonths} мес., первоначальный взнос от ${installment.downPaymentMinPct}%`
       : 'Условия рассрочки уточняются в отделе продаж';
     const installmentTextTg = installment?.verified
-      ? `Пардохти қисмӣ то ${installment.maxMonths} моҳ, пешпардохт аз ${installment.downPaymentMinPct}%`
+      ? `Пардохти қисм ба қисм то ${installment.maxMonths} моҳ, пешпардохт аз ${installment.downPaymentMinPct}%`
       : 'Шартҳои харид дар шуъбаи фурӯш дақиқ карда мешаванд';
 
     const verifiedFacts = [
@@ -165,7 +165,7 @@ export class MockAIProvider extends AIProvider {
         {
           language: 'tg',
           conceptId: 'concept_installment',
-          headline: `${tgProjectName} — хонаҳо бо пардохти қисмӣ то ${installment?.maxMonths || 24} моҳ`,
+          headline: `${tgProjectName} — хонаҳо бо пардохти қисм ба қисм то ${installment?.maxMonths || 24} моҳ`,
           primaryText: `Хонаи замонавӣ дар шаҳри Хуҷанд меҷӯед? Дар Маҷмааи истиқоматии ${tgProjectName} хонаҳои дастрас бо масоҳати хона ${areaText} (${priceRangeText}) мавҷуданд. ${installmentTextTg}. Барои машварат муроҷиат намоед.`,
           description: 'Шуъбаи фурӯши ширкати сохтмонии TOZON',
           cta: 'Дархост фиристед',
@@ -199,7 +199,7 @@ export class MockAIProvider extends AIProvider {
         language: 'tg',
         title: `Reels 25 сония — Муаррифии хона дар ${tgProjectName} (TG)`,
         durationSec: 25,
-        hook: `0–3 сон: «Дар шаҳри Хуҷанд хонаи замонавӣ бо пардохти қисмӣ меҷӯед? Маҷмааи истиқоматии ${tgProjectName}-ро бинед!»`,
+        hook: `0–3 сон: «Дар шаҳри Хуҷанд хонаи замонавӣ бо пардохти қисм ба қисм меҷӯед? Маҷмааи истиқоматии ${tgProjectName}-ро бинед!»`,
         body: `3–15 сон: Намоиши бино, тарҳи хона (${areaText}) ва шароити қулай барои оилаҳо.`,
         offerCallout: `15–20 сон: Навишта дар экран — ${installmentTextTg}, нархи хона ${priceRangeText}.`,
         cta: '20–25 сон: «Дархост фиристед ва аз шуъбаи фурӯш машварат гиред».',
@@ -219,8 +219,8 @@ export class MockAIProvider extends AIProvider {
           budgetSharePct: 100,
           placements: request.placements,
           ads: [
-            'Концепт 1: Пардохти қисм-қисм / Рассрочка',
-            'Концепт 2: Нақшаи хона / Планировки',
+            'Концепт 1: Пардохти қисм ба қисм / Рассрочка',
+            'Концепт 2: Тарҳи хона / Планировки',
             'Концепт 3: Локация и надёжность застройщика',
           ],
         },

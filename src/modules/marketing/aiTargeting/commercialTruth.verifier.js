@@ -36,7 +36,7 @@ const DISCRIMINATORY_TARGETING_RX = /(только\s+(для\s+)?(мужчин|�
 
 // Non-USD currency markers used when project currency is USD (and no verified FX quote is provided)
 // Note: JS \b is ASCII-only, so use Unicode-safe lookarounds for Cyrillic words (сомони/сомонӣ/рубл/евро).
-const FOREIGN_CURRENCY_FOR_USD_RX = /((?:^|[^\dA-Za-zА-ЯЁа-яё])(\d[\d\s,.]*\s*(?:сомон[иӣ]|смн|tjs|рубл[ейя]?|rub|евро|eur))(?=$|[^A-Za-zА-ЯЁа-яё])|(?:сомон[иӣ]|tjs)\s*\d)/i;
+const FOREIGN_CURRENCY_FOR_USD_RX = /((?:^|[^\dA-Za-zА-ЯЁа-яё])(\d[\d\s,.]*\s*(?:сомон[иӣ]|смн|tjs|рубл\p{L}*|rub|евро|eur))(?=$|[^A-Za-zА-ЯЁа-яё])|(?:сомон[иӣ]|tjs)\s*\d)/iu;
 const USD_CURRENCY_RX = /(\$\s*\d|(?:^|[^\d])\d[\d\s,.]*\s*(?:usd|доллар(?:и\s+има|\p{L}*)?))/iu;
 
 const UNIT_NUMBER_RX = /(?:^|[^A-Za-zА-ЯЁа-яё0-9])([А-ЯЁA-Z]-\d{3,4})(?=$|[^A-Za-zА-ЯЁа-яё0-9])/g;
@@ -163,7 +163,8 @@ function extractPercentages(text) {
 
 function splitIntoSentences(text) {
   return String(text || '')
-    .split(/[\n.!]+/)
+    // Split on newlines, exclamation marks, or sentence-ending periods (never inside decimals like 64.20 or abbreviations like "мес.")
+    .split(/(?:\n|!+|(?<!мес)\.(?!\d)(?=\s|$))/iu)
     .map(s => s.trim())
     .filter(Boolean);
 }
@@ -184,6 +185,68 @@ function hasUnverifiedAffirmativeFeeClaim(text) {
     return true;
   }
   return false;
+}
+
+const INSTALLMENT_MENTION_RX = /(рассрочк|пардохти\s+қисм\s+ба\s+қисм|(?:36|40)\s*(?:мес|моҳ))/iu;
+const FULL_PAYMENT_MENTION_RX = /(100\s*(?:%|фоиз)|полн\p{L}*\s+оплат|пардохти\s+пурра|full\s+payment)/iu;
+const PRICE_PER_M2_RX = /(?:\$\s*)?(\d{3,4})(?:[.,]\d{2})?\s*(?:USD|доллар(?:и\s+има|\p{L}*)?)?\s*(?:\/\s*м²|за\s+1?\s*м²|барои\s+1?\s*м²)/iu;
+
+/**
+ * Verifies that AI copy never advertises a 100% FULL_PAYMENT price/m² as an installment rate
+ * and never mixes (downPaymentPct, installmentMonths, pricePerM2) across different tariff plans.
+ */
+function checkPaymentPlanIntegrity(fullText, paymentPlans = []) {
+  if (!Array.isArray(paymentPlans) || paymentPlans.length === 0) return [];
+  const issues = [];
+  const fullPlans = paymentPlans.filter(p => p.paymentType === 'FULL_PAYMENT');
+  const fullPricesMajor = new Set(fullPlans.map(p => Math.round(p.pricePerM2Minor / 100)));
+  const installmentPricesMajor = new Set(
+    paymentPlans.filter(p => p.paymentType === 'INSTALLMENT').map(p => Math.round(p.pricePerM2Minor / 100)),
+  );
+  const sentences = splitIntoSentences(fullText);
+
+  for (const s of sentences) {
+    const pm2Match = s.match(PRICE_PER_M2_RX);
+    if (!pm2Match) continue;
+    const priceMajor = Number(pm2Match[1]);
+
+    // Rule A: Never advertise a FULL_PAYMENT-only price/m² (e.g. 550 USD/м²) as an installment price
+    if (fullPricesMajor.has(priceMajor) && !installmentPricesMajor.has(priceMajor)) {
+      if (INSTALLMENT_MENTION_RX.test(s) && !FULL_PAYMENT_MENTION_RX.test(s)) {
+        issues.push({
+          code: 'MARKETING_AI_FULL_PAYMENT_AS_INSTALLMENT',
+          category: 'PAYMENT_PLAN_INTEGRITY',
+          message: `Запрещено рекламировать цену полной оплаты (${priceMajor} USD/м²) как цену квартиры в рассрочку.`,
+        });
+        break;
+      }
+    }
+
+    // Rule B: Never mix (downPaymentPct, installmentMonths, pricePerM2) across different tariff plans
+    const dpMatches = [...s.matchAll(/(\d{1,3})\s*(?:%|фоиз)/giu)].map(m => Number(m[1]));
+    const monthMatches = [...s.matchAll(/(\d{2})\s*(?:мес(?:яц\p{L}*|\.)?|моҳ)/giu)].map(m => Number(m[1]));
+    const relevantMonths = monthMatches.filter(m => paymentPlans.some(p => p.installmentMonths === m));
+
+    if (dpMatches.length === 1 && relevantMonths.length === 1) {
+      const dp = dpMatches[0];
+      const months = relevantMonths[0];
+      const exactMatch = paymentPlans.some(p =>
+        p.paymentType === 'INSTALLMENT'
+        && p.downPaymentPct === dp
+        && p.installmentMonths === months
+        && Math.round(p.pricePerM2Minor / 100) === priceMajor,
+      );
+      if (!exactMatch) {
+        issues.push({
+          code: 'MARKETING_AI_MIXED_PAYMENT_PLANS',
+          category: 'PAYMENT_PLAN_INTEGRITY',
+          message: `Смешение условий разных тарифных планов: комбинация ПВ ${dp}%, срок ${months} мес. и цена ${priceMajor} USD/м² отсутствует в утверждённой таблице CRM.`,
+        });
+        break;
+      }
+    }
+  }
+  return issues;
 }
 
 function extractInstallmentMonths(text) {
@@ -397,6 +460,12 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
         message: `Обнаружены выдуманные или невыбранные номера квартир: ${[...inventedUnits].join(', ')}.`,
       });
     }
+  }
+
+  // 7b. Payment plan tariff integrity check (M03.5 Addendum: no 550 USD/m2 as installment, no cross-plan mixing)
+  const planIssues = checkPaymentPlanIntegrity(fullText, commercialContext?.paymentPlans || []);
+  for (const pi of planIssues) {
+    blockingIssues.push(pi);
   }
 
   // 8. Tajik terminology distortions check (regression guard from M03.2 + M03.3 + M03.4)

@@ -208,7 +208,7 @@ describe('M03.3 — CommercialTruthVerifier & Bilingual / Tajik Remediation', ()
     const glossary = getTajikGlossary();
     expect(glossary.glossaryVersion).toBe(TAJIK_GLOSSARY_VERSION);
     expect(glossary.terms).toHaveLength(20);
-    expect(SYSTEM_INSTRUCTIONS).toContain('Пардохти қисмӣ');
+    expect(SYSTEM_INSTRUCTIONS).toContain('Пардохти қисм ба қисм');
     expect(SYSTEM_INSTRUCTIONS).toContain('Маҷмааи истиқоматӣ');
     expect(SYSTEM_INSTRUCTIONS).toContain('Пешпардохт');
 

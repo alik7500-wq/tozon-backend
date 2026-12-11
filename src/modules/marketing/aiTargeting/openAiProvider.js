@@ -42,6 +42,8 @@ function buildSystemInstructions() {
     '     * "Лучшая цена" / "нархи беҳтарин" / "арзиши беҳтарин" / "Гарантированная выгода" (NEVER use unverifiable superlatives)',
     '     * "Ограниченное количество квартир" / "Срочное окончание акции" / artificial urgency (NEVER invent scarcity or deadlines)',
     '     * "Виртуальный тур" / "360°" / "Сайри маҷозӣ" (ONLY if `availableAssets` contains a `TOUR_360` asset)',
+    '   - If `commercialContext.paymentPlans` is provided: strictly respect the exact link between downPaymentPct, installmentMonths, and pricePerM2Formatted. NEVER mix terms of different plans and NEVER advertise a FULL_PAYMENT (100%) price/m² as an installment price.',
+    '   - Apply the Tajik glossary strictly to `language: "tg"` fields; write `language: "ru"` fields in clean Russian without Tajik words.',
     '   - Russian (ru) and Tajik (tg) ad copies and video scripts MUST have identical prices, currencies, areas, down payment %, and installment months.',
     '',
     `2. TAJIK MARKETING LANGUAGE STANDARD (Glossary v${glossary.glossaryVersion} — MANDATORY FOR "tg" CONTENT):`,

@@ -1,4 +1,5 @@
 import { MarketingApiError } from '../errors/marketingErrors.js';
+import { normalizePaymentPlansForAi } from './pricingPlans.calculator.js';
 
 export const NORMALIZER_VERSION = '1.0.0';
 
@@ -339,6 +340,10 @@ export function normalizeCommercialContextForAi(commercialContext, request = nul
       currency,
     },
     installmentTerms,
+    paymentPlans: normalizePaymentPlansForAi(commercialContext.paymentPlans || [], {
+      sampleAreaM2x100: summary.minAreaM2x100 || null,
+      currency,
+    }),
     availableAssets: commercialContext.availableAssets || [],
     selectedUnits,
     verifiedDiscounts,

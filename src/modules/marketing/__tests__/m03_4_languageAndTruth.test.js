@@ -44,8 +44,8 @@ async function makeStrategy(ctxOverride = null) {
 describe('M03.4 §3 — Tajik Language Standard v1.1.0 & Prompt v1.2.0', () => {
   it('loads glossary v1.1.0 with all 20 preferred owner terms, reference fixtures, and prompt v1.2.0', () => {
     const glossary = getTajikGlossary();
-    expect(glossary.glossaryVersion).toBe('1.1.0');
-    expect(TAJIK_GLOSSARY_VERSION).toBe('1.1.0');
+    expect(glossary.glossaryVersion).toBe('1.2.0');
+    expect(TAJIK_GLOSSARY_VERSION).toBe('1.2.0');
     expect(PROMPT_VERSION).toBe('tozon-targeting-v1.2.0');
     expect(VALIDATOR_VERSION).toBe('2.2.0');
     expect(glossary.terms).toHaveLength(20);
@@ -55,9 +55,9 @@ describe('M03.4 §3 — Tajik Language Standard v1.1.0 & Prompt v1.2.0', () => {
     for (const required of [
       'Хона',
       'Маҷмааи истиқоматӣ',
-      'Пардохти қисмӣ',
+      'Пардохти қисм ба қисм',
       'Пешпардохт',
-      'Муҳлати пардохти қисмӣ',
+      'Муҳлати пардохти қисм ба қисм',
       'Нархи хона',
       'Масоҳати хона',
       'Тарҳи хона',
@@ -78,7 +78,7 @@ describe('M03.4 §3 — Tajik Language Standard v1.1.0 & Prompt v1.2.0', () => {
     }
 
     expect(SYSTEM_INSTRUCTIONS).toContain('tozon-targeting-v1.2.0');
-    expect(SYSTEM_INSTRUCTIONS).toContain('Пардохти қисмӣ');
+    expect(SYSTEM_INSTRUCTIONS).toContain('Пардохти қисм ба қисм');
     expect(SYSTEM_INSTRUCTIONS).toContain('Пешпардохт');
     expect(SYSTEM_INSTRUCTIONS).toContain('Сайри маҷозӣ');
   });

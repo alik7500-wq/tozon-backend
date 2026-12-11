@@ -1,4 +1,5 @@
 import { MarketingApiError } from '../errors/marketingErrors.js';
+import { TOZON_PLAZA_PAYMENT_PLANS } from './pricingPlans.calculator.js';
 
 /**
  * Sandbox Read-Only CRM Commercial Context Provider.
@@ -18,6 +19,7 @@ const SANDBOX_PROJECTS = Object.freeze({
       markupPct: 0,
       verified: true,
     },
+    paymentPlans: TOZON_PLAZA_PAYMENT_PLANS,
     availableAssets: [
       { id: 'asset_facade_1', type: 'PHOTO', label: 'Фасад ЖК TOZON PLAZA (Блок А/Б)' },
       { id: 'asset_plan_2k', type: 'LAYOUT', label: '2D-планировка 2к квартиры 62.50 м²' },
@@ -120,6 +122,7 @@ export class SandboxCrmContextProvider {
         currency: project.currency,
       },
       installmentTerms: project.installmentTerms || null,
+      paymentPlans: project.paymentPlans || [],
       availableAssets: project.availableAssets || [],
       units: (project.units || []).map(u => ({ ...u })),
       stats: {
@@ -188,6 +191,7 @@ export class SandboxCrmContextProvider {
       source: 'CRM_SANDBOX_READ_ONLY',
       project: catalog.project,
       installmentTerms: catalog.installmentTerms,
+      paymentPlans: catalog.paymentPlans || [],
       availableAssets: catalog.availableAssets,
       selectedUnits: chosenUnits,
       verifiedDiscounts: discountedChosen.map(u => ({
