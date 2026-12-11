@@ -8,21 +8,21 @@ import { formatAreaM2x100, formatMinorToCurrency } from './commercialDataNormali
  */
 export const TOZON_PLAZA_PAYMENT_PLANS = Object.freeze([
   // 36-month installment plans
-  Object.freeze({ planCode: 'PLAN_36M_DP0', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 0, pricePerM2Minor: 65000 }),
-  Object.freeze({ planCode: 'PLAN_36M_DP5', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 5, pricePerM2Minor: 63000 }),
-  Object.freeze({ planCode: 'PLAN_36M_DP15', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 15, pricePerM2Minor: 59900 }),
-  Object.freeze({ planCode: 'PLAN_36M_DP30', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 30, pricePerM2Minor: 58900 }),
-  Object.freeze({ planCode: 'PLAN_36M_DP50', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 50, pricePerM2Minor: 57900 }),
+  Object.freeze({ tariffId: 'TP36_DP00', planCode: 'PLAN_36M_DP0', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 0, pricePerM2Minor: 65000 }),
+  Object.freeze({ tariffId: 'TP36_DP05', planCode: 'PLAN_36M_DP5', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 5, pricePerM2Minor: 63000 }),
+  Object.freeze({ tariffId: 'TP36_DP15', planCode: 'PLAN_36M_DP15', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 15, pricePerM2Minor: 59900 }),
+  Object.freeze({ tariffId: 'TP36_DP30', planCode: 'PLAN_36M_DP30', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 30, pricePerM2Minor: 58900 }),
+  Object.freeze({ tariffId: 'TP36_DP50', planCode: 'PLAN_36M_DP50', paymentType: 'INSTALLMENT', installmentMonths: 36, downPaymentPct: 50, pricePerM2Minor: 57900 }),
 
   // 40-month installment plans
-  Object.freeze({ planCode: 'PLAN_40M_DP0', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 0, pricePerM2Minor: 70000 }),
-  Object.freeze({ planCode: 'PLAN_40M_DP5', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 5, pricePerM2Minor: 68000 }),
-  Object.freeze({ planCode: 'PLAN_40M_DP15', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 15, pricePerM2Minor: 62000 }),
-  Object.freeze({ planCode: 'PLAN_40M_DP30', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 30, pricePerM2Minor: 60900 }),
-  Object.freeze({ planCode: 'PLAN_40M_DP50', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 50, pricePerM2Minor: 58900 }),
+  Object.freeze({ tariffId: 'TP40_DP00', planCode: 'PLAN_40M_DP0', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 0, pricePerM2Minor: 70000 }),
+  Object.freeze({ tariffId: 'TP40_DP05', planCode: 'PLAN_40M_DP5', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 5, pricePerM2Minor: 68000 }),
+  Object.freeze({ tariffId: 'TP40_DP15', planCode: 'PLAN_40M_DP15', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 15, pricePerM2Minor: 62000 }),
+  Object.freeze({ tariffId: 'TP40_DP30', planCode: 'PLAN_40M_DP30', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 30, pricePerM2Minor: 60900 }),
+  Object.freeze({ tariffId: 'TP40_DP50', planCode: 'PLAN_40M_DP50', paymentType: 'INSTALLMENT', installmentMonths: 40, downPaymentPct: 50, pricePerM2Minor: 58900 }),
 
   // 100% full payment plan (NEVER advertise as installment price)
-  Object.freeze({ planCode: 'PLAN_FULL_DP100', paymentType: 'FULL_PAYMENT', installmentMonths: 0, downPaymentPct: 100, pricePerM2Minor: 55000 }),
+  Object.freeze({ tariffId: 'TP_FULL_PAYMENT', planCode: 'PLAN_FULL_DP100', paymentType: 'FULL_PAYMENT', installmentMonths: 0, downPaymentPct: 100, pricePerM2Minor: 55000 }),
 ]);
 
 /**

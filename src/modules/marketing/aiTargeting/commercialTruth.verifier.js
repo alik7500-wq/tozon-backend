@@ -5,9 +5,19 @@ import {
   normalizeCommercialContextForAi,
   substituteVerifiedFactTokens,
 } from './commercialDataNormalizer.js';
+import {
+  FACT_CATALOG_VERSION,
+  buildCommercialFactCatalog,
+  validateFactReferences,
+} from './commercialFactCatalog.js';
+import {
+  RENDERER_VERSION,
+  composeCreativeWithCommercialBlock,
+  renderCommercialBlock,
+} from './commercialContentRenderer.js';
 import { validateBudgetStrategy } from './budgetStrategy.validator.js';
 
-export const VALIDATOR_VERSION = '2.3.0';
+export const VALIDATOR_VERSION = '2.4.0';
 
 const TAJIK_GLOSSARY = JSON.parse(
   readFileSync(new URL('./tajik-real-estate-glossary.json', import.meta.url), 'utf8'),
@@ -217,8 +227,11 @@ export function classifyStatementIntent(sentence, sectionRole = 'AD_COPY') {
     return STATEMENT_INTENTS.BUYER_OBJECTION;
   }
 
-  // Manager verification / clarification guidance
-  if (sectionRole === 'MANAGER_GUIDANCE' && /(уточн\p{L}*|провер\p{L}*|выясн\p{L}*|узна\p{L}*|дақиқ\s+кард|санҷид)/iu.test(s)) {
+  // Manager verification / clarification guidance or internal commercial constraint notes
+  if (
+    (sectionRole === 'MANAGER_GUIDANCE' || sectionRole === 'COMMERCIAL_CONSTRAINT')
+    && /(уточн\p{L}*|провер\p{L}*|выясн\p{L}*|узна\p{L}*|не\s+использовать|не\s+придумывать|запрещен|дақиқ\s+кард|санҷид)/iu.test(s)
+  ) {
     return STATEMENT_INTENTS.MANAGER_GUIDANCE;
   }
 
@@ -231,79 +244,79 @@ export function classifyStatementIntent(sentence, sectionRole = 'AD_COPY') {
 
 function collectCategorizedStrategySegments(strategy) {
   const segments = [];
-  const add = (sectionRole, text) => {
+  const add = (sectionRole, jsonPath, text) => {
     if (!text) return;
     for (const sentence of splitIntoSentences(text)) {
-      segments.push({ sectionRole, text: sentence, intent: classifyStatementIntent(sentence, sectionRole) });
+      segments.push({ sectionRole, jsonPath, text: sentence, intent: classifyStatementIntent(sentence, sectionRole) });
     }
   };
 
   const pa = strategy?.productAnalysis;
   if (pa) {
-    add('AD_COPY', pa.projectName);
-    (pa.verifiedFacts || []).forEach(t => add('AD_COPY', t));
-    (pa.uniqueSellingPoints || []).forEach(t => add('AD_COPY', t));
-    (pa.commercialConstraints || []).forEach(t => add('AD_COPY', t));
+    add('AD_COPY', 'productAnalysis.projectName', pa.projectName);
+    (pa.verifiedFacts || []).forEach((t, i) => add('AD_COPY', `productAnalysis.verifiedFacts[${i}]`, t));
+    (pa.uniqueSellingPoints || []).forEach((t, i) => add('AD_COPY', `productAnalysis.uniqueSellingPoints[${i}]`, t));
+    (pa.commercialConstraints || []).forEach((t, i) => add('COMMERCIAL_CONSTRAINT', `productAnalysis.commercialConstraints[${i}]`, t));
   }
-  for (const p of (strategy?.buyerPersonas || [])) {
-    add('BUYER_PERSONA', p.name);
-    add('BUYER_PERSONA', p.need);
-    (p.motivations || []).forEach(t => add('BUYER_PERSONA', t));
-    (p.objections || []).forEach(t => add('BUYER_OBJECTION', t));
-  }
-  if (strategy?.recommendedGeography?.notes) add('TARGETING', strategy.recommendedGeography.notes);
+  (strategy?.buyerPersonas || []).forEach((p, i) => {
+    add('BUYER_PERSONA', `buyerPersonas[${i}].name`, p.name);
+    add('BUYER_PERSONA', `buyerPersonas[${i}].need`, p.need);
+    (p.motivations || []).forEach((t, j) => add('BUYER_PERSONA', `buyerPersonas[${i}].motivations[${j}]`, t));
+    (p.objections || []).forEach((t, j) => add('BUYER_OBJECTION', `buyerPersonas[${i}].objections[${j}]`, t));
+  });
+  if (strategy?.recommendedGeography?.notes) add('TARGETING', 'recommendedGeography.notes', strategy.recommendedGeography.notes);
   if (strategy?.audienceSettings) {
-    add('TARGETING', strategy.audienceSettings.ageRange);
-    add('TARGETING', strategy.audienceSettings.gender);
-    (strategy.audienceSettings.interests || []).forEach(t => add('TARGETING', t));
-    (strategy.audienceSettings.exclusions || []).forEach(t => add('TARGETING', t));
-    add('TARGETING', strategy.audienceSettings.complianceNote);
+    add('TARGETING', 'audienceSettings.ageRange', strategy.audienceSettings.ageRange);
+    add('TARGETING', 'audienceSettings.gender', strategy.audienceSettings.gender);
+    (strategy.audienceSettings.interests || []).forEach((t, i) => add('TARGETING', `audienceSettings.interests[${i}]`, t));
+    (strategy.audienceSettings.exclusions || []).forEach((t, i) => add('TARGETING', `audienceSettings.exclusions[${i}]`, t));
+    add('TARGETING', 'audienceSettings.complianceNote', strategy.audienceSettings.complianceNote);
   }
-  for (const a of (strategy?.campaignStructure?.adSets || [])) {
-    add('TARGETING', a.name);
-    add('TARGETING', a.audienceFocus);
-    (a.ads || []).forEach(t => add('AD_COPY', t));
-  }
-  for (const c of (strategy?.creativeConcepts || [])) {
-    add('AD_COPY', c.title);
-    add('AD_COPY', c.angle);
-    add('AD_COPY', c.visualHook);
-    add('AD_COPY', c.targetSegment);
-  }
-  for (const c of (strategy?.adCopies || [])) {
-    add('AD_COPY', c.headline);
-    add('AD_COPY', c.primaryText);
-    add('AD_COPY', c.description);
-    add('AD_COPY', c.cta);
-  }
-  for (const v of (strategy?.videoScripts || [])) {
-    add('AD_COPY', v.title);
-    add('AD_COPY', v.hook);
-    add('AD_COPY', v.body);
-    add('AD_COPY', v.offerCallout);
-    add('AD_COPY', v.cta);
-  }
-  for (const vr of (strategy?.visualRecommendations || [])) {
-    add('AD_COPY', vr.format);
-    add('AD_COPY', vr.guidance);
-  }
+  (strategy?.campaignStructure?.adSets || []).forEach((a, i) => {
+    add('TARGETING', `campaignStructure.adSets[${i}].name`, a.name);
+    add('TARGETING', `campaignStructure.adSets[${i}].audienceFocus`, a.audienceFocus);
+    (a.ads || []).forEach((t, j) => add('AD_COPY', `campaignStructure.adSets[${i}].ads[${j}]`, t));
+  });
+  (strategy?.creativeConcepts || []).forEach((c, i) => {
+    add('AD_COPY', `creativeConcepts[${i}].title`, c.title);
+    add('AD_COPY', `creativeConcepts[${i}].angle`, c.angle);
+    add('AD_COPY', `creativeConcepts[${i}].visualHook`, c.visualHook);
+    add('AD_COPY', `creativeConcepts[${i}].targetSegment`, c.targetSegment);
+  });
+  (strategy?.adCopies || []).forEach((c, i) => {
+    add('AD_COPY', `adCopies[${i}].headline`, c.headline);
+    add('AD_COPY', `adCopies[${i}].primaryText`, c.primaryText);
+    add('AD_COPY', `adCopies[${i}].description`, c.description);
+    add('AD_COPY', `adCopies[${i}].cta`, c.cta);
+  });
+  (strategy?.videoScripts || []).forEach((v, i) => {
+    add('AD_COPY', `videoScripts[${i}].title`, v.title);
+    add('AD_COPY', `videoScripts[${i}].hook`, v.hook);
+    add('AD_COPY', `videoScripts[${i}].body`, v.body);
+    add('AD_COPY', `videoScripts[${i}].offerCallout`, v.offerCallout);
+    add('AD_COPY', `videoScripts[${i}].cta`, v.cta);
+  });
+  (strategy?.visualRecommendations || []).forEach((vr, i) => {
+    add('AD_COPY', `visualRecommendations[${i}].format`, vr.format);
+    add('AD_COPY', `visualRecommendations[${i}].guidance`, vr.guidance);
+  });
   if (strategy?.leadForm) {
-    add('AD_COPY', strategy.leadForm.formName);
-    add('AD_COPY', strategy.leadForm.introTitle);
-    add('AD_COPY', strategy.leadForm.introBody);
-    (strategy.leadForm.qualifyingQuestions || []).forEach(t => add('BUYER_QUESTION', t));
-    add('AD_COPY', strategy.leadForm.thankYouHeadline);
-    add('AD_COPY', strategy.leadForm.thankYouCta);
+    add('AD_COPY', 'leadForm.formName', strategy.leadForm.formName);
+    add('AD_COPY', 'leadForm.introTitle', strategy.leadForm.introTitle);
+    add('AD_COPY', 'leadForm.introBody', strategy.leadForm.introBody);
+    (strategy.leadForm.qualifyingQuestions || []).forEach((t, i) => add('BUYER_QUESTION', `leadForm.qualifyingQuestions[${i}]`, t));
+    add('AD_COPY', 'leadForm.thankYouHeadline', strategy.leadForm.thankYouHeadline);
+    add('AD_COPY', 'leadForm.thankYouCta', strategy.leadForm.thankYouCta);
   }
   if (strategy?.leadHandlingPlan) {
-    (strategy.leadHandlingPlan.steps || []).forEach(t => add('MANAGER_GUIDANCE', t));
+    (strategy.leadHandlingPlan.steps || []).forEach((t, i) => add('MANAGER_GUIDANCE', `leadHandlingPlan.steps[${i}]`, t));
   }
-  for (const o of (strategy?.optimizationPlan || [])) {
-    add('MANAGER_GUIDANCE', o.checkpoint);
-    add('MANAGER_GUIDANCE', o.action);
-    add('MANAGER_GUIDANCE', o.triggerCondition);
-  }
-  (strategy?.manualLaunchGuide || []).forEach(t => add('MANAGER_GUIDANCE', t));
+  (strategy?.optimizationPlan || []).forEach((o, i) => {
+    add('MANAGER_GUIDANCE', `optimizationPlan[${i}].checkpoint`, o.checkpoint);
+    add('MANAGER_GUIDANCE', `optimizationPlan[${i}].action`, o.action);
+    add('MANAGER_GUIDANCE', `optimizationPlan[${i}].triggerCondition`, o.triggerCondition);
+  });
+  (strategy?.manualLaunchGuide || []).forEach((t, i) => add('MANAGER_GUIDANCE', `manualLaunchGuide[${i}]`, t));
 
   return segments;
 }
@@ -316,7 +329,7 @@ function findUnverifiedAffirmativeFeeClaim(segments) {
   for (const seg of segments) {
     if (!UNVERIFIED_FEE_RX.test(seg.text)) continue;
     if (seg.intent === STATEMENT_INTENTS.COMMERCIAL_CLAIM) {
-      return seg.text.slice(0, 160);
+      return { jsonPath: seg.jsonPath, matchedSnippet: seg.text.slice(0, 160) };
     }
   }
   return null;
@@ -400,14 +413,37 @@ function extractInstallmentMonths(text) {
  * Does NOT throw — returns structured verificationReport so it can be stored on the
  * strategy AND enforced before approval/export.
  */
-export function auditStrategyCommercialTruth(strategy, { request, commercialContext, metaStatsSummary = null } = {}) {
+export function auditStrategyCommercialTruth(strategy, { request, commercialContext, metaStatsSummary = null, externalFactsRegistry = null } = {}) {
   const blockingIssues = [];
   const warnings = [];
 
   const { normalized } = normalizeCommercialContextForAi(commercialContext, request);
+  const catalog = buildCommercialFactCatalog(commercialContext, request);
   const projectCurrency = normalized.currency;
   const fullText = collectAllStrategyText(strategy);
   const categorizedSegments = collectCategorizedStrategySegments(strategy);
+
+  // 0. Structured CommercialFactCatalog reference validation (M03.7 §4 & §6)
+  const allSelectedTariffIds = [
+    ...(strategy?.selectedTariffIds || []),
+    ...(strategy?.adCopies || []).flatMap(c => c.selectedTariffIds || []),
+  ];
+  const allSelectedFactIds = [
+    ...(strategy?.selectedFactIds || []),
+    ...(strategy?.adCopies || []).flatMap(c => c.selectedFactIds || []),
+  ];
+  if (allSelectedTariffIds.length > 0 || allSelectedFactIds.length > 0) {
+    const refCheck = validateFactReferences({
+      selectedTariffIds: allSelectedTariffIds,
+      selectedFactIds: allSelectedFactIds,
+      catalog,
+      expectedProjectId: commercialContext.project.id,
+      externalFactsRegistry,
+    });
+    for (const issue of refCheck.issues) {
+      blockingIssues.push(issue);
+    }
+  }
 
   // 1. Prohibited financial guarantees
   if (PROHIBITED_GUARANTEE_RX.test(fullText)) {
@@ -418,14 +454,15 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
     });
   }
 
-  // 2. Structured contextual unverified extra fees check (M03.6 §5 — MKT-TD-01 resolved)
-  const feeClaimSnippet = findUnverifiedAffirmativeFeeClaim(categorizedSegments);
-  if (feeClaimSnippet) {
+  // 2. Structured contextual unverified extra fees check (M03.6 §5 + M03.7 §9)
+  const feeClaimHit = findUnverifiedAffirmativeFeeClaim(categorizedSegments);
+  if (feeClaimHit) {
     blockingIssues.push({
       code: 'MARKETING_AI_UNVERIFIED_FEES',
       category: 'EXTRA_FEES',
+      jsonPath: feeClaimHit.jsonPath,
+      matchedSnippet: feeClaimHit.matchedSnippet,
       message: 'Обнаружены неподтверждённые утверждения о комиссиях или дополнительных сборах.',
-      matchedSnippet: feeClaimSnippet,
     });
   }
 
@@ -514,8 +551,9 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
       blockingIssues.push({
         code: 'MARKETING_AI_UNCONFIRMED_NO_EXTRA_FEES',
         category: 'NO_EXTRA_FEES',
-        message: 'Обнаружено неподтверждённое утверждение «без дополнительных платежей / комиссий» — отсутствует подтверждение в CRM.',
+        jsonPath: offendingNoExtraSeg.jsonPath,
         matchedSnippet: offendingNoExtraSeg.text.slice(0, 160),
+        message: 'Обнаружено неподтверждённое утверждение «без дополнительных платежей / комиссий» — отсутствует подтверждение в CRM.',
       });
     }
   }
@@ -710,6 +748,8 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
 
   return {
     validatorVersion: VALIDATOR_VERSION,
+    factCatalogVersion: FACT_CATALOG_VERSION,
+    rendererVersion: RENDERER_VERSION,
     glossaryVersion: TAJIK_GLOSSARY_VERSION,
     budgetValidatorVersion: budgetStrategyReport.validatorVersion,
     checkedAt: new Date().toISOString(),
@@ -806,17 +846,50 @@ export function verifyAndEnforceStrategyTruth(
     optimistic: computeDeterministicScenario('Оптимистичный (гипотеза)', totalBudgetMinor, 320, 2.0, 11.0, 'CPM $3.20, Link CTR 2.0%, CR формы 11.0%'),
   };
 
-  // Deterministic public Tajik ad-copy formatting (M03.5 §6) without mutating machine-readable USD fields
-  const formattedAdCopies = (strategy.adCopies || []).map(c => (
-    c.language === 'tg'
-      ? {
+  // Deterministic CommercialContentRenderer + public Tajik ad-copy formatting (M03.7 §7 + M03.5 §6)
+  const catalog = buildCommercialFactCatalog(commercialContext, request);
+  const formattedAdCopies = (strategy.adCopies || []).map((c) => {
+    const hasStructuredRefs = (c.selectedTariffIds?.length || 0) > 0 || (c.selectedFactIds?.length || 0) > 0;
+    let renderedCommercialBlock = c.renderedCommercialBlock;
+    let primaryText = c.primaryText;
+
+    if (hasStructuredRefs && !renderedCommercialBlock) {
+      const refValidation = validateFactReferences({
+        selectedTariffIds: c.selectedTariffIds || [],
+        selectedFactIds: c.selectedFactIds || [],
+        catalog,
+        expectedProjectId: commercialContext.project.id,
+      });
+      if (refValidation.passed) {
+        renderedCommercialBlock = renderCommercialBlock({
+          catalog,
+          selectedTariffIds: c.selectedTariffIds || [],
+          selectedFactIds: c.selectedFactIds || [],
+          language: c.language,
+        });
+        primaryText = composeCreativeWithCommercialBlock(
+          c.primaryText,
+          renderedCommercialBlock,
+          c.commercialBlockOrder || 'AFTER_COPY',
+        );
+      }
+    }
+
+    if (c.language === 'tg') {
+      return {
         ...c,
         headline: formatTajikPublicText(c.headline),
-        primaryText: formatTajikPublicText(c.primaryText),
+        primaryText: formatTajikPublicText(primaryText),
         description: formatTajikPublicText(c.description),
-      }
-      : c
-  ));
+        ...(renderedCommercialBlock ? { renderedCommercialBlock } : {}),
+      };
+    }
+    return {
+      ...c,
+      primaryText,
+      ...(renderedCommercialBlock ? { renderedCommercialBlock } : {}),
+    };
+  });
   const formattedVideoScripts = (strategy.videoScripts || []).map(v => (
     v.language === 'tg'
       ? {

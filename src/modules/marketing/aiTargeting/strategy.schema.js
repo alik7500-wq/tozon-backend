@@ -135,7 +135,7 @@ export const MarketingStrategyOutputSchema = z.object({
     targetSegment: z.string(),
   })).min(3),
 
-  // 9. Ad copies on selected languages
+  // 9. Ad copies on selected languages (creative copy + structured fact/tariff IDs for deterministic rendering)
   adCopies: z.array(z.object({
     language: z.enum(['ru', 'tg']),
     conceptId: z.string(),
@@ -143,6 +143,10 @@ export const MarketingStrategyOutputSchema = z.object({
     primaryText: z.string(),
     description: z.string(),
     cta: z.string(),
+    selectedTariffIds: z.array(z.string()).optional(),
+    selectedFactIds: z.array(z.string()).optional(),
+    commercialBlockOrder: z.enum(['BEFORE_COPY', 'AFTER_COPY']).optional(),
+    renderedCommercialBlock: z.string().optional(),
   })).min(1),
 
   // 10. Video scripts
@@ -210,4 +214,8 @@ export const MarketingStrategyOutputSchema = z.object({
 
   // 17. Step-by-step manual launch guide in Meta Ads Manager
   manualLaunchGuide: z.array(z.string()).min(5),
+
+  // Optional top-level selected tariff & commercial fact IDs (M03.7 §6)
+  selectedTariffIds: z.array(z.string()).optional(),
+  selectedFactIds: z.array(z.string()).optional(),
 });

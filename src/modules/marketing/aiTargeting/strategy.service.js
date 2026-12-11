@@ -30,6 +30,7 @@ import {
   auditStrategyCommercialTruth,
   verifyAndEnforceStrategyTruth,
 } from './commercialTruth.verifier.js';
+import { RejectedDiagnosticsStore } from './rejectedDiagnostics.store.js';
 import { NORMALIZER_VERSION } from './commercialDataNormalizer.js';
 import { BUDGET_VALIDATOR_VERSION } from './budgetStrategy.validator.js';
 import { buildStrategyMediaPlanExcelBuffer } from './strategyExcel.service.js';
@@ -55,12 +56,14 @@ export class AiTargetingStrategyService {
     aiConfig = null,
     costControlService = null,
     marketingService = null,
+    diagnosticsStore = null,
   } = {}) {
     this._crm = crmContextProvider;
     this._aiConfig = aiConfig || resolveAiMarketingConfig();
     this._ai = aiProvider || createAiProvider(this._aiConfig);
     this._costControl = costControlService || new AiCostControlService(this._aiConfig);
     this._marketingService = marketingService;
+    this._diagnostics = diagnosticsStore || new RejectedDiagnosticsStore();
     this._store = new Map();
   }
 
@@ -289,8 +292,23 @@ export class AiTargetingStrategyService {
     } catch (err) {
       const isUncertainTimeout = err?.code === 'MARKETING_AI_TIMEOUT';
       if (aiResult) {
-        // Provider returned a billed response, but schema or CommercialTruthVerifier rejected it (M03.5 §5)
+        // Provider returned a billed response, but schema or CommercialTruthVerifier rejected it (M03.5 §5 + M03.7 §10)
         const usage = aiResult.usage || {};
+        const primaryIssue = err?.details?.blockingIssues?.[0] || null;
+        this._diagnostics.save({
+          requestId: usage.requestId || null,
+          model: activeModel,
+          promptVersion: aiResult.raw?.promptVersion || PROMPT_VERSION,
+          validatorVersion: VALIDATOR_VERSION,
+          errorCode: err?.code || 'MARKETING_AI_REJECTED',
+          jsonPath: primaryIssue?.jsonPath || null,
+          matchedSnippet: primaryIssue?.matchedSnippet || null,
+          selectedFactIds: aiResult.raw?.selectedFactIds || [],
+          selectedTariffIds: aiResult.raw?.selectedTariffIds || [],
+          usage,
+          rejectionReason: err?.message || 'Rejected by commercial validator',
+          rawStrategy: aiResult.raw || null,
+        });
         await this._costControl.settle(reservation.id, {
           success: false,
           outcomeStatus: 'REJECTED_BY_VALIDATOR',
@@ -415,6 +433,43 @@ export class AiTargetingStrategyService {
       rec.rejectionReason = sanitizeAndGuardPromptInput(reason || 'Отклонено при проверке', { fieldName: 'reason', maxLength: 400 });
     }
     return rec;
+  }
+
+  listRejectedDiagnostics(user, projectId = 3) {
+    this._assertAccess(user, projectId, MARKETING_PERMISSIONS.STRATEGY_VIEW);
+    return this._diagnostics.list();
+  }
+
+  /**
+   * Offline replay of a stored rejected diagnostic record (M03.7 §10).
+   * Executes ZERO paid AI API calls and writes ZERO financial ledger entries (no double-accounting).
+   */
+  replayRejectedDiagnostic(user, diagnosticId, { request, commercialContextOverride = null } = {}) {
+    this._assertAccess(user, request?.projectId ?? 3, MARKETING_PERMISSIONS.STRATEGY_CREATE);
+    const diag = this._diagnostics.getById(diagnosticId);
+    if (!diag || !diag.sanitizedRawStrategy) {
+      throw new MarketingApiError('Диагностическая запись не найдена или истёк срок хранения', {
+        code: 'MARKETING_DIAGNOSTIC_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const commercialContext = commercialContextOverride || this._crm.resolveCommercialContext({
+      projectId: request.projectId,
+      unitSelectionMode: request.unitSelectionMode || 'AVAILABLE',
+      selectedUnitIds: request.selectedUnitIds || [],
+    });
+    const replayed = verifyAndEnforceStrategyTruth(diag.sanitizedRawStrategy, {
+      request,
+      commercialContext,
+      throwOnHardViolation: false,
+    });
+    return {
+      diagnosticId: diag.id,
+      replayedAt: new Date().toISOString(),
+      paidApiCallsMade: 0,
+      verificationReport: replayed.verificationReport,
+      strategy: replayed,
+    };
   }
 
   async exportMediaPlanExcel(user, id) {

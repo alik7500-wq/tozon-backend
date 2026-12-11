@@ -282,11 +282,11 @@ describe('M03.3 — MarketingBudgetStrategyValidator (TOZON Internal Media Plann
 });
 
 describe('M03.3 — Versioning, Approval/Export Blocking, Pre-API Gates & Timeout UNCERTAIN', () => {
-  it('records promptVersion v1.2.0, glossaryVersion, validatorVersion without mutating older strategies', async () => {
+  it('records promptVersion v1.3.0, glossaryVersion, validatorVersion without mutating older strategies', async () => {
     const service = new AiTargetingStrategyService({ aiProvider: new MockAIProvider() });
     const rec1 = await service.generateStrategy(ADMIN_USER, SCENARIO_A_REQ);
-    expect(rec1.promptVersion).toBe('tozon-targeting-v1.2.0');
-    expect(PROMPT_VERSION).toBe('tozon-targeting-v1.2.0');
+    expect(rec1.promptVersion).toBe('tozon-targeting-v1.3.0');
+    expect(PROMPT_VERSION).toBe('tozon-targeting-v1.3.0');
     expect(rec1.glossaryVersion).toBe(TAJIK_GLOSSARY_VERSION);
     expect(rec1.validatorVersion).toBe(VALIDATOR_VERSION);
     expect(rec1.commercialDataSource).toBe('CRM_SANDBOX_READ_ONLY');
@@ -299,7 +299,7 @@ describe('M03.3 — Versioning, Approval/Export Blocking, Pre-API Gates & Timeou
     service._store.set(oldSnapshot.id, oldSnapshot);
 
     const rec2 = await service.generateStrategy(ADMIN_USER, SCENARIO_B_REQ);
-    expect(rec2.promptVersion).toBe('tozon-targeting-v1.2.0');
+    expect(rec2.promptVersion).toBe('tozon-targeting-v1.3.0');
     expect(service.getStrategyById(ADMIN_USER, 'legacy-strategy-v1').promptVersion).toBe('tozon-targeting-v1.0.0');
   });
 

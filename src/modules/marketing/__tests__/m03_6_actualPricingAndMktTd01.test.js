@@ -79,8 +79,8 @@ describe('M03.6 §5 — Structured Statement Intent Classification (MKT-TD-01 Re
       'Пардохтҳои пинҳонӣ',
     ];
     const cleanReport = auditStrategyCommercialTruth(strategy, { request: mockReqB, commercialContext: ctx });
-    expect(cleanReport.validatorVersion).toBe('2.3.0');
-    expect(VALIDATOR_VERSION).toBe('2.3.0');
+    expect(cleanReport.validatorVersion).toBe('2.4.0');
+    expect(VALIDATOR_VERSION).toBe('2.4.0');
     expect(cleanReport.passed).toBe(true);
 
     // Affirmative claim placed inside buyerPersonas.objections MUST still be blocked!

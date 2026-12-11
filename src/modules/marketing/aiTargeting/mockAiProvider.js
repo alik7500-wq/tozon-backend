@@ -6,7 +6,7 @@ import {
   normalizeCommercialContextForAi,
 } from './commercialDataNormalizer.js';
 
-export const PROMPT_VERSION = 'tozon-targeting-v1.2.0';
+export const PROMPT_VERSION = 'tozon-targeting-v1.3.0';
 
 function buildScenario(label, totalBudgetMinor, cpmMinor, ctrPct, leadCrPct, assumptions) {
   const estimatedImpressions = Math.max(0, Math.round((totalBudgetMinor * 1000) / cpmMinor));
@@ -138,72 +138,244 @@ export class MockAIProvider extends AIProvider {
       },
     ];
 
+    const isActualPricing = commercialContext.source === 'CRM_TOZON_PLAZA_ACTUAL_PRICING';
+    const availablePlans = commercialContext.paymentPlans || [];
     const adCopies = [];
-    if (request.languages.includes('ru')) {
-      adCopies.push(
-        {
-          language: 'ru',
-          conceptId: 'concept_installment',
-          headline: `${project.name} — квартиры в рассрочку до ${installment?.maxMonths || 24} мес.`,
-          primaryText: `Выбираете ${roomsText} квартиру в ${project.city}? В ${project.name} доступны свободные квартиры площадью ${areaText} (${priceRangeText}). ${installmentTextRu}. Оставьте заявку и получите актуальный прайс и консультацию в отделе продаж ТОЗОН.`,
-          description: 'Прямой отдел продаж застройщика ТОЗОН',
-          cta: 'Оставить заявку',
-        },
-        {
-          language: 'ru',
-          conceptId: 'concept_layout',
-          headline: `Планировки ${areaText} в ${project.name}`,
-          primaryText: `Посмотрите реальные 2D-планировки и 360° тур квартир в ${project.name} (${priceRangeText}). ${request.offer}. Оставьте заявку для получения расчёта графика платежей.`,
-          description: `${project.city} · Актуальное наличие`,
-          cta: 'Подробнее',
-        },
-      );
-    }
-    if (request.languages.includes('tg')) {
+
+    if (isActualPricing && availablePlans.length > 0) {
+      const hasFullPayment = availablePlans.some(p => p.tariffId === 'TP_FULL_PAYMENT');
+      const dp0Plans = availablePlans.filter(p => p.downPaymentPct === 0);
+      const isScenarioA0Dp = dp0Plans.length === availablePlans.length && dp0Plans.length >= 2;
       const tgProjectName = project.name.replace(/^ЖК\s+/i, '');
-      adCopies.push(
-        {
-          language: 'tg',
-          conceptId: 'concept_installment',
-          headline: `${tgProjectName} — хонаҳо бо пардохти қисм ба қисм то ${installment?.maxMonths || 24} моҳ`,
-          primaryText: `Хонаи замонавӣ дар шаҳри Хуҷанд меҷӯед? Дар Маҷмааи истиқоматии ${tgProjectName} хонаҳои дастрас бо масоҳати хона ${areaText} (${priceRangeText}) мавҷуданд. ${installmentTextTg}. Барои машварат муроҷиат намоед.`,
-          description: 'Шуъбаи фурӯши ширкати сохтмонии TOZON',
-          cta: 'Дархост фиристед',
-        },
-        {
-          language: 'tg',
-          conceptId: 'concept_layout',
-          headline: `Тарҳи хона бо масоҳати ${areaText} дар ${tgProjectName}`,
-          primaryText: `Тарҳи хона ва хонаҳои дастрасро дар Маҷмааи истиқоматии ${tgProjectName} (${priceRangeText}) бинед. Шартномаи хариду фурӯш мустақим бо ширкати сохтмонӣ.`,
-          description: `Хуҷанд · Шартномаи хариду фурӯш`,
-          cta: 'Маълумоти бештар',
-        },
-      );
+
+      if (isScenarioA0Dp) {
+        // Scenario A: 0% Down Payment (TP36_DP00: 650 USD/m², TP40_DP00: 700 USD/m²)
+        if (request.languages.includes('ru')) {
+          adCopies.push(
+            {
+              language: 'ru',
+              conceptId: 'concept_installment',
+              headline: `${project.name} — покупка квартиры без первоначального взноса`,
+              primaryText: `Выбираете современную квартиру в ${project.city}? Оформите покупку в ${project.name} по официальному договору напрямую от застройщика ТОЗОН.`,
+              description: 'Прямой отдел продаж застройщика ТОЗОН',
+              cta: 'Отправить заявку',
+              selectedTariffIds: ['TP36_DP00'],
+              selectedFactIds: ['FACT_TARIFF_TP36_DP00'],
+              commercialBlockOrder: 'AFTER_COPY',
+            },
+            {
+              language: 'ru',
+              conceptId: 'concept_layout',
+              headline: `Комфортные планировки в ${project.name} на 40 месяцев`,
+              primaryText: `Оставьте заявку и получите актуальные планировки и расчёт графика платежей от отдела продаж ТОЗОН.`,
+              description: `${project.city} · Официальные условия`,
+              cta: 'Узнать подробнее',
+              selectedTariffIds: ['TP40_DP00'],
+              selectedFactIds: ['FACT_TARIFF_TP40_DP00'],
+              commercialBlockOrder: 'AFTER_COPY',
+            },
+          );
+        }
+        if (request.languages.includes('tg')) {
+          adCopies.push(
+            {
+              language: 'tg',
+              conceptId: 'concept_installment',
+              headline: `${tgProjectName} — хариди хона бо пешпардохти 0 фоиз`,
+              primaryText: `Дар Маҷмааи истиқоматии ${tgProjectName} дар шаҳри Хуҷанд хонаҳои дастрас мустақим бо шартномаи хариду фурӯш аз ширкати сохтмонӣ пешниҳод мешаванд.`,
+              description: 'Шуъбаи фурӯши ширкати сохтмонии TOZON',
+              cta: 'Дархост фиристед',
+              selectedTariffIds: ['TP36_DP00'],
+              selectedFactIds: ['FACT_TARIFF_TP36_DP00'],
+              commercialBlockOrder: 'AFTER_COPY',
+            },
+            {
+              language: 'tg',
+              conceptId: 'concept_layout',
+              headline: `Тарҳи хона дар ${tgProjectName} ба муҳлати 40 моҳ`,
+              primaryText: `Ба шуъбаи фурӯш дархост фиристед ва тарҳи хонаву ҷадвали расмии пардохтро гиред.`,
+              description: 'Хуҷанд · Шартномаи хариду фурӯш',
+              cta: 'Маълумоти бештар',
+              selectedTariffIds: ['TP40_DP00'],
+              selectedFactIds: ['FACT_TARIFF_TP40_DP00'],
+              commercialBlockOrder: 'AFTER_COPY',
+            },
+          );
+        }
+      } else {
+        // Scenario B: Choice of payment terms (low DP 36m/40m + separate 100% full payment TP_FULL_PAYMENT)
+        if (request.languages.includes('ru')) {
+          adCopies.push(
+            {
+              language: 'ru',
+              conceptId: 'concept_installment',
+              headline: `${project.name} — гибкий выбор условий рассрочки`,
+              primaryText: `Подберите удобный первоначальный взнос и срок оплаты в ${project.name} (${project.city}). Официальный договор купли-продажи напрямую с застройщиком.`,
+              description: 'Прямой отдел продаж застройщика ТОЗОН',
+              cta: 'Отправить заявку',
+              selectedTariffIds: ['TP36_DP05'],
+              selectedFactIds: ['FACT_TARIFF_TP36_DP05'],
+              commercialBlockOrder: 'AFTER_COPY',
+            },
+            {
+              language: 'ru',
+              conceptId: 'concept_layout',
+              headline: `Квартиры в ${project.name} — рассрочка на 40 месяцев`,
+              primaryText: `Получите подбор планировок и точный расчёт платежей по официальной таблице тарифов от отдела продаж ТОЗОН.`,
+              description: `${project.city} · Актуальная таблица тарифов`,
+              cta: 'Узнать подробнее',
+              selectedTariffIds: ['TP40_DP15'],
+              selectedFactIds: ['FACT_TARIFF_TP40_DP15'],
+              commercialBlockOrder: 'AFTER_COPY',
+            },
+          );
+          if (hasFullPayment) {
+            adCopies.push({
+              language: 'ru',
+              conceptId: 'concept_location',
+              headline: `${project.name} — специальное условие при полной оплате`,
+              primaryText: `Планируете покупку квартиры при 100% оплате в ${project.city}? Оставьте заявку на консультацию в отделе продаж ТОЗОН.`,
+              description: 'Полная оплата · Договор купли-продажи',
+              cta: 'Получить консультацию',
+              selectedTariffIds: ['TP_FULL_PAYMENT'],
+              selectedFactIds: ['FACT_TARIFF_TP_FULL_PAYMENT'],
+              commercialBlockOrder: 'AFTER_COPY',
+            });
+          }
+        }
+        if (request.languages.includes('tg')) {
+          adCopies.push(
+            {
+              language: 'tg',
+              conceptId: 'concept_installment',
+              headline: `${tgProjectName} — интихоби мувофиқи шартҳои харид`,
+              primaryText: `Дар Маҷмааи истиқоматии ${tgProjectName} дар шаҳри Хуҷанд шартҳои расмии пардохти қисм ба қисм бо шартномаи хариду фурӯш пешниҳод мешаванд.`,
+              description: 'Шуъбаи фурӯши ширкати сохтмонии TOZON',
+              cta: 'Дархост фиристед',
+              selectedTariffIds: ['TP36_DP05'],
+              selectedFactIds: ['FACT_TARIFF_TP36_DP05'],
+              commercialBlockOrder: 'AFTER_COPY',
+            },
+            {
+              language: 'tg',
+              conceptId: 'concept_layout',
+              headline: `Хонаҳои дастрас дар ${tgProjectName} ба муҳлати 40 моҳ`,
+              primaryText: `Барои машварат муроҷиат намоед ва тарҳи хонаву ҷадвали дақиқи пардохтро аз шуъбаи фурӯш гиред.`,
+              description: 'Хуҷанд · Шартномаи хариду фурӯш',
+              cta: 'Маълумоти бештар',
+              selectedTariffIds: ['TP40_DP15'],
+              selectedFactIds: ['FACT_TARIFF_TP40_DP15'],
+              commercialBlockOrder: 'AFTER_COPY',
+            },
+          );
+          if (hasFullPayment) {
+            adCopies.push({
+              language: 'tg',
+              conceptId: 'concept_location',
+              headline: `${tgProjectName} — пешниҳоди алоҳида барои пардохти пурра`,
+              primaryText: `Агар хариди хонаро бо пардохти пурра дар шаҳри Хуҷанд ба нақша гирифтаед, ба шуъбаи фурӯш дархост фиристед.`,
+              description: 'Пардохти пурра · Шартномаи хариду фурӯш',
+              cta: 'Барои машварат муроҷиат намоед',
+              selectedTariffIds: ['TP_FULL_PAYMENT'],
+              selectedFactIds: ['FACT_TARIFF_TP_FULL_PAYMENT'],
+              commercialBlockOrder: 'AFTER_COPY',
+            });
+          }
+        }
+      }
+    } else {
+      if (request.languages.includes('ru')) {
+        adCopies.push(
+          {
+            language: 'ru',
+            conceptId: 'concept_installment',
+            headline: `${project.name} — квартиры в рассрочку до ${installment?.maxMonths || 24} мес.`,
+            primaryText: `Выбираете ${roomsText} квартиру в ${project.city}? В ${project.name} доступны свободные квартиры площадью ${areaText} (${priceRangeText}). ${installmentTextRu}. Оставьте заявку и получите актуальный прайс и консультацию в отделе продаж ТОЗОН.`,
+            description: 'Прямой отдел продаж застройщика ТОЗОН',
+            cta: 'Оставить заявку',
+          },
+          {
+            language: 'ru',
+            conceptId: 'concept_layout',
+            headline: `Планировки ${areaText} в ${project.name}`,
+            primaryText: `Посмотрите реальные 2D-планировки и 360° тур квартир в ${project.name} (${priceRangeText}). ${request.offer}. Оставьте заявку для получения расчёта графика платежей.`,
+            description: `${project.city} · Актуальное наличие`,
+            cta: 'Подробнее',
+          },
+        );
+      }
+      if (request.languages.includes('tg')) {
+        const tgProjectName = project.name.replace(/^ЖК\s+/i, '');
+        adCopies.push(
+          {
+            language: 'tg',
+            conceptId: 'concept_installment',
+            headline: `${tgProjectName} — хонаҳо бо пардохти қисм ба қисм то ${installment?.maxMonths || 24} моҳ`,
+            primaryText: `Хонаи замонавӣ дар шаҳри Хуҷанд меҷӯед? Дар Маҷмааи истиқоматии ${tgProjectName} хонаҳои дастрас бо масоҳати хона ${areaText} (${priceRangeText}) мавҷуданд. ${installmentTextTg}. Барои машварат муроҷиат намоед.`,
+            description: 'Шуъбаи фурӯши ширкати сохтмонии TOZON',
+            cta: 'Дархост фиристед',
+          },
+          {
+            language: 'tg',
+            conceptId: 'concept_layout',
+            headline: `Тарҳи хона бо масоҳати ${areaText} дар ${tgProjectName}`,
+            primaryText: `Тарҳи хона ва хонаҳои дастрасро дар Маҷмааи истиқоматии ${tgProjectName} (${priceRangeText}) бинед. Шартномаи хариду фурӯш мустақим бо ширкати сохтмонӣ.`,
+            description: `Хуҷанд · Шартномаи хариду фурӯш`,
+            cta: 'Маълумоти бештар',
+          },
+        );
+      }
     }
 
     const videoScripts = [];
-    if (request.languages.includes('ru')) {
-      videoScripts.push({
-        language: 'ru',
-        title: `Reels 25 сек — Разбор планировки ${project.name} (RU)`,
-        durationSec: 25,
-        hook: `0–3 сек: «Ищете квартиру в ${project.city} с понятной рассрочкой? Посмотрите эту планировку в ${project.name}!»`,
-        body: `3–15 сек: Плавный пролёт по 360° туру и 2D-планировке (${areaText}). Акцент на удобстве для семьи и качестве строительства ТОЗОН.`,
-        offerCallout: `15–20 сек: Титр на экране — ${installmentTextRu}, стоимость квартиры ${priceRangeText}.`,
-        cta: '20–25 сек: «Оставьте заявку — отдел продаж отправит свободные квартиры и расчёт в течение 15 минут».',
-      });
-    }
-    if (request.languages.includes('tg')) {
+    if (isActualPricing) {
       const tgProjectName = project.name.replace(/^ЖК\s+/i, '');
-      videoScripts.push({
-        language: 'tg',
-        title: `Reels 25 сония — Муаррифии хона дар ${tgProjectName} (TG)`,
-        durationSec: 25,
-        hook: `0–3 сон: «Дар шаҳри Хуҷанд хонаи замонавӣ бо пардохти қисм ба қисм меҷӯед? Маҷмааи истиқоматии ${tgProjectName}-ро бинед!»`,
-        body: `3–15 сон: Намоиши бино, тарҳи хона (${areaText}) ва шароити қулай барои оилаҳо.`,
-        offerCallout: `15–20 сон: Навишта дар экран — ${installmentTextTg}, нархи хона ${priceRangeText}.`,
-        cta: '20–25 сон: «Дархост фиристед ва аз шуъбаи фурӯш машварат гиред».',
-      });
+      if (request.languages.includes('ru')) {
+        videoScripts.push({
+          language: 'ru',
+          title: `Reels 25 сек — Условия покупки в ${project.name} (RU)`,
+          durationSec: 25,
+          hook: `0–3 сек: «Выбираете современную квартиру в ${project.city}? Посмотрите официальные условия покупки в ${project.name}!»`,
+          body: `3–15 сек: Обзор фасада, планировок (${areaText}) и 360° виртуального тура комплекса ТОЗОН.`,
+          offerCallout: `15–20 сек: Титр на экране — официальная таблица тарифов ТОЗОН (точные суммы подставляются отделом продаж по выбранному плану).`,
+          cta: '20–25 сек: «Отправьте заявку — отдел продаж рассчитает график платежей под ваш вариант».',
+        });
+      }
+      if (request.languages.includes('tg')) {
+        videoScripts.push({
+          language: 'tg',
+          title: `Reels 25 сония — Шартҳои харид дар ${tgProjectName} (TG)`,
+          durationSec: 25,
+          hook: `0–3 сон: «Дар шаҳри Хуҷанд хонаи замонавӣ меҷӯед? Маҷмааи истиқоматии ${tgProjectName}-ро бинед!»`,
+          body: `3–15 сон: Намоиши бино, тарҳи хона (${areaText}) ва сайри маҷозӣ барои оилаҳо.`,
+          offerCallout: `15–20 сон: Навишта дар экран — шартҳои расмии пардохти қисм ба қисм ва пардохти пурра аз ширкати сохтмонӣ.`,
+          cta: '20–25 сон: «Дархост фиристед ва аз шуъбаи фурӯш машварат гиред».',
+        });
+      }
+    } else {
+      if (request.languages.includes('ru')) {
+        videoScripts.push({
+          language: 'ru',
+          title: `Reels 25 сек — Разбор планировки ${project.name} (RU)`,
+          durationSec: 25,
+          hook: `0–3 сек: «Ищете квартиру в ${project.city} с понятной рассрочкой? Посмотрите эту планировку в ${project.name}!»`,
+          body: `3–15 сек: Плавный пролёт по 360° туру и 2D-планировке (${areaText}). Акцент на удобстве для семьи и качестве строительства ТОЗОН.`,
+          offerCallout: `15–20 сек: Титр на экране — ${installmentTextRu}, стоимость квартиры ${priceRangeText}.`,
+          cta: '20–25 сек: «Оставьте заявку — отдел продаж отправит свободные квартиры и расчёт в течение 15 минут».',
+        });
+      }
+      if (request.languages.includes('tg')) {
+        const tgProjectName = project.name.replace(/^ЖК\s+/i, '');
+        videoScripts.push({
+          language: 'tg',
+          title: `Reels 25 сония — Муаррифии хона дар ${tgProjectName} (TG)`,
+          durationSec: 25,
+          hook: `0–3 сон: «Дар шаҳри Хуҷанд хонаи замонавӣ бо пардохти қисм ба қисм меҷӯед? Маҷмааи истиқоматии ${tgProjectName}-ро бинед!»`,
+          body: `3–15 сон: Намоиши бино, тарҳи хона (${areaText}) ва шароити қулай барои оилаҳо.`,
+          offerCallout: `15–20 сон: Навишта дар экран — ${installmentTextTg}, нархи хона ${priceRangeText}.`,
+          cta: '20–25 сон: «Дархост фиристед ва аз шуъбаи фурӯш машварат гиред».',
+        });
+      }
     }
 
     let adSets;
