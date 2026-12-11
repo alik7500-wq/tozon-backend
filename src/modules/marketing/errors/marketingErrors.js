@@ -1,5 +1,5 @@
 export class MarketingApiError extends Error {
-  constructor(message, { code = 'MARKETING_API_ERROR', statusCode = 502, retryable = false, metaCode = null, retryAfterSeconds = null } = {}) {
+  constructor(message, { code = 'MARKETING_API_ERROR', statusCode = 502, retryable = false, metaCode = null, retryAfterSeconds = null, details = null } = {}) {
     super(message);
     this.name = 'MarketingApiError';
     this.code = code;
@@ -7,6 +7,7 @@ export class MarketingApiError extends Error {
     this.retryable = retryable;
     this.metaCode = metaCode;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.details = details;
   }
 }
 

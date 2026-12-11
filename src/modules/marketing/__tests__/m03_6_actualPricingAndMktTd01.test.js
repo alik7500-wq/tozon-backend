@@ -147,7 +147,7 @@ describe('M03.6 §3 & §6 — Actual TOZON PLAZA Pricing Provider (Zero 24m / Ze
     expect(invalidReport.blockingIssues.some(i => i.code === 'MARKETING_AI_FULL_PAYMENT_AS_INSTALLMENT')).toBe(true);
   });
 
-  it('does NOT greedily merge apartment number А-501 with adjacent price 40625.00 USD (M03.6 live parser fix)', async () => {
+  it('parses all 6 §3 apartment/area/price-per-m2/total patterns separately without merging while still blocking real 100x distortions', async () => {
     const crmA = createTozonPlazaActualPricingProvider({ allowedPlanCodes: ['PLAN_36M_DP0', 'PLAN_40M_DP0'] });
     const ctxA = crmA.resolveCommercialContext({ projectId: 3, unitSelectionMode: 'AVAILABLE' });
     const mockReqA = { ...ACTUAL_SCENARIO_A_REQ, offer: 'Покупка квартиры с ПВ 0% по официальной таблице TOZON PLAZA' };
@@ -157,8 +157,22 @@ describe('M03.6 §3 & §6 — Actual TOZON PLAZA Pricing Provider (Zero 24m / Ze
       policyReport: { housingCategoryRequired: false },
     });
 
-    strategy.productAnalysis.verifiedFacts.push('Квартира А-501 40625.00 USD при 36 мес. и ПВ 0%');
+    strategy.productAnalysis.verifiedFacts.push(
+      'А-501 40625.00 USD',
+      'А-501 — 40 625 USD',
+      'А-501: 40 625 доллари ИМА',
+      'Б-704 34375.00 USD',
+      '62,50 м² × 650 USD/м² = 40 625 USD',
+      '62,50 м² × 550 USD/м² = 34 375 USD',
+    );
     const report = auditStrategyCommercialTruth(strategy, { request: mockReqA, commercialContext: ctxA });
     expect(report.passed).toBe(true);
+
+    // Real distorted monetary values MUST still be blocked!
+    const distorted = structuredClone(strategy);
+    distorted.productAnalysis.verifiedFacts.push('Квартира А-501 стоит 350 000 USD');
+    const badReport = auditStrategyCommercialTruth(distorted, { request: mockReqA, commercialContext: ctxA });
+    expect(badReport.passed).toBe(false);
+    expect(badReport.blockingIssues.some(i => i.code === 'MARKETING_AI_AMOUNT_DISTORTION')).toBe(true);
   });
 });
