@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS public.mkt_ai_usage_ledger (
   is_mock BOOLEAN NOT NULL DEFAULT TRUE,
   request_hash TEXT NOT NULL,
   business_date DATE NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('RESERVED', 'COMPLETED', 'RELEASED')),
+  status TEXT NOT NULL CHECK (status IN ('RESERVED', 'COMPLETED', 'RELEASED', 'UNCERTAIN')),
   reserved_cost_usd NUMERIC(12, 6) NOT NULL DEFAULT 0,
   actual_cost_usd NUMERIC(12, 6) NOT NULL DEFAULT 0,
   input_tokens INTEGER NOT NULL DEFAULT 0,

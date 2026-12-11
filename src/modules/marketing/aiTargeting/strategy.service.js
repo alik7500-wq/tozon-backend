@@ -260,8 +260,10 @@ export class AiTargetingStrategyService {
       this._store.set(id, record);
       return record;
     } catch (err) {
+      const isUncertainTimeout = err?.code === 'MARKETING_AI_TIMEOUT';
       await this._costControl.settle(reservation.id, {
         success: false,
+        uncertain: isUncertainTimeout,
         errorCode: err?.code || 'MARKETING_AI_FAILED',
         requestHash,
       });

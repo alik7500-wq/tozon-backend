@@ -88,7 +88,11 @@ export class OpenAIProvider extends AIProvider {
 
   _classifySdkError(err) {
     const status = err?.status || err?.statusCode || null;
-    const isAbort = err?.name === 'AbortError' || err?.name === 'APIConnectionTimeoutError' || String(err?.message || '').toLowerCase().includes('timeout');
+    const msgLower = String(err?.message || '').toLowerCase();
+    const isAbort = err?.name === 'AbortError'
+      || err?.name === 'APIConnectionTimeoutError'
+      || msgLower.includes('timeout')
+      || msgLower.includes('timed out');
     if (isAbort) {
       return new MarketingApiError('Превышен тайм-аут запроса к OpenAI API', {
         code: 'MARKETING_AI_TIMEOUT',

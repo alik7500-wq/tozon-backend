@@ -53,9 +53,9 @@ export class AiCostControlService {
     if (this._pg) {
       const res = await this._pg.query(
         `SELECT
-          COUNT(*) FILTER (WHERE business_date = $1 AND status IN ('RESERVED', 'COMPLETED'))::int AS daily_count,
-          COALESCE(SUM(CASE WHEN status = 'RESERVED' THEN reserved_cost_usd ELSE actual_cost_usd END)
-            FILTER (WHERE to_char(business_date, 'YYYY-MM') = $2 AND status IN ('RESERVED', 'COMPLETED')), 0)::float AS monthly_usd
+          COUNT(*) FILTER (WHERE business_date = $1 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN'))::int AS daily_count,
+          COALESCE(SUM(CASE WHEN status IN ('RESERVED', 'UNCERTAIN') THEN reserved_cost_usd ELSE actual_cost_usd END)
+            FILTER (WHERE to_char(business_date, 'YYYY-MM') = $2 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN')), 0)::float AS monthly_usd
          FROM public.mkt_ai_usage_ledger`,
         [today, month],
       );
@@ -68,10 +68,10 @@ export class AiCostControlService {
     let dailyCount = 0;
     let monthlyCommittedUsd = 0;
     for (const e of this._entries) {
-      if (e.status !== 'RESERVED' && e.status !== 'COMPLETED') continue;
+      if (e.status !== 'RESERVED' && e.status !== 'COMPLETED' && e.status !== 'UNCERTAIN') continue;
       if (e.businessDate === today) dailyCount += 1;
       if (e.businessDate.startsWith(month)) {
-        monthlyCommittedUsd += e.status === 'RESERVED' ? e.reservedCostUsd : e.actualCostUsd;
+        monthlyCommittedUsd += (e.status === 'RESERVED' || e.status === 'UNCERTAIN') ? e.reservedCostUsd : e.actualCostUsd;
       }
     }
     return { dailyCount, monthlyCommittedUsd: Number(monthlyCommittedUsd.toFixed(6)) };
@@ -154,6 +154,7 @@ export class AiCostControlService {
 
   async settle(reservationId, {
     success = true,
+    uncertain = false,
     inputTokens = 0,
     outputTokens = 0,
     actualCostUsd = 0,
@@ -162,7 +163,7 @@ export class AiCostControlService {
   } = {}) {
     if (requestHash) this._inFlightHashes.delete(requestHash);
     const settledAt = new Date().toISOString();
-    const status = success ? 'COMPLETED' : 'RELEASED';
+    const status = success ? 'COMPLETED' : (uncertain ? 'UNCERTAIN' : 'RELEASED');
 
     if (this._pg) {
       await this._pg.query(

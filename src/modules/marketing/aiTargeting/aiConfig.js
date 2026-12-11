@@ -41,7 +41,7 @@ export function resolveAiMarketingConfig(env = process.env) {
   const model = String(env.OPENAI_MODEL || DEFAULT_OPENAI_MODEL).trim() || DEFAULT_OPENAI_MODEL;
 
   const dailyLimit = Math.max(1, Math.min(100, Number(env.MARKETING_AI_DAILY_LIMIT || 10)));
-  const testBudgetUsd = Math.max(0.5, Number(env.MARKETING_AI_TEST_BUDGET_USD || 5));
+  const testBudgetUsd = Math.max(0.05, Number(env.MARKETING_AI_TEST_BUDGET_USD || 5));
   const monthlyBudgetUsd = Math.max(1, Number(env.MARKETING_AI_MONTHLY_BUDGET_USD || 20));
   const maxOutputTokens = Math.max(1000, Math.min(16000, Number(env.MARKETING_AI_MAX_OUTPUT_TOKENS || 4500)));
   const maxInputChars = Math.max(2000, Math.min(30000, Number(env.MARKETING_AI_MAX_INPUT_CHARS || 12000)));
