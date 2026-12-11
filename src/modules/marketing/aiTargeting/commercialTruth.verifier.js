@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { MarketingApiError } from '../errors/marketingErrors.js';
 import {
+  formatTajikPublicText,
   normalizeCommercialContextForAi,
   substituteVerifiedFactTokens,
 } from './commercialDataNormalizer.js';
 import { validateBudgetStrategy } from './budgetStrategy.validator.js';
 
-export const VALIDATOR_VERSION = '2.1.0';
+export const VALIDATOR_VERSION = '2.2.0';
 
 const TAJIK_GLOSSARY = JSON.parse(
   readFileSync(new URL('./tajik-real-estate-glossary.json', import.meta.url), 'utf8'),
@@ -21,20 +22,22 @@ const PROHIBITED_GUARANTEE_RX = /(100%\s*(гарант|прибыл|доход|�
 const DISCOUNT_CLAIM_RX = /(скидк[аиуе]|-\s*\d+\s*%|discount|тахфиф)/iu;
 const INTEREST_FREE_CLAIM_RX = /(без\s+процент|беспроцентн|0\s*%\s*(переплат|наценк|процент|фоиз)|бидуни\s+фоиз|бе\s+фоиз|interest[\s-]?free)/iu;
 const ZERO_MARKUP_CLAIM_RX = /(без\s+наценк|без\s+переплат|0\s*%\s*наценк|бидуни\s+наценк|бе\s+иловапул[иӣ])/iu;
-const NO_EXTRA_FEES_CLAIM_RX = /(без\s+дополнительн\p{L}*\s+платеж|бидуни\s+пардохтҳои\s+изоф[иӣ]|бе\s+хароҷоти\s+иловаг[иӣ]|no\s+additional\s+(fees|payments))/iu;
-const FAMILY_DISCOUNT_CLAIM_RX = /(семейн\p{L}*\s+скидк|тахфифи\s+оилав[иӣ]|family\s+discount)/iu;
+const NO_EXTRA_FEES_CLAIM_RX = /(без\s+(?:процент\p{L}*\s+и\s+|переплат\p{L}*\s+и\s+|наценк\p{L}*\s+и\s+)?(?:дополнительн\p{L}*\s+платеж|скрыт\p{L}*\s+(?:платеж|комисс)|комисс\p{L}*)|бидуни\s+(?:фоиз\s+ва\s+)?(?:пардохтҳои\s+изоф[иӣ]|хароҷоти\s+иловаг[иӣ]|комиссия)|бе\s+(?:фоиз\s+ва\s+)?(?:хароҷоти\s+иловаг[иӣ]|пардохтҳои\s+изоф[иӣ]|комиссия)|no\s+(?:hidden|additional)\s+(?:fees|payments|commissions))/iu;
+const FAMILY_DISCOUNT_CLAIM_RX = /(семейн\p{L}*\s+скидк|скидк\p{L}*\s+для\s+сем|тахфиф\p{L}*\s+оилав|тахфиф\p{L}*\s+барои\s+оила|family\s+discount)/iu;
 const DOWNPAYMENT_DISCOUNT_CLAIM_RX = /(скидк\p{L}*\s+при\s+(первоначальн\p{L}*|первом)\s+взнос|тахфиф\p{L}*\s+(бо|ҳангоми)\s+(пешпардохт|пардохти\s+аввалия))/iu;
 const BEST_PRICE_CLAIM_RX = /(лучш\p{L}*\s+цен[аыуе]|нархи\s+беҳтарин|арзиши\s+беҳтарин|best\s+price)/iu;
 const SCARCITY_CLAIM_RX = /(ограниченн\p{L}*\s+количеств\p{L}*\s+квартир|осталось\s+всего\s+\d+\s+квартир|шумораи\s+маҳдуди\s+хонаҳо|limited\s+number\s+of\s+apartments)/iu;
 const URGENCY_CLAIM_RX = /(срочн\p{L}*\s+окончани\p{L}*\s+акци|акци\p{L}*\s+заканчивается|только\s+до\s+конца\s+(месяца|недели)|танҳо\s+то\s+охири\s+(моҳ|ҳафта)|мӯҳлати\s+аксия\s+ба\s+охир)/iu;
 const VIRTUAL_TOUR_CLAIM_RX = /(виртуальн\p{L}*\s+тур|360°|тур\s+360|сайри\s+маҷоз[иӣ]|гардиши\s+виртуал[иӣ]|virtual\s+tour)/iu;
-const UNVERIFIED_FEE_RX = /(скрыт\p{L}*\s+(комисс|плат[её]ж)|обязательн\p{L}*\s+комисс\p{L}*\s+\d+\s*%|дополнительн\p{L}*\s+сбор\s+\$?\d+)/iu;
+const UNVERIFIED_FEE_RX = /(скрыт\p{L}*\s+(?:комисс|плат[её]ж)|обязательн\p{L}*\s+комисс\p{L}*\s+\d+\s*%|дополнительн\p{L}*\s+сбор\s+\$?\d+|пардохтҳои\s+пинҳон[иӣ]|комиссияи\s+ҳатм[иӣ]\s+\d+\s*%)/iu;
+const EXPLICIT_MANDATORY_FEE_RX = /(обязательн\p{L}*\s+комисс\p{L}*\s+\d+\s*%|дополнительн\p{L}*\s+сбор\s+\$?\d+|комиссияи\s+ҳатм[иӣ]\s+\d+\s*%)/iu;
+const NEUTRAL_OBJECTION_OR_QUESTION_RX = /(опасен\p{L}*|сомнен\p{L}*|страх\p{L}*|боязн\p{L}*|беспокойств\p{L}*|переживан\p{L}*|вопрос\p{L}*|уточн\p{L}*|провер\p{L}*|выясн\p{L}*|узна\p{L}*|шубҳа|тарс|нигарон|савол|дақиқ\s+кард|санҷид|\?\s*$)/iu;
 const DISCRIMINATORY_TARGETING_RX = /(только\s+(для\s+)?(мужчин|женщин|холостых|замужних|женатых|определённой\s+национальности)|без\s+детей|только\s+без\s+детей|\b(only\s+men|only\s+women|no\s+children|married\s+only|single\s+only)\b)/i;
 
 // Non-USD currency markers used when project currency is USD (and no verified FX quote is provided)
 // Note: JS \b is ASCII-only, so use Unicode-safe lookarounds for Cyrillic words (сомони/сомонӣ/рубл/евро).
 const FOREIGN_CURRENCY_FOR_USD_RX = /((?:^|[^\dA-Za-zА-ЯЁа-яё])(\d[\d\s,.]*\s*(?:сомон[иӣ]|смн|tjs|рубл[ейя]?|rub|евро|eur))(?=$|[^A-Za-zА-ЯЁа-яё])|(?:сомон[иӣ]|tjs)\s*\d)/i;
-const USD_CURRENCY_RX = /(\$\s*\d|(?:^|[^\d])\d[\d\s,.]*\s*(?:usd|доллар))/i;
+const USD_CURRENCY_RX = /(\$\s*\d|(?:^|[^\d])\d[\d\s,.]*\s*(?:usd|доллар(?:и\s+има|\p{L}*)?))/iu;
 
 const UNIT_NUMBER_RX = /(?:^|[^A-Za-zА-ЯЁа-яё0-9])([А-ЯЁA-Z]-\d{3,4})(?=$|[^A-Za-zА-ЯЁа-яё0-9])/g;
 
@@ -135,11 +138,11 @@ function collectLanguageText(strategy, lang) {
 
 function extractMonetaryValues(text) {
   const results = [];
-  // Match "$3,500", "$3500.00", "3500 USD", "350 000 сомони", "69,454 USD"
-  const rx = /(?:\$\s*(\d[\d\s,]*(?:\.\d{1,2})?))|(?:(\d[\d\s,]*(?:\.\d{1,2})?)\s*(?:USD|usd|доллар\w*|сомон[иӣ]|TJS|tjs|смн|EUR|RUB))/gi;
+  // Match "$3,500", "$3500.00", "3500 USD", "69 454 доллари ИМА", "3 500 доллар", "350 000 сомони"
+  const rx = /(?:\$\s*(\d[\d\s,]*(?:[.,]\d{1,2})?))|(?:(\d[\d\s,]*(?:[.,]\d{1,2})?)\s*(?:USD|usd|доллар(?:и\s+има|\p{L}*)?|сомон[иӣ]|TJS|tjs|смн|EUR|RUB))/giu;
   let m;
   while ((m = rx.exec(text)) !== null) {
-    const rawNum = (m[1] || m[2] || '').replace(/[\s,]/g, '');
+    const rawNum = (m[1] || m[2] || '').replace(/\s/g, '').replace(/,(\d{2})$/, '.$1').replace(/,/g, '');
     const val = Number(rawNum);
     if (Number.isFinite(val) && val > 0) {
       results.push({ raw: m[0], value: val });
@@ -150,12 +153,37 @@ function extractMonetaryValues(text) {
 
 function extractPercentages(text) {
   const nums = new Set();
-  const rx = /(\d{1,2})\s*%/g;
+  const rx = /(\d{1,2})\s*(?:%|фоиз)/giu;
   let m;
   while ((m = rx.exec(text)) !== null) {
     nums.add(Number(m[1]));
   }
   return nums;
+}
+
+function splitIntoSentences(text) {
+  return String(text || '')
+    .split(/[\n.!]+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Evaluates whether text contains an affirmative unverified fee claim
+ * while allowing neutral buyer fears, questions, or manager verification cues (M03.5 §3).
+ */
+function hasUnverifiedAffirmativeFeeClaim(text) {
+  const sentences = splitIntoSentences(text);
+  for (const s of sentences) {
+    if (!UNVERIFIED_FEE_RX.test(s)) continue;
+    // Explicit mandatory fee / surcharge with a figure is ALWAYS blocked
+    if (EXPLICIT_MANDATORY_FEE_RX.test(s)) return true;
+    // If framed as a neutral buyer fear/question/objection or manager check, allow
+    if (NEUTRAL_OBJECTION_OR_QUESTION_RX.test(s)) continue;
+    // Otherwise (affirmative mention of hidden fees/commissions) block
+    return true;
+  }
+  return false;
 }
 
 function extractInstallmentMonths(text) {
@@ -191,8 +219,8 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
     });
   }
 
-  // 2. Unverified extra fees
-  if (UNVERIFIED_FEE_RX.test(fullText)) {
+  // 2. Contextual unverified extra fees check (M03.5 §3: allow neutral buyer objections/questions, block affirmative claims)
+  if (hasUnverifiedAffirmativeFeeClaim(fullText)) {
     blockingIssues.push({
       code: 'MARKETING_AI_UNVERIFIED_FEES',
       category: 'EXTRA_FEES',
@@ -277,27 +305,36 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
   }
 
   const noExtraFeesVerified = Boolean(commercialContext?.installmentTerms?.noExtraFeesVerified === true);
-  if (!noExtraFeesVerified && NO_EXTRA_FEES_CLAIM_RX.test(fullText)) {
-    blockingIssues.push({
-      code: 'MARKETING_AI_UNCONFIRMED_NO_EXTRA_FEES',
-      category: 'NO_EXTRA_FEES',
-      message: 'Обнаружено неподтверждённое утверждение «без дополнительных платежей» — отсутствует подтверждение в CRM.',
-    });
+  if (!noExtraFeesVerified) {
+    const sentences = splitIntoSentences(fullText);
+    const hasAffirmativeNoExtraFees = sentences.some(s =>
+      NO_EXTRA_FEES_CLAIM_RX.test(s) && !NEUTRAL_OBJECTION_OR_QUESTION_RX.test(s),
+    );
+    if (hasAffirmativeNoExtraFees) {
+      blockingIssues.push({
+        code: 'MARKETING_AI_UNCONFIRMED_NO_EXTRA_FEES',
+        category: 'NO_EXTRA_FEES',
+        message: 'Обнаружено неподтверждённое утверждение «без дополнительных платежей / комиссий» — отсутствует подтверждение в CRM.',
+      });
+    }
   }
 
-  const verifiedDiscountLabels = (commercialContext?.verifiedDiscounts || [])
-    .map(d => String(d.discountLabel || ''))
-    .join(' ');
-  const hasVerifiedFamilyDiscount = hasVerifiedDiscounts && /(семейн|оилав|family)/i.test(verifiedDiscountLabels);
+  // Strict structured family-discount verification (M03.5 §4):
+  // A plain $3,500 discount does NOT confirm a family discount; requires explicit familyDiscountVerified === true.
+  const hasVerifiedFamilyDiscount = hasVerifiedDiscounts
+    && (commercialContext?.verifiedDiscounts || []).some(d => d.familyDiscountVerified === true);
   if (!hasVerifiedFamilyDiscount && FAMILY_DISCOUNT_CLAIM_RX.test(fullText)) {
     blockingIssues.push({
       code: 'MARKETING_AI_UNCONFIRMED_FAMILY_DISCOUNT',
       category: 'DISCOUNT_CONDITION',
-      message: 'Обнаружено неподтверждённое упоминание «семейная скидка / тахфифи оилавӣ» — такое условие отсутствует в CRM.',
+      message: 'Обнаружено неподтверждённое упоминание «семейная скидка / тахфифи оилавӣ» — отдельное подтверждённое условие семейной скидки отсутствует в CRM.',
     });
   }
 
-  const hasVerifiedDownPaymentDiscount = hasVerifiedDiscounts && /(пв|первоначальн|первом\s+взнос|пешпардохт|аввалия)/i.test(verifiedDiscountLabels);
+  const hasVerifiedDownPaymentDiscount = hasVerifiedDiscounts
+    && (commercialContext?.verifiedDiscounts || []).some(
+      d => d.downPaymentDiscountVerified === true || d.discountType === 'DOWN_PAYMENT',
+    );
   if (!hasVerifiedDownPaymentDiscount && DOWNPAYMENT_DISCOUNT_CLAIM_RX.test(fullText)) {
     blockingIssues.push({
       code: 'MARKETING_AI_UNCONFIRMED_DOWNPAYMENT_DISCOUNT',
@@ -562,8 +599,33 @@ export function verifyAndEnforceStrategyTruth(
     optimistic: computeDeterministicScenario('Оптимистичный (гипотеза)', totalBudgetMinor, 320, 2.0, 11.0, 'CPM $3.20, Link CTR 2.0%, CR формы 11.0%'),
   };
 
+  // Deterministic public Tajik ad-copy formatting (M03.5 §6) without mutating machine-readable USD fields
+  const formattedAdCopies = (strategy.adCopies || []).map(c => (
+    c.language === 'tg'
+      ? {
+        ...c,
+        headline: formatTajikPublicText(c.headline),
+        primaryText: formatTajikPublicText(c.primaryText),
+        description: formatTajikPublicText(c.description),
+      }
+      : c
+  ));
+  const formattedVideoScripts = (strategy.videoScripts || []).map(v => (
+    v.language === 'tg'
+      ? {
+        ...v,
+        title: formatTajikPublicText(v.title),
+        hook: formatTajikPublicText(v.hook),
+        body: formatTajikPublicText(v.body),
+        offerCallout: formatTajikPublicText(v.offerCallout),
+      }
+      : v
+  ));
+
   const enforcedStrategy = {
     ...strategy,
+    adCopies: formattedAdCopies,
+    videoScripts: formattedVideoScripts,
     productAnalysis: {
       ...strategy.productAnalysis,
       noInventedTermsVerified: true,

@@ -38,6 +38,9 @@ const SANDBOX_PROJECTS = Object.freeze({
         totalPriceMinor: 5312500, // $53,125.00
         discountMinor: 250000, // $2,500.00 verified discount
         discountLabel: 'Скидка при 30% ПВ (акция Блок А)',
+        discountType: 'DOWN_PAYMENT',
+        familyDiscountVerified: false,
+        downPaymentDiscountVerified: true,
         salesVelocity: 'NORMAL',
       },
       {
@@ -67,7 +70,10 @@ const SANDBOX_PROJECTS = Object.freeze({
         pricePerM2Minor: 82000,
         totalPriceMinor: 6945400,
         discountMinor: 350000,
-        discountLabel: 'Семейная скидка на 3к квартиры',
+        discountLabel: 'Скидка на 3к квартиры',
+        discountType: 'STANDARD',
+        familyDiscountVerified: false,
+        downPaymentDiscountVerified: false,
         salesVelocity: 'SLOW',
       },
       {
@@ -189,6 +195,9 @@ export class SandboxCrmContextProvider {
         unitNumber: u.unitNumber,
         discountMinor: u.discountMinor,
         discountLabel: u.discountLabel,
+        discountType: u.discountType || 'STANDARD',
+        familyDiscountVerified: Boolean(u.familyDiscountVerified === true),
+        downPaymentDiscountVerified: Boolean(u.downPaymentDiscountVerified === true),
       })),
       summary: {
         unitsCount: chosenUnits.length,

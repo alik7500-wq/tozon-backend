@@ -154,10 +154,10 @@ describe('M03.1 OpenAIProvider, Cost Control, Commercial Truthfulness & PGlite L
     await expect(service.generateStrategy(directorUser, reqNoDiscount))
       .rejects.toMatchObject({ code: 'MARKETING_AI_HALLUCINATED_DISCOUNT', statusCode: 502 });
 
-    // Reservation must be released ($0 spent) on validation failure!
+    // M03.5 §5: Billed provider response rejected by validator MUST record actual token cost ($0.002) and daily count (1)
     const status = await service.getAiStatus(directorUser, 3);
-    expect(status.usage.monthlySpentUsd).toBe(0);
-    expect(status.usage.dailyUsed).toBe(0);
+    expect(status.usage.monthlySpentUsd).toBeCloseTo(0.002, 5);
+    expect(status.usage.dailyUsed).toBe(1);
   });
 
   it('handles OpenAI 401 auth error, 429 rate limit, timeout, malformed JSON, and model refusal without leaking key', async () => {

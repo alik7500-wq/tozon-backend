@@ -118,6 +118,41 @@ export function substituteVerifiedFactTokens(text, factMap) {
   ));
 }
 
+function formatSpacesThousands(wholeStr) {
+  return wholeStr.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
+
+/**
+ * Deterministic public Tajik ad-copy formatter (M03.5 §6).
+ * Preserves exact numerical values while applying natural Tajik public presentation:
+ * - "64.20 м²" -> "64,20 м²"
+ * - "69454.00 USD" / "3500 USD" -> "69 454 доллари ИМА" / "3 500 доллари ИМА"
+ * - "30%" -> "30 фоиз"
+ * Machine-readable fields in mediaPlan/commercialSnapshot remain canonical USD.
+ */
+export function formatTajikPublicText(text) {
+  if (typeof text !== 'string' || text.length === 0) return text;
+  let out = text;
+
+  // 1. Area decimal dot -> comma: "64.20 м²" -> "64,20 м²"
+  out = out.replace(/(\d+)\.(\d{1,2})(\s*м²)/gi, '$1,$2$3');
+
+  // 2. USD amounts: "69454.00 USD", "3500 USD", "$3,500" -> "69 454 доллари ИМА"
+  out = out.replace(/(\d[\d\s,]*?)(?:\.(\d{2}))?\s*USD\b/gi, (_, rawWhole, rawCents) => {
+    const cleanWhole = rawWhole.replace(/[\s,]/g, '');
+    const spaced = formatSpacesThousands(cleanWhole);
+    if (rawCents && rawCents !== '00') {
+      return `${spaced},${rawCents} доллари ИМА`;
+    }
+    return `${spaced} доллари ИМА`;
+  });
+
+  // 3. Percentages: "30%" -> "30 фоиз"
+  out = out.replace(/(\d{1,2})\s*%/g, '$1 фоиз');
+
+  return out;
+}
+
 /**
  * Central CommercialDataNormalizer (M03.3 §2).
  * Transforms CRM commercialContext and strategy request into an unambiguous,
@@ -181,6 +216,9 @@ export function normalizeCommercialContextForAi(commercialContext, request = nul
       totalPriceFormatted,
       discountFormatted,
       discountLabel: hasDiscount ? (u.discountLabel || null) : null,
+      discountType: hasDiscount ? (u.discountType || 'STANDARD') : null,
+      familyDiscountVerified: hasDiscount ? Boolean(u.familyDiscountVerified === true) : false,
+      downPaymentDiscountVerified: hasDiscount ? Boolean(u.downPaymentDiscountVerified === true) : false,
       status: u.status,
       salesVelocity: u.salesVelocity,
     };
@@ -203,6 +241,9 @@ export function normalizeCommercialContextForAi(commercialContext, request = nul
       unitNumber: d.unitNumber,
       discountFormatted,
       discountLabel: d.discountLabel || null,
+      discountType: d.discountType || 'STANDARD',
+      familyDiscountVerified: Boolean(d.familyDiscountVerified === true),
+      downPaymentDiscountVerified: Boolean(d.downPaymentDiscountVerified === true),
     };
   });
 

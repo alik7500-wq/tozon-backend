@@ -27,6 +27,7 @@ import {
 import {
   TAJIK_GLOSSARY_VERSION,
   VALIDATOR_VERSION,
+  auditStrategyCommercialTruth,
   verifyAndEnforceStrategyTruth,
 } from './commercialTruth.verifier.js';
 import { NORMALIZER_VERSION } from './commercialDataNormalizer.js';
@@ -228,12 +229,18 @@ export class AiTargetingStrategyService {
       });
       const { verificationReport, ...verifiedStrategy } = verifiedWithReport;
 
-      const usage = aiResult.usage || { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0 };
+      const usage = aiResult.usage || { promptTokens: 0, completionTokens: 0, cachedTokens: 0, estimatedCostUsd: 0 };
       await this._costControl.settle(reservation.id, {
         success: true,
+        outcomeStatus: 'COMPLETED',
         inputTokens: usage.promptTokens || 0,
         outputTokens: usage.completionTokens || 0,
+        cachedTokens: usage.cachedTokens || 0,
         actualCostUsd: isMock ? 0 : (usage.estimatedCostUsd || 0),
+        requestId: usage.requestId || null,
+        latencyMs: usage.latencyMs ?? null,
+        generationOutcome: 'SUCCESS',
+        validationOutcome: 'PASSED',
         requestHash,
       });
 
@@ -281,12 +288,35 @@ export class AiTargetingStrategyService {
       return record;
     } catch (err) {
       const isUncertainTimeout = err?.code === 'MARKETING_AI_TIMEOUT';
-      await this._costControl.settle(reservation.id, {
-        success: false,
-        uncertain: isUncertainTimeout,
-        errorCode: err?.code || 'MARKETING_AI_FAILED',
-        requestHash,
-      });
+      if (aiResult) {
+        // Provider returned a billed response, but schema or CommercialTruthVerifier rejected it (M03.5 §5)
+        const usage = aiResult.usage || {};
+        await this._costControl.settle(reservation.id, {
+          success: false,
+          outcomeStatus: 'REJECTED_BY_VALIDATOR',
+          inputTokens: usage.promptTokens || 0,
+          outputTokens: usage.completionTokens || 0,
+          cachedTokens: usage.cachedTokens || 0,
+          actualCostUsd: isMock ? 0 : (usage.estimatedCostUsd || 0),
+          requestId: usage.requestId || null,
+          latencyMs: usage.latencyMs ?? null,
+          generationOutcome: 'SUCCESS',
+          validationOutcome: 'REJECTED_BY_VALIDATOR',
+          rejectionReason: err?.message || 'Rejected by commercial validator',
+          errorCode: err?.code || 'MARKETING_AI_REJECTED',
+          requestHash,
+        });
+      } else {
+        await this._costControl.settle(reservation.id, {
+          success: false,
+          uncertain: isUncertainTimeout,
+          generationOutcome: isUncertainTimeout ? 'TIMEOUT_UNCERTAIN' : 'PROVIDER_ERROR',
+          validationOutcome: 'NOT_RUN',
+          rejectionReason: err?.message || null,
+          errorCode: err?.code || 'MARKETING_AI_FAILED',
+          requestHash,
+        });
+      }
       throw err;
     }
   }
@@ -322,6 +352,41 @@ export class AiTargetingStrategyService {
     return rec;
   }
 
+  _assertPassesCurrentVerification(rec, actionLabel) {
+    if (rec.verificationReport && rec.verificationReport.passed === false) {
+      throw new MarketingApiError(
+        `${actionLabel} стратегии заблокировано: обнаружены неподтверждённые коммерческие утверждения или ошибки валидации.`,
+        {
+          code: 'MARKETING_STRATEGY_VERIFICATION_FAILED',
+          statusCode: 422,
+          details: { blockingIssues: rec.verificationReport.blockingIssues || [] },
+        },
+      );
+    }
+    // Re-validate stored strategy with CURRENT validator version WITHOUT mutating historical record (M03.5 §4)
+    if (rec.strategy && rec.inputParams) {
+      const currentContext = this._crm.resolveCommercialContext({
+        projectId: rec.inputParams.projectId ?? rec.projectId,
+        unitSelectionMode: rec.inputParams.unitSelectionMode || 'AVAILABLE',
+        selectedUnitIds: rec.inputParams.selectedUnitIds || [],
+      });
+      const liveAudit = auditStrategyCommercialTruth(rec.strategy, {
+        request: rec.inputParams,
+        commercialContext: currentContext,
+      });
+      if (!liveAudit.passed) {
+        throw new MarketingApiError(
+          `${actionLabel} стратегии заблокировано актуальной версией валидатора (v${VALIDATOR_VERSION}): ${liveAudit.blockingIssues[0]?.message || 'неподтверждённые коммерческие утверждения'}`,
+          {
+            code: 'MARKETING_STRATEGY_VERIFICATION_FAILED',
+            statusCode: 422,
+            details: { blockingIssues: liveAudit.blockingIssues, validatorVersion: VALIDATOR_VERSION },
+          },
+        );
+      }
+    }
+  }
+
   transitionStatus(user, id, { status, reason = '' } = {}) {
     if (!STRATEGY_STATUSES.includes(status)) {
       throw new MarketingApiError(`Недопустимый статус стратегии: ${status}`, { code: 'MARKETING_INVALID_STATUS', statusCode: 400 });
@@ -332,15 +397,8 @@ export class AiTargetingStrategyService {
       : MARKETING_PERMISSIONS.STRATEGY_EDIT;
     this._assertAccess(user, rec.projectId, requiredPerm);
 
-    if (status === 'APPROVED' && rec.verificationReport && rec.verificationReport.passed === false) {
-      throw new MarketingApiError(
-        'Утверждение стратегии заблокировано: обнаружены неподтверждённые коммерческие утверждения или ошибки валидации.',
-        {
-          code: 'MARKETING_STRATEGY_VERIFICATION_FAILED',
-          statusCode: 422,
-          details: { blockingIssues: rec.verificationReport.blockingIssues || [] },
-        },
-      );
+    if (status === 'APPROVED') {
+      this._assertPassesCurrentVerification(rec, 'Утверждение');
     }
 
     const now = new Date().toISOString();
@@ -362,16 +420,7 @@ export class AiTargetingStrategyService {
   async exportMediaPlanExcel(user, id) {
     const rec = this.getStrategyById(user, id);
     this._assertAccess(user, rec.projectId, MARKETING_PERMISSIONS.STRATEGY_EXPORT);
-    if (rec.verificationReport && rec.verificationReport.passed === false) {
-      throw new MarketingApiError(
-        'Экспорт стратегии заблокирован: обнаружены неподтверждённые коммерческие утверждения или ошибки валидации.',
-        {
-          code: 'MARKETING_STRATEGY_VERIFICATION_FAILED',
-          statusCode: 422,
-          details: { blockingIssues: rec.verificationReport.blockingIssues || [] },
-        },
-      );
-    }
+    this._assertPassesCurrentVerification(rec, 'Экспорт');
     const buffer = await buildStrategyMediaPlanExcelBuffer(rec);
     const filename = `tozon-ai-mediaplan-${rec.id.slice(0, 8)}-v${rec.version}.xlsx`;
     return { buffer, filename };

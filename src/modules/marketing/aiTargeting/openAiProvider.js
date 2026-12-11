@@ -35,9 +35,9 @@ function buildSystemInstructions() {
     '   - NEVER write technical terms like "минорных ед." / "minor units" in human-readable text (optimizationPlan, adCopies, leadForm). Always write human currency amounts like "$5.00 USD".',
     '   - NEVER invent apartment numbers, availability, areas, prices, discounts, down payments, installment months, fees, or ROI guarantees.',
     '   - FORBIDDEN UNVERIFIED CLAIMS (strictly blocked unless explicitly verified in `commercialContext`):',
-    '     * "Семейная скидка" / "тахфифи оилавӣ" (ONLY if verifiedDiscounts explicitly contains a family discount)',
-    '     * "Скидка при первоначальном взносе" (ONLY if verifiedDiscounts explicitly contains a down-payment discount)',
-    '     * "Без дополнительных платежей" / "бидуни пардохтҳои изофӣ" (ONLY if explicitly verified)',
+    '     * "Семейная скидка" / "тахфифи оилавӣ" (ONLY if `familyDiscountVerified === true` in verifiedDiscounts — a plain $3,500 discount is NOT a family discount!)',
+    '     * "Скидка при первоначальном взносе" (ONLY if `downPaymentDiscountVerified === true` in verifiedDiscounts)',
+    '     * "Без дополнительных платежей" / "без процентов и дополнительных платежей" / "без комиссий" / "бидуни пардохтҳои изофӣ" (ONLY if `noExtraFeesVerified === true`)',
     '     * "Без наценки" / "Беспроцентная рассрочка" / "0%" (ONLY if `isInterestFreeVerified === true`)',
     '     * "Лучшая цена" / "нархи беҳтарин" / "арзиши беҳтарин" / "Гарантированная выгода" (NEVER use unverifiable superlatives)',
     '     * "Ограниченное количество квартир" / "Срочное окончание акции" / artificial urgency (NEVER invent scarcity or deadlines)',
@@ -242,6 +242,7 @@ export class OpenAIProvider extends AIProvider {
 
     let response = null;
     let lastErr = null;
+    const t0 = Date.now();
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       try {
         response = await client.responses.create({
@@ -299,8 +300,10 @@ export class OpenAIProvider extends AIProvider {
       });
     }
 
+    const latencyMs = Date.now() - t0;
     const inputTokens = Number(response.usage?.input_tokens ?? response.usage?.prompt_tokens ?? 0);
     const outputTokens = Number(response.usage?.output_tokens ?? response.usage?.completion_tokens ?? 0);
+    const cachedTokens = Number(response.usage?.input_tokens_details?.cached_tokens ?? 0);
     const estimatedCostUsd = calculateTokenCostUsd(this._model, inputTokens, outputTokens);
 
     return {
@@ -311,9 +314,12 @@ export class OpenAIProvider extends AIProvider {
         promptVersion: PROMPT_VERSION,
       },
       usage: {
+        requestId: response.id || null,
         promptTokens: inputTokens,
         completionTokens: outputTokens,
+        cachedTokens,
         estimatedCostUsd,
+        latencyMs,
       },
     };
   }

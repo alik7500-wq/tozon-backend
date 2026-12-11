@@ -53,9 +53,14 @@ export class AiCostControlService {
     if (this._pg) {
       const res = await this._pg.query(
         `SELECT
-          COUNT(*) FILTER (WHERE business_date = $1 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN'))::int AS daily_count,
-          COALESCE(SUM(CASE WHEN status IN ('RESERVED', 'UNCERTAIN') THEN reserved_cost_usd ELSE actual_cost_usd END)
-            FILTER (WHERE to_char(business_date, 'YYYY-MM') = $2 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN')), 0)::float AS monthly_usd
+          COUNT(*) FILTER (WHERE business_date = $1 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR'))::int AS daily_count,
+          COALESCE(SUM(
+            CASE
+              WHEN status IN ('RESERVED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN') THEN reserved_cost_usd
+              WHEN status = 'REJECTED_BY_VALIDATOR' THEN CASE WHEN actual_cost_usd > 0 THEN actual_cost_usd ELSE reserved_cost_usd END
+              ELSE actual_cost_usd
+            END
+          ) FILTER (WHERE to_char(business_date, 'YYYY-MM') = $2 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR')), 0)::float AS monthly_usd
          FROM public.mkt_ai_usage_ledger`,
         [today, month],
       );
@@ -67,11 +72,18 @@ export class AiCostControlService {
 
     let dailyCount = 0;
     let monthlyCommittedUsd = 0;
+    const countedStatuses = new Set(['RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR']);
     for (const e of this._entries) {
-      if (e.status !== 'RESERVED' && e.status !== 'COMPLETED' && e.status !== 'UNCERTAIN') continue;
+      if (!countedStatuses.has(e.status)) continue;
       if (e.businessDate === today) dailyCount += 1;
       if (e.businessDate.startsWith(month)) {
-        monthlyCommittedUsd += (e.status === 'RESERVED' || e.status === 'UNCERTAIN') ? e.reservedCostUsd : e.actualCostUsd;
+        if (e.status === 'RESERVED' || e.status === 'UNCERTAIN' || e.status === 'TIMEOUT_UNCERTAIN') {
+          monthlyCommittedUsd += e.reservedCostUsd;
+        } else if (e.status === 'REJECTED_BY_VALIDATOR') {
+          monthlyCommittedUsd += e.actualCostUsd > 0 ? e.actualCostUsd : e.reservedCostUsd;
+        } else {
+          monthlyCommittedUsd += e.actualCostUsd;
+        }
       }
     }
     return { dailyCount, monthlyCommittedUsd: Number(monthlyCommittedUsd.toFixed(6)) };
@@ -131,6 +143,12 @@ export class AiCostControlService {
       actualCostUsd: 0,
       inputTokens: 0,
       outputTokens: 0,
+      cachedTokens: 0,
+      requestId: null,
+      latencyMs: null,
+      generationOutcome: null,
+      validationOutcome: null,
+      rejectionReason: null,
       errorCode: null,
       createdAt: now.toISOString(),
       settledAt: null,
@@ -155,22 +173,57 @@ export class AiCostControlService {
   async settle(reservationId, {
     success = true,
     uncertain = false,
+    outcomeStatus = null,
     inputTokens = 0,
     outputTokens = 0,
+    cachedTokens = 0,
     actualCostUsd = 0,
+    requestId = null,
+    latencyMs = null,
+    generationOutcome = null,
+    validationOutcome = null,
+    rejectionReason = null,
     errorCode = null,
     requestHash = null,
   } = {}) {
     if (requestHash) this._inFlightHashes.delete(requestHash);
     const settledAt = new Date().toISOString();
-    const status = success ? 'COMPLETED' : (uncertain ? 'UNCERTAIN' : 'RELEASED');
+    const status = outcomeStatus || (success ? 'COMPLETED' : (uncertain ? 'UNCERTAIN' : 'RELEASED'));
+    const billableStatuses = new Set(['COMPLETED', 'REJECTED_BY_VALIDATOR']);
+    const recordedCost = billableStatuses.has(status) ? actualCostUsd : 0;
 
     if (this._pg) {
+      // Idempotent guard: never double-settle an already settled reservation
       await this._pg.query(
         `UPDATE public.mkt_ai_usage_ledger
-         SET status = $2, input_tokens = $3, output_tokens = $4, actual_cost_usd = $5, error_code = $6, settled_at = $7
-         WHERE id = $1`,
-        [reservationId, status, inputTokens, outputTokens, success ? actualCostUsd : 0, errorCode, settledAt],
+         SET status = $2,
+             input_tokens = $3,
+             output_tokens = $4,
+             cached_tokens = $5,
+             actual_cost_usd = $6,
+             provider_request_id = $7,
+             latency_ms = $8,
+             generation_outcome = $9,
+             validation_outcome = $10,
+             rejection_reason = $11,
+             error_code = $12,
+             settled_at = $13
+         WHERE id = $1 AND settled_at IS NULL`,
+        [
+          reservationId,
+          status,
+          inputTokens,
+          outputTokens,
+          cachedTokens,
+          recordedCost,
+          requestId,
+          latencyMs,
+          generationOutcome,
+          validationOutcome,
+          rejectionReason,
+          errorCode,
+          settledAt,
+        ],
       );
       return;
     }
@@ -178,10 +231,17 @@ export class AiCostControlService {
     const found = this._entries.find(e => e.id === reservationId);
     if (found) {
       this._inFlightHashes.delete(found.requestHash);
+      if (found.settledAt) return; // Idempotent guard against double-accounting
       found.status = status;
       found.inputTokens = inputTokens;
       found.outputTokens = outputTokens;
-      found.actualCostUsd = success ? actualCostUsd : 0;
+      found.cachedTokens = cachedTokens;
+      found.actualCostUsd = recordedCost;
+      found.requestId = requestId;
+      found.latencyMs = latencyMs;
+      found.generationOutcome = generationOutcome;
+      found.validationOutcome = validationOutcome;
+      found.rejectionReason = rejectionReason;
       found.errorCode = errorCode;
       found.settledAt = settledAt;
     }
