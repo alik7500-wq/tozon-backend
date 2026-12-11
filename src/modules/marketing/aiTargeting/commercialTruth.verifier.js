@@ -30,9 +30,9 @@ export function getTajikGlossary() {
 
 const PROHIBITED_GUARANTEE_RX = /(100%\s*(гарант|прибыл|доход|одобрен)|гарантированн(ая|ый|ое)\s*(прибыль|доходность|окупаемость|выгод[аыу])|фоидаи\s+кафолатнок|без\s+рисков|guaranteed\s+(roi|profit|return|benefit))/iu;
 const DISCOUNT_CLAIM_RX = /(скидк[аиуе]|-\s*\d+\s*%|discount|тахфиф)/iu;
-const INTEREST_FREE_CLAIM_RX = /(без\s+процент|беспроцентн|0\s*%\s*(переплат|наценк|процент|фоиз)|бидуни\s+фоиз|бе\s+фоиз|interest[\s-]?free)/iu;
-const ZERO_MARKUP_CLAIM_RX = /(без\s+наценк|без\s+переплат|0\s*%\s*наценк|бидуни\s+наценк|бе\s+иловапул[иӣ])/iu;
-const NO_EXTRA_FEES_CLAIM_RX = /(без\s+(?:процент\p{L}*\s+и\s+|переплат\p{L}*\s+и\s+|наценк\p{L}*\s+и\s+)?(?:дополнительн\p{L}*\s+платеж|скрыт\p{L}*\s+(?:платеж|комисс)|комисс\p{L}*)|бидуни\s+(?:фоиз\s+ва\s+)?(?:пардохтҳои\s+изоф[иӣ]|хароҷоти\s+иловаг[иӣ]|комиссия)|бе\s+(?:фоиз\s+ва\s+)?(?:хароҷоти\s+иловаг[иӣ]|пардохтҳои\s+изоф[иӣ]|комиссия)|no\s+(?:hidden|additional)\s+(?:fees|payments|commissions))/iu;
+const INTEREST_FREE_CLAIM_RX = /(без[\s\u00A0]+процент\p{L}*|беспроцентн\p{L}*|0[\s\u00A0]*%[\s\u00A0]*(переплат\p{L}*|наценк\p{L}*|процент\p{L}*|фоиз\p{L}*)|(?:бидуни|бе)[\s\u00A0]+фоиз\p{L}*|interest[\s\u00A0-]?free)/iu;
+const ZERO_MARKUP_CLAIM_RX = /(без[\s\u00A0]+наценк\p{L}*|без[\s\u00A0]+переплат\p{L}*|0[\s\u00A0]*%[\s\u00A0]*наценк\p{L}*|(?:бидуни|бе)[\s\u00A0]+(?:наценк\p{L}*|иловапул[иӣ]))/iu;
+const NO_EXTRA_FEES_CLAIM_RX = /(без[\s\u00A0]+(?:(?:процент\p{L}*|переплат\p{L}*|наценк\p{L}*)[\s\u00A0]*(?:и|,)[\s\u00A0]+)?(?:(?:дополнительн\p{L}*|скрыт\p{L}*|лишн\p{L}*|всяк\p{L}*)[\s\u00A0]+)?(?:плат[её]ж\p{L}*|комисс\p{L}*|сбор\p{L}*)|(?:бидуни|бе)[\s\u00A0]+(?:(?:фоиз\p{L}*|иловапул[иӣ])[\s\u00A0]*(?:ва|,)[\s\u00A0]+)?(?:пардохт\p{L}*[\s\u00A0]+(?:изоф[иӣ]|иловаг[иӣ])|маблағ\p{L}*[\s\u00A0]+(?:иловаг[иӣ]|изоф[иӣ])|хароҷот\p{L}*[\s\u00A0]+(?:иловаг[иӣ]|изоф[иӣ])|комисси\p{L}*)|no[\s\u00A0]+(?:hidden|additional|extra)[\s\u00A0]+(?:fees|payments|commissions))/iu;
 const FAMILY_DISCOUNT_CLAIM_RX = /(семейн\p{L}*\s+скидк|скидк\p{L}*\s+для\s+сем|тахфиф\p{L}*\s+оилав|тахфиф\p{L}*\s+барои\s+оила|family\s+discount)/iu;
 const DOWNPAYMENT_DISCOUNT_CLAIM_RX = /(скидк\p{L}*\s+при\s+(первоначальн\p{L}*|первом)\s+взнос|тахфиф\p{L}*\s+(бо|ҳангоми)\s+(пешпардохт|пардохти\s+аввалия))/iu;
 const BEST_PRICE_CLAIM_RX = /(лучш\p{L}*\s+цен[аыуе]|нархи\s+беҳтарин|арзиши\s+беҳтарин|best\s+price)/iu;
@@ -525,21 +525,35 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
     });
   }
 
-  // 6. Unconfirmed interest-free / zero-markup / no-extra-fees / promo / virtual-tour claims (M03.4 §4)
-  if (!normalized.installmentTerms?.isInterestFreeVerified && INTEREST_FREE_CLAIM_RX.test(fullText)) {
-    blockingIssues.push({
-      code: 'MARKETING_AI_UNCONFIRMED_INTEREST_FREE',
-      category: 'INTEREST_FREE',
-      message: 'Обнаружено неподтверждённое обещание беспроцентной рассрочки («без процентов» / «бидуни фоиз»), не подтверждённое в CRM.',
-    });
+  // 6. Unconfirmed interest-free / zero-markup / no-extra-fees / promo / virtual-tour claims (M03.4 §4 + M03.7 §4)
+  if (!normalized.installmentTerms?.isInterestFreeVerified) {
+    const offendingInterestFreeSeg = categorizedSegments.find(
+      seg => INTEREST_FREE_CLAIM_RX.test(seg.text) && seg.intent === STATEMENT_INTENTS.COMMERCIAL_CLAIM,
+    );
+    if (offendingInterestFreeSeg) {
+      blockingIssues.push({
+        code: 'MARKETING_AI_UNCONFIRMED_INTEREST_FREE',
+        category: 'INTEREST_FREE',
+        jsonPath: offendingInterestFreeSeg.jsonPath,
+        matchedSnippet: offendingInterestFreeSeg.text.slice(0, 160),
+        message: 'Обнаружено неподтверждённое обещание беспроцентной рассрочки («без процентов» / «бе фоиз» / «бидуни фоиз»), не подтверждённое в CRM.',
+      });
+    }
   }
 
-  if (!normalized.installmentTerms?.isInterestFreeVerified && ZERO_MARKUP_CLAIM_RX.test(fullText)) {
-    blockingIssues.push({
-      code: 'MARKETING_AI_UNCONFIRMED_ZERO_MARKUP',
-      category: 'ZERO_MARKUP',
-      message: 'Обнаружено неподтверждённое утверждение «без наценки / без переплат», не подтверждённое в CRM.',
-    });
+  if (!normalized.installmentTerms?.isInterestFreeVerified) {
+    const offendingZeroMarkupSeg = categorizedSegments.find(
+      seg => ZERO_MARKUP_CLAIM_RX.test(seg.text) && seg.intent === STATEMENT_INTENTS.COMMERCIAL_CLAIM,
+    );
+    if (offendingZeroMarkupSeg) {
+      blockingIssues.push({
+        code: 'MARKETING_AI_UNCONFIRMED_ZERO_MARKUP',
+        category: 'ZERO_MARKUP',
+        jsonPath: offendingZeroMarkupSeg.jsonPath,
+        matchedSnippet: offendingZeroMarkupSeg.text.slice(0, 160),
+        message: 'Обнаружено неподтверждённое утверждение «без наценки / без переплат», не подтверждённое в CRM.',
+      });
+    }
   }
 
   const noExtraFeesVerified = Boolean(commercialContext?.installmentTerms?.noExtraFeesVerified === true);
@@ -644,11 +658,12 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
     blockingIssues.push(pi);
   }
 
-  // 8. Tajik terminology distortions check (regression guard from M03.2 + M03.3 + M03.4)
+  // 8. Tajik terminology distortions check (regression guard from M03.2 + M03.3 + M03.4 + M03.7 §8)
   const tgOnlyText = collectLanguageText(strategy, 'tg');
+  const ruOnlyText = collectLanguageText(strategy, 'ru');
   const detectedTajikDistortions = [];
   for (const dist of (TAJIK_GLOSSARY.forbiddenDistortions || [])) {
-    const distRx = new RegExp(dist.pattern, 'i');
+    const distRx = new RegExp(dist.pattern, 'iu');
     const targetText = dist.tgOnly ? tgOnlyText : fullText;
     if (distRx.test(targetText)) {
       detectedTajikDistortions.push(dist);
@@ -658,6 +673,15 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
         message: `Обнаружена недопустимая таджикская формулировка «${dist.badExample}» (использовать: «${dist.correctTerm}»). ${dist.reason}`,
       });
     }
+  }
+
+  // 8b. Russian city spelling check (M03.7 §8: "Худжанд", "в Худжанде", never "Хужанд" / "в Хужанде")
+  if (/(?<![\p{L}])хужанд[\p{L}]*/iu.test(ruOnlyText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_RU_SPELLING_ERROR',
+      category: 'RUSSIAN_LANGUAGE',
+      message: 'Орфографическая ошибка в русском тексте: «Хужанд» / «в Хужанде» (правильно: «Худжанд» / «в Худжанде»).',
+    });
   }
 
   // 9. Bilingual RU vs TG financial consistency check

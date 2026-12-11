@@ -14,6 +14,14 @@ function handleError(err, res) {
   });
 }
 
+function sanitizeStrategyForUser(record, user) {
+  if (!record || typeof record !== 'object') return record;
+  const isPrivileged = Boolean(user && ['ADMIN', 'DIRECTOR'].includes(user.role));
+  if (isPrivileged) return record;
+  const { tokenUsage: _tu, usage: _u, ...publicRecord } = record;
+  return publicRecord;
+}
+
 export function createStrategyController(service = new AiTargetingStrategyService()) {
   return {
     getAiStatus: async (req, res) => {
@@ -58,7 +66,7 @@ export function createStrategyController(service = new AiTargetingStrategyServic
     getStrategyById: (req, res) => {
       try {
         const data = service.getStrategyById(req.user, req.params.id);
-        return res.status(200).json({ success: true, data });
+        return res.status(200).json({ success: true, data: sanitizeStrategyForUser(data, req.user) });
       } catch (err) {
         return handleError(err, res);
       }
@@ -67,7 +75,7 @@ export function createStrategyController(service = new AiTargetingStrategyServic
     generateStrategy: async (req, res) => {
       try {
         const data = await service.generateStrategy(req.user, req.body);
-        return res.status(201).json({ success: true, data });
+        return res.status(201).json({ success: true, data: sanitizeStrategyForUser(data, req.user) });
       } catch (err) {
         return handleError(err, res);
       }

@@ -32,6 +32,7 @@ function buildSystemInstructions() {
     '',
     '1. COMMERCIAL ACCURACY & DETERMINISTIC COMMERCIAL BLOCKS (M03.7):',
     '   - OpenAI produces creative marketing strategy, headlines, emotional copy, video scripts, CTA, media plan, and selects verified `selectedTariffIds` / `selectedFactIds` + `commercialBlockOrder` ("AFTER_COPY" or "BEFORE_COPY").',
+    '   - Do NOT duplicate the entire 11-tariff pricing catalog in `productAnalysis.verifiedFacts` or prose! Keep `verifiedFacts` concise (3–6 key bullets referencing `tariffId` / `FACT_ID`), and let Backend CommercialContentRenderer render exact RU/TG commercial blocks.',
     '   - `selectedTariffIds` MUST contain ONLY IDs present in `commercialContext.allowedTariffIds`. `selectedFactIds` MUST contain ONLY IDs present in `commercialContext.allowedFactIds`. NEVER invent FACT_IDs or tariff IDs.',
     '   - Backend CommercialContentRenderer deterministically renders exact prices, down payments, terms, and schedules from CRM CommercialFactCatalog. NEVER invent arbitrary prices, discounts, commissions, or promotions in creative copy.',
     '   - Use ONLY verified commercial facts from `commercialContext` (e.g., "3500.00 USD", "69454.00 USD").',
@@ -52,7 +53,8 @@ function buildSystemInstructions() {
     '',
     `2. TAJIK MARKETING LANGUAGE STANDARD (Glossary v${glossary.glossaryVersion} — MANDATORY FOR "tg" CONTENT):`,
     '   - Write natural, literary, concise Tajik (Тоҷикӣ) ad copy with proper Tajik letters (ҷ, ҳ, қ, ғ, ӯ, ӣ).',
-    '   - NEVER mix Russian words into Tajik text (NEVER write "наценка", "ЖК TOZON PLAZA" in TG; always write "Маҷмааи истиқоматии TOZON PLAZA" and "Хуҷанд", NEVER "Худҷанд").',
+    '   - NEVER mix Russian words into Tajik text (NEVER write "наценка", "ЖК TOZON PLAZA", "Планировкаҳо", or "планировка" in TG; always write "Маҷмааи истиқоматии TOZON PLAZA", "Тарҳи хонаҳо", and "Хуҷанд", NEVER "Худҷанд" or unnatural "Оред хонае...").',
+    '   - In Russian ("ru") text, always spell the city correctly as "Худжанд" / "в Худжанде" (NEVER "Хужанд" / "в Хужанде").',
     '   - Always spell the brand consistently as "TOZON PLAZA".',
     '   Approved preferred terminology:',
     glossaryLines,
@@ -122,7 +124,7 @@ export class OpenAIProvider extends AIProvider {
     this._liveEnabled = options.liveEnabled === true;
     this._apiKey = String(options.apiKey || '').trim();
     this._model = String(options.model || DEFAULT_OPENAI_MODEL).trim();
-    this._maxOutputTokens = Number(options.maxOutputTokens ?? 4500);
+    this._maxOutputTokens = Number(options.maxOutputTokens ?? 8000);
     this._maxInputChars = Number(options.maxInputChars ?? 16000);
     this._timeoutMs = Number(options.timeoutMs ?? 90000);
     this.maxRetries = Number(options.maxRetries ?? 1);
@@ -303,21 +305,62 @@ export class OpenAIProvider extends AIProvider {
 
     if (!response) throw lastErr;
 
+    // Extract usage & latency BEFORE status, incomplete, refusal, or JSON checks (M03.7 §7)
+    const latencyMs = Date.now() - t0;
+    const rawUsage = response.usage || null;
+    const inputTokens = Number(rawUsage?.input_tokens ?? rawUsage?.prompt_tokens ?? 0);
+    const outputTokens = Number(rawUsage?.output_tokens ?? rawUsage?.completion_tokens ?? 0);
+    const cachedTokens = Number(rawUsage?.input_tokens_details?.cached_tokens ?? 0);
+    const hasUsage = Boolean(rawUsage && (inputTokens > 0 || outputTokens > 0));
+    const estimatedCostUsd = hasUsage ? calculateTokenCostUsd(this._model, inputTokens, outputTokens) : 0;
+    const usage = {
+      requestId: response.id || null,
+      promptTokens: inputTokens,
+      completionTokens: outputTokens,
+      cachedTokens,
+      estimatedCostUsd,
+      latencyMs,
+      hasUsage,
+    };
+
     const outputs = Array.isArray(response.output) ? response.output : [];
+    const rawText = response.output_text
+      || outputs.flatMap(o => o?.content || []).find(c => c?.type === 'output_text')?.text
+      || '';
+
+    // Check incomplete response BEFORE JSON.parse (e.g., max_output_tokens reached)
+    if (response.status === 'incomplete') {
+      const incompleteReason = response.incomplete_details?.reason || 'max_output_tokens';
+      throw new MarketingApiError(
+        `Ответ OpenAI был усечён (status: incomplete, причина: ${incompleteReason}). Требуется увеличение лимита выходных токенов или сокращение вывода.`,
+        {
+          code: 'MARKETING_AI_INCOMPLETE_OUTPUT',
+          statusCode: 502,
+          retryable: false,
+          details: {
+            usage,
+            incompleteReason,
+            rawTextPreview: this._redact(rawText.slice(0, 800)),
+          },
+        },
+      );
+    }
+
     for (const item of outputs) {
       const content = Array.isArray(item?.content) ? item.content : [];
       const refusal = content.find(c => c?.type === 'refusal');
       if (refusal) {
         throw new MarketingApiError(
           `Модель OpenAI отклонила генерацию (refusal): ${this._redact(refusal.refusal || 'policy refusal')}`,
-          { code: 'MARKETING_AI_REFUSAL', statusCode: 422, retryable: false },
+          {
+            code: 'MARKETING_AI_REFUSAL',
+            statusCode: 422,
+            retryable: false,
+            details: { usage },
+          },
         );
       }
     }
-
-    const rawText = response.output_text
-      || outputs.flatMap(o => o?.content || []).find(c => c?.type === 'output_text')?.text
-      || '';
 
     let parsedJson = null;
     try {
@@ -327,14 +370,12 @@ export class OpenAIProvider extends AIProvider {
         code: 'MARKETING_AI_SCHEMA_INVALID',
         statusCode: 502,
         retryable: false,
+        details: {
+          usage,
+          rawTextPreview: this._redact(rawText.slice(0, 800)),
+        },
       });
     }
-
-    const latencyMs = Date.now() - t0;
-    const inputTokens = Number(response.usage?.input_tokens ?? response.usage?.prompt_tokens ?? 0);
-    const outputTokens = Number(response.usage?.output_tokens ?? response.usage?.completion_tokens ?? 0);
-    const cachedTokens = Number(response.usage?.input_tokens_details?.cached_tokens ?? 0);
-    const estimatedCostUsd = calculateTokenCostUsd(this._model, inputTokens, outputTokens);
 
     return {
       raw: {
@@ -343,14 +384,7 @@ export class OpenAIProvider extends AIProvider {
         aiProvider: this.getProviderId(),
         promptVersion: PROMPT_VERSION,
       },
-      usage: {
-        requestId: response.id || null,
-        promptTokens: inputTokens,
-        completionTokens: outputTokens,
-        cachedTokens,
-        estimatedCostUsd,
-        latencyMs,
-      },
+      usage,
     };
   }
 }

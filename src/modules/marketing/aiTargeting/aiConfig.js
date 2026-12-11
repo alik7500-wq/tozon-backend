@@ -23,7 +23,7 @@ export function calculateTokenCostUsd(model, inputTokens = 0, outputTokens = 0) 
   return Number((inCost + outCost).toFixed(6));
 }
 
-export function estimateReservationCostUsd(model, estimatedInputTokens = 3000, maxOutputTokens = 4500) {
+export function estimateReservationCostUsd(model, estimatedInputTokens = 3000, maxOutputTokens = 8000) {
   return calculateTokenCostUsd(model, estimatedInputTokens, maxOutputTokens);
 }
 
@@ -43,7 +43,7 @@ export function resolveAiMarketingConfig(env = process.env) {
   const dailyLimit = Math.max(1, Math.min(100, Number(env.MARKETING_AI_DAILY_LIMIT || 10)));
   const testBudgetUsd = Math.max(0.05, Number(env.MARKETING_AI_TEST_BUDGET_USD || 5));
   const monthlyBudgetUsd = Math.max(1, Number(env.MARKETING_AI_MONTHLY_BUDGET_USD || 20));
-  const maxOutputTokens = Math.max(1000, Math.min(16000, Number(env.MARKETING_AI_MAX_OUTPUT_TOKENS || 4500)));
+  const maxOutputTokens = Math.max(1000, Math.min(16000, Number(env.MARKETING_AI_MAX_OUTPUT_TOKENS || 8000)));
   const maxInputChars = Math.max(2000, Math.min(30000, Number(env.MARKETING_AI_MAX_INPUT_CHARS || 16000)));
   const timeoutMs = Math.max(5000, Math.min(120000, Number(env.MARKETING_AI_TIMEOUT_MS || 90000)));
 

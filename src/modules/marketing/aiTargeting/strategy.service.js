@@ -49,16 +49,57 @@ export function createAiProvider(config = resolveAiMarketingConfig()) {
   return new MockAIProvider();
 }
 
+const ALLOWED_SERVICE_CONFIG_KEYS = new Set([
+  'crmContextProvider',
+  'aiProvider',
+  'aiConfig',
+  'costControlService',
+  'marketingService',
+  'diagnosticsStore',
+  'requireExplicitCrmProvider',
+]);
+
 export class AiTargetingStrategyService {
-  constructor({
-    crmContextProvider = new SandboxCrmContextProvider(),
-    aiProvider = null,
-    aiConfig = null,
-    costControlService = null,
-    marketingService = null,
-    diagnosticsStore = null,
-  } = {}) {
-    this._crm = crmContextProvider;
+  constructor(options = {}) {
+    if (options !== null && typeof options !== 'object') {
+      throw new MarketingApiError('Некорректный формат конфигурации AiTargetingStrategyService', {
+        code: 'MARKETING_INVALID_SERVICE_CONFIG',
+        statusCode: 500,
+      });
+    }
+    const unknownKeys = Object.keys(options || {}).filter(k => !ALLOWED_SERVICE_CONFIG_KEYS.has(k));
+    if (unknownKeys.length > 0) {
+      throw new MarketingApiError(
+        `Недопустимые параметры конфигурации AiTargetingStrategyService: ${unknownKeys.join(', ')}. Используйте документированные имена (crmContextProvider, costControlService и др.).`,
+        {
+          code: 'MARKETING_INVALID_SERVICE_CONFIG',
+          statusCode: 500,
+          details: { unknownKeys },
+        },
+      );
+    }
+
+    const {
+      crmContextProvider = null,
+      aiProvider = null,
+      aiConfig = null,
+      costControlService = null,
+      marketingService = null,
+      diagnosticsStore = null,
+      requireExplicitCrmProvider = false,
+    } = options || {};
+
+    if (requireExplicitCrmProvider && !crmContextProvider) {
+      throw new MarketingApiError(
+        'Обязательный параметр crmContextProvider не передан (fail-closed: запрещён незаметный откат на дефолтный SandboxCrmContextProvider).',
+        {
+          code: 'MARKETING_MISSING_CRM_PROVIDER',
+          statusCode: 500,
+        },
+      );
+    }
+
+    this._crm = crmContextProvider || new SandboxCrmContextProvider();
     this._aiConfig = aiConfig || resolveAiMarketingConfig();
     this._ai = aiProvider || createAiProvider(this._aiConfig);
     this._costControl = costControlService || new AiCostControlService(this._aiConfig);
@@ -267,6 +308,7 @@ export class AiTargetingStrategyService {
         verificationReport,
         budgetStrategyReport: verificationReport?.budgetStrategyReport || null,
         tokenUsage: usage,
+        usage, // documented internal financial usage contract (stripped for non-admin/director in controller)
         inputParams: cleanRequest,
         commercialSnapshot: {
           unitsCount: commercialContext.summary.unitsCount,
@@ -291,43 +333,66 @@ export class AiTargetingStrategyService {
       return record;
     } catch (err) {
       const isUncertainTimeout = err?.code === 'MARKETING_AI_TIMEOUT';
-      if (aiResult) {
-        // Provider returned a billed response, but schema or CommercialTruthVerifier rejected it (M03.5 §5 + M03.7 §10)
-        const usage = aiResult.usage || {};
+      const isIncompleteOutput = err?.code === 'MARKETING_AI_INCOMPLETE_OUTPUT';
+      const isSchemaInvalid = err?.code === 'MARKETING_AI_SCHEMA_INVALID';
+      const errUsage = err?.details?.usage || null;
+
+      if (aiResult || isIncompleteOutput || isSchemaInvalid) {
+        const usage = aiResult?.usage || errUsage || {};
         const primaryIssue = err?.details?.blockingIssues?.[0] || null;
+        const outcomeStatus = isIncompleteOutput
+          ? 'INCOMPLETE_OUTPUT'
+          : (isSchemaInvalid ? 'SCHEMA_INVALID' : 'REJECTED_BY_VALIDATOR');
+        const generationOutcome = isIncompleteOutput
+          ? 'INCOMPLETE_OUTPUT'
+          : (isSchemaInvalid ? 'SCHEMA_INVALID' : 'SUCCESS');
+        const validationOutcome = (isIncompleteOutput || isSchemaInvalid)
+          ? 'NOT_RUN'
+          : 'REJECTED_BY_VALIDATOR';
+
         this._diagnostics.save({
           requestId: usage.requestId || null,
           model: activeModel,
-          promptVersion: aiResult.raw?.promptVersion || PROMPT_VERSION,
+          promptVersion: aiResult?.raw?.promptVersion || PROMPT_VERSION,
           validatorVersion: VALIDATOR_VERSION,
-          errorCode: err?.code || 'MARKETING_AI_REJECTED',
-          jsonPath: primaryIssue?.jsonPath || null,
-          matchedSnippet: primaryIssue?.matchedSnippet || null,
-          selectedFactIds: aiResult.raw?.selectedFactIds || [],
-          selectedTariffIds: aiResult.raw?.selectedTariffIds || [],
+          errorCode: err?.code || outcomeStatus,
+          jsonPath: primaryIssue?.jsonPath || (isIncompleteOutput ? 'response.status' : null),
+          matchedSnippet: primaryIssue?.matchedSnippet || err?.details?.rawTextPreview || null,
+          selectedFactIds: aiResult?.raw?.selectedFactIds || [],
+          selectedTariffIds: aiResult?.raw?.selectedTariffIds || [],
           usage,
-          rejectionReason: err?.message || 'Rejected by commercial validator',
-          rawStrategy: aiResult.raw || null,
+          rejectionReason: isIncompleteOutput
+            ? `INCOMPLETE_OUTPUT (${err?.details?.incompleteReason || 'max_output_tokens'}): ${err?.message || ''}`
+            : (err?.message || 'Rejected by commercial validator'),
+          rawStrategy: aiResult?.raw || (err?.details?.rawTextPreview ? { rawTextPreview: err.details.rawTextPreview } : null),
         });
+
         await this._costControl.settle(reservation.id, {
           success: false,
-          outcomeStatus: 'REJECTED_BY_VALIDATOR',
+          outcomeStatus,
           inputTokens: usage.promptTokens || 0,
           outputTokens: usage.completionTokens || 0,
           cachedTokens: usage.cachedTokens || 0,
           actualCostUsd: isMock ? 0 : (usage.estimatedCostUsd || 0),
           requestId: usage.requestId || null,
           latencyMs: usage.latencyMs ?? null,
-          generationOutcome: 'SUCCESS',
-          validationOutcome: 'REJECTED_BY_VALIDATOR',
-          rejectionReason: err?.message || 'Rejected by commercial validator',
-          errorCode: err?.code || 'MARKETING_AI_REJECTED',
+          generationOutcome,
+          validationOutcome,
+          rejectionReason: err?.message || outcomeStatus,
+          errorCode: err?.code || outcomeStatus,
           requestHash,
         });
       } else {
         await this._costControl.settle(reservation.id, {
           success: false,
           uncertain: isUncertainTimeout,
+          outcomeStatus: isUncertainTimeout ? 'UNCERTAIN' : 'RELEASED',
+          inputTokens: errUsage?.promptTokens || 0,
+          outputTokens: errUsage?.completionTokens || 0,
+          cachedTokens: errUsage?.cachedTokens || 0,
+          actualCostUsd: isMock ? 0 : (errUsage?.estimatedCostUsd || 0),
+          requestId: errUsage?.requestId || null,
+          latencyMs: errUsage?.latencyMs ?? null,
           generationOutcome: isUncertainTimeout ? 'TIMEOUT_UNCERTAIN' : 'PROVIDER_ERROR',
           validationOutcome: 'NOT_RUN',
           rejectionReason: err?.message || null,

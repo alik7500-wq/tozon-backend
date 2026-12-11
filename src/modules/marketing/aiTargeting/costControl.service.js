@@ -24,7 +24,7 @@ export class AiCostControlService {
       testBudgetUsd: config.testBudgetUsd ?? 5,
       monthlyBudgetUsd: config.monthlyBudgetUsd ?? 20,
       activeBudgetCapUsd: config.activeBudgetCapUsd ?? Math.min(config.testBudgetUsd ?? 5, config.monthlyBudgetUsd ?? 20),
-      maxOutputTokens: config.maxOutputTokens ?? 4500,
+      maxOutputTokens: config.maxOutputTokens ?? 8000,
     };
     this._pg = pgClient;
     this._entries = []; // in-memory ledger when pgClient is null
@@ -53,14 +53,14 @@ export class AiCostControlService {
     if (this._pg) {
       const res = await this._pg.query(
         `SELECT
-          COUNT(*) FILTER (WHERE business_date = $1 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR'))::int AS daily_count,
+          COUNT(*) FILTER (WHERE business_date = $1 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR', 'INCOMPLETE_OUTPUT', 'SCHEMA_INVALID'))::int AS daily_count,
           COALESCE(SUM(
             CASE
               WHEN status IN ('RESERVED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN') THEN reserved_cost_usd
-              WHEN status = 'REJECTED_BY_VALIDATOR' THEN CASE WHEN actual_cost_usd > 0 THEN actual_cost_usd ELSE reserved_cost_usd END
+              WHEN status IN ('REJECTED_BY_VALIDATOR', 'INCOMPLETE_OUTPUT', 'SCHEMA_INVALID') THEN CASE WHEN actual_cost_usd > 0 THEN actual_cost_usd ELSE reserved_cost_usd END
               ELSE actual_cost_usd
             END
-          ) FILTER (WHERE to_char(business_date, 'YYYY-MM') = $2 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR')), 0)::float AS monthly_usd
+          ) FILTER (WHERE to_char(business_date, 'YYYY-MM') = $2 AND status IN ('RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR', 'INCOMPLETE_OUTPUT', 'SCHEMA_INVALID')), 0)::float AS monthly_usd
          FROM public.mkt_ai_usage_ledger`,
         [today, month],
       );
@@ -72,14 +72,15 @@ export class AiCostControlService {
 
     let dailyCount = 0;
     let monthlyCommittedUsd = 0;
-    const countedStatuses = new Set(['RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR']);
+    const countedStatuses = new Set(['RESERVED', 'COMPLETED', 'UNCERTAIN', 'TIMEOUT_UNCERTAIN', 'REJECTED_BY_VALIDATOR', 'INCOMPLETE_OUTPUT', 'SCHEMA_INVALID']);
+    const billedOrConservativeStatuses = new Set(['REJECTED_BY_VALIDATOR', 'INCOMPLETE_OUTPUT', 'SCHEMA_INVALID']);
     for (const e of this._entries) {
       if (!countedStatuses.has(e.status)) continue;
       if (e.businessDate === today) dailyCount += 1;
       if (e.businessDate.startsWith(month)) {
         if (e.status === 'RESERVED' || e.status === 'UNCERTAIN' || e.status === 'TIMEOUT_UNCERTAIN') {
           monthlyCommittedUsd += e.reservedCostUsd;
-        } else if (e.status === 'REJECTED_BY_VALIDATOR') {
+        } else if (billedOrConservativeStatuses.has(e.status)) {
           monthlyCommittedUsd += e.actualCostUsd > 0 ? e.actualCostUsd : e.reservedCostUsd;
         } else {
           monthlyCommittedUsd += e.actualCostUsd;
@@ -189,7 +190,7 @@ export class AiCostControlService {
     if (requestHash) this._inFlightHashes.delete(requestHash);
     const settledAt = new Date().toISOString();
     const status = outcomeStatus || (success ? 'COMPLETED' : (uncertain ? 'UNCERTAIN' : 'RELEASED'));
-    const billableStatuses = new Set(['COMPLETED', 'REJECTED_BY_VALIDATOR']);
+    const billableStatuses = new Set(['COMPLETED', 'REJECTED_BY_VALIDATOR', 'INCOMPLETE_OUTPUT', 'SCHEMA_INVALID']);
     const recordedCost = billableStatuses.has(status) ? actualCostUsd : 0;
 
     if (this._pg) {
