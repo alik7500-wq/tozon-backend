@@ -1,13 +1,12 @@
 import { AIProvider } from './aiProvider.interface.js';
 import { MarketingApiError } from '../errors/marketingErrors.js';
 import { MarketingStrategyOutputSchema } from './strategy.schema.js';
+import {
+  formatMinorToCurrency,
+  normalizeCommercialContextForAi,
+} from './commercialDataNormalizer.js';
 
-export const PROMPT_VERSION = 'tozon-targeting-v1.0.0';
-
-function fmtUsd(minor) {
-  if (minor === null || minor === undefined) return 'по запросу';
-  return `$${(minor / 100).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
-}
+export const PROMPT_VERSION = 'tozon-targeting-v1.1.0';
 
 function buildScenario(label, totalBudgetMinor, cpmMinor, ctrPct, leadCrPct, assumptions) {
   const estimatedImpressions = Math.max(0, Math.round((totalBudgetMinor * 1000) / cpmMinor));
@@ -28,10 +27,11 @@ function buildScenario(label, totalBudgetMinor, cpmMinor, ctrPct, leadCrPct, ass
 }
 
 /**
- * Deterministic MockAIProvider for M03 Sandbox & automated tests.
- * - Strictly grounded in verified CRM commercialContext (never invents prices/discounts).
+ * Deterministic MockAIProvider for M03–M03.3 Sandbox & automated tests.
+ * - Strictly grounded in normalized CRM commercialContext (never invents prices/discounts).
+ * - Uses versioned Tajik real-estate glossary terms (M03.3 §3).
+ * - Respects TOZON small-budget media planning rules (<= $100 and <= 7 days -> 1 AdSet, 100% media).
  * - Always flags isMock: true and never pretends to be live OpenAI.
- * - Supports failure injection (TIMEOUT, MALFORMED_JSON, PROVIDER_ERROR) for resilience testing.
  */
 export class MockAIProvider extends AIProvider {
   constructor(options = {}) {
@@ -65,13 +65,13 @@ export class MockAIProvider extends AIProvider {
       });
     }
     if (this.simulateFailure === 'MALFORMED_JSON') {
-      // Return intentionally broken payload so service server-side JSON Schema validator catches it!
       return { raw: { broken: true }, usage: { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0 } };
     }
 
-    const project = commercialContext.project;
-    const summary = commercialContext.summary;
-    const installment = commercialContext.installmentTerms;
+    const { normalized } = normalizeCommercialContextForAi(commercialContext, request);
+    const project = normalized.project;
+    const summary = normalized.summary;
+    const installment = normalized.installmentTerms;
     const currency = project.currency || 'USD';
 
     const dailyBudgetMinor = request.budgetType === 'DAILY'
@@ -81,41 +81,35 @@ export class MockAIProvider extends AIProvider {
       ? request.budgetAmountMinor * request.durationDays
       : request.budgetAmountMinor;
 
-    // Exact integer budget split summing to 100% and totalBudgetMinor
-    const shareTest = 40;
-    const shareCore = 45;
-    const shareRetarget = 15;
-    const amtTest = Math.round((totalBudgetMinor * shareTest) / 100);
-    const amtCore = Math.round((totalBudgetMinor * shareCore) / 100);
-    const amtRetarget = totalBudgetMinor - amtTest - amtCore; // absorbs rounding remainder
+    const isSmallTestBudget = totalBudgetMinor <= 10000 && request.durationDays <= 7;
+    const hasRetargetingAudience = Number(metaStatsSummary?.impressions || 0) >= 5000;
 
-    const dailyTest = Math.round((dailyBudgetMinor * shareTest) / 100);
-    const dailyCore = Math.round((dailyBudgetMinor * shareCore) / 100);
-    const dailyRetarget = dailyBudgetMinor - dailyTest - dailyCore;
-
-    const minArea = summary.minAreaM2x100 ? (summary.minAreaM2x100 / 100).toFixed(1) : null;
-    const maxArea = summary.maxAreaM2x100 ? (summary.maxAreaM2x100 / 100).toFixed(1) : null;
-    const areaText = minArea && maxArea ? `${minArea}–${maxArea} м²` : 'по данным каталога CRM';
-    const priceRangeText = summary.minPriceMinor
-      ? `от ${fmtUsd(summary.minPriceMinor)} до ${fmtUsd(summary.maxPriceMinor)}`
-      : 'уточняется по прайсу CRM';
+    const areaText = summary.areaRangeFormatted || 'по данным каталога CRM';
+    const priceRangeText = summary.priceRangeFormatted || 'уточняется по прайсу CRM';
     const roomsText = summary.roomOptions.length > 0 ? `${summary.roomOptions.join(', ')}-комнатные` : 'квартиры';
-    const installmentText = installment?.verified
+    const installmentTextRu = installment?.verified
       ? `Рассрочка до ${installment.maxMonths} мес., первоначальный взнос от ${installment.downPaymentMinPct}%`
       : 'Условия рассрочки уточняются в отделе продаж';
+    const installmentTextTg = installment?.verified
+      ? `Пардохти қисм-қисм то ${installment.maxMonths} моҳ, пардохти аввалия аз ${installment.downPaymentMinPct}%`
+      : 'Шартҳои харид дар шуъбаи фурӯш дақиқ карда мешаванд';
 
     const verifiedFacts = [
       `Объект: ${project.name} (${project.city}), доступно по выборке: ${summary.unitsCount} кв. (${roomsText}, ${areaText})`,
       `Подтверждённый диапазон цен CRM: ${priceRangeText}`,
-      installmentText,
+      installmentTextRu,
     ];
     if (summary.hasVerifiedDiscounts) {
-      verifiedFacts.push(`Подтверждённые скидки CRM: ${commercialContext.verifiedDiscounts.map(d => `${d.unitNumber}: -${fmtUsd(d.discountMinor)}`).join('; ')}`);
+      verifiedFacts.push(
+        `Подтверждённые скидки CRM: ${normalized.verifiedDiscounts.map(d => `${d.unitNumber}: -${d.discountFormatted}`).join('; ')}`,
+      );
     } else {
       verifiedFacts.push('Подтверждённые скидки по выбранным квартирам в CRM отсутствуют (не заявлять скидки в креативах)');
     }
     if (metaStatsSummary && metaStatsSummary.spendMinor > 0) {
-      verifiedFacts.push(`Историческая база Meta: расход ${fmtUsd(metaStatsSummary.spendMinor)}, лидов ${metaStatsSummary.platformLeads}`);
+      verifiedFacts.push(
+        `Историческая база Meta: расход ${formatMinorToCurrency(metaStatsSummary.spendMinor, currency)}, лидов ${metaStatsSummary.platformLeads}`,
+      );
     } else {
       verifiedFacts.push('Историческая статистика Meta по аккаунту пуста — кампания запускается с тестовым сбором данных');
     }
@@ -124,7 +118,7 @@ export class MockAIProvider extends AIProvider {
       {
         id: 'concept_installment',
         title: 'Доступная рассрочка от застройщика',
-        angle: `${installmentText} — покупка квартиры в ${project.name} без банковской бюрократии`,
+        angle: `${installmentTextRu} — покупка квартиры в ${project.name} по прозрачному договору`,
         visualHook: 'Рендер фасада + крупный бейдж условий рассрочки и планировка',
         targetSegment: 'Семьи, улучшающие жилищные условия',
       },
@@ -138,9 +132,9 @@ export class MockAIProvider extends AIProvider {
       {
         id: 'concept_location',
         title: 'Надёжность и локация в центре жизни',
-        angle: `Проверенный застройщик ТОЗОН, прозрачный договор и понятный график платежей (${request.geography})`,
+        angle: `Проверенный застройщик ТОЗОН, официальный договор и понятный график платежей (${request.geography})`,
         visualHook: 'Динамичный видео-обзор объекта и инфраструктуры района',
-        targetSegment: 'Инвесторы и покупатели для семьи',
+        targetSegment: 'Покупатели жилья для семьи и долгосрочного проживания',
       },
     ];
 
@@ -151,15 +145,15 @@ export class MockAIProvider extends AIProvider {
           language: 'ru',
           conceptId: 'concept_installment',
           headline: `${project.name} — квартиры в рассрочку до ${installment?.maxMonths || 24} мес.`,
-          primaryText: `Выбираете ${roomsText} квартиру в ${project.city}? В ${project.name} доступны планировки ${areaText} (${priceRangeText}). ${installmentText}. Оставьте заявку и получите актуальный прайс и подбор планировок от отдела продаж ТОЗОН.`,
+          primaryText: `Выбираете ${roomsText} квартиру в ${project.city}? В ${project.name} доступны свободные квартиры площадью ${areaText} (${priceRangeText}). ${installmentTextRu}. Оставьте заявку и получите актуальный прайс и консультацию в отделе продаж ТОЗОН.`,
           description: 'Прямой отдел продаж застройщика ТОЗОН',
-          cta: 'Получить прайс',
+          cta: 'Оставить заявку',
         },
         {
           language: 'ru',
           conceptId: 'concept_layout',
           headline: `Планировки ${areaText} в ${project.name}`,
-          primaryText: `Посмотрите реальные 2D-планировки и 360° тур квартир в ${project.name}. ${request.offer}. Запишитесь на просмотр или получите расчёт графика рассрочки за 5 минут.`,
+          primaryText: `Посмотрите реальные 2D-планировки и 360° тур квартир в ${project.name} (${priceRangeText}). ${request.offer}. Оставьте заявку для получения расчёта графика платежей.`,
           description: `${project.city} · Актуальное наличие`,
           cta: 'Подробнее',
         },
@@ -170,17 +164,17 @@ export class MockAIProvider extends AIProvider {
         {
           language: 'tg',
           conceptId: 'concept_installment',
-          headline: `${project.name} — хонаҳо бо пардохти қисмӣ то ${installment?.maxMonths || 24} моҳ`,
-          primaryText: `Хонаи замонавӣ дар шаҳри ${project.city} меҷӯед? Дар ${project.name} хонаҳои ${areaText} (${priceRangeText}) мавҷуданд. Пардохти аввал аз ${installment?.downPaymentMinPct || 30}%. Дархост гузоред ва нархномаи расмиро аз шӯъбаи фурӯши ТОЗОН гиред.`,
-          description: 'Фурӯши мустақим аз ширкати сохтмонии ТОЗОН',
-          cta: 'Гирифтани нархнома',
+          headline: `${project.name} — хонаҳо бо пардохти қисм-қисм то ${installment?.maxMonths || 24} моҳ`,
+          primaryText: `Хонаи замонавӣ дар шаҳри ${project.city} меҷӯед? Дар маҷмааи истиқоматии ${project.name} хонаҳои дастрас бо масоҳати ${areaText} (${priceRangeText}) мавҷуданд. ${installmentTextTg}. Дархост гузоред ва аз шуъбаи фурӯши ширкати сохтмонии ТОЗОН машварат гиред.`,
+          description: 'Шуъбаи фурӯши ширкати сохтмонии ТОЗОН',
+          cta: 'Дархост гузоред',
         },
         {
           language: 'tg',
           conceptId: 'concept_layout',
-          headline: `Нақшаи хонаҳои ${areaText} дар ${project.name}`,
-          primaryText: `Нақшаҳои воқеӣ ва тамошои 360° хонаҳои ${project.name}-ро бинед. Барои гирифтани маслиҳат ва ҷадвали пардохт дархост фиристед.`,
-          description: `${project.city} · Маълумоти расмӣ`,
+          headline: `Нақшаи хона бо масоҳати ${areaText} дар ${project.name}`,
+          primaryText: `Нақшаи хона ва тамошои 360° хонаҳои дастрасро дар ${project.name} (${priceRangeText}) бинед. Барои гирифтани машварат ва шартҳои харид дархост гузоред.`,
+          description: `${project.city} · Шартномаи расмӣ`,
           cta: 'Муфассал',
         },
       );
@@ -193,9 +187,9 @@ export class MockAIProvider extends AIProvider {
         title: `Reels 25 сек — Разбор планировки ${project.name} (RU)`,
         durationSec: 25,
         hook: `0–3 сек: «Ищете квартиру в ${project.city} с понятной рассрочкой? Посмотрите эту планировку в ${project.name}!»`,
-        body: `3–15 сек: Плавный пролёт по 360° туру и 2D-планировке (${areaText}). Акцент на светлых комнатах и качестве строительства ТОЗОН.`,
-        offerCallout: `15–20 сек: Титр на экране — ${installmentText}, цены ${priceRangeText}.`,
-        cta: '20–25 сек: «Нажмите "Получить прайс" — отправим свободные квартиры и расчёт в течение 15 минут».',
+        body: `3–15 сек: Плавный пролёт по 360° туру и 2D-планировке (${areaText}). Акцент на удобстве для семьи и качестве строительства ТОЗОН.`,
+        offerCallout: `15–20 сек: Титр на экране — ${installmentTextRu}, стоимость квартиры ${priceRangeText}.`,
+        cta: '20–25 сек: «Оставьте заявку — отдел продаж отправит свободные квартиры и расчёт в течение 15 минут».',
       });
     }
     if (request.languages.includes('tg')) {
@@ -203,11 +197,143 @@ export class MockAIProvider extends AIProvider {
         language: 'tg',
         title: `Reels 25 сония — Муаррифии хона дар ${project.name} (TG)`,
         durationSec: 25,
-        hook: `0–3 сон: «Дар ${project.city} хонаи замонавӣ бо пардохти қисмӣ меҷӯед? ${project.name}-ро бинед!»`,
-        body: `3–15 сон: Намоиши намуди бино, нақшаи хона (${areaText}) ва шароити қулай барои оила.`,
-        offerCallout: `15–20 сон: Навишта дар экран — пардохти аввал аз ${installment?.downPaymentMinPct || 30}%, то ${installment?.maxMonths || 24} моҳ.`,
-        cta: '20–25 сон: «Тугмаро пахш кунед ва нархномаи расмиро гиред».',
+        hook: `0–3 сон: «Дар ${project.city} хонаи замонавӣ бо пардохти қисм-қисм меҷӯед? Маҷмааи истиқоматии ${project.name}-ро бинед!»`,
+        body: `3–15 сон: Намоиши намуди сохтмон, нақшаи хона (${areaText}) ва шароити қулай барои оилаҳо.`,
+        offerCallout: `15–20 сон: Навишта дар экран — ${installmentTextTg}, арзиши хона ${priceRangeText}.`,
+        cta: '20–25 сон: «Дархост гузоред ва аз шуъбаи фурӯш машварат гиред».',
       });
+    }
+
+    let adSets;
+    let mediaRows;
+    let budgetAllocation;
+
+    if (isSmallTestBudget) {
+      // TOZON internal rule (M03.3 §4): <= $100 and <= 7 days -> 1 campaign, 1 AdSet, 2-3 creatives, 100% media spend
+      adSets = [
+        {
+          name: 'AdSet 1 — Единая тестовая группа (Широкая аудитория)',
+          audienceFocus: `${request.geography}, широкая локальная аудитория без дробления бюджета`,
+          budgetSharePct: 100,
+          placements: request.placements,
+          ads: [
+            'Концепт 1: Пардохти қисм-қисм / Рассрочка',
+            'Концепт 2: Нақшаи хона / Планировки',
+            'Концепт 3: Локация и надёжность застройщика',
+          ],
+        },
+      ];
+      mediaRows = [
+        {
+          phase: 'Единый тест (≤ $100 / ≤ 7 дней)',
+          adSetName: 'AdSet 1 — Единая тестовая группа (Широкая аудитория)',
+          days: request.durationDays,
+          dailyBudgetMinor,
+          totalBudgetMinor,
+          sharePct: 100,
+          goal: 'Проверка кликабельности и первичного качества лидов на 3 креативах без дробления бюджета',
+        },
+      ];
+      budgetAllocation = [
+        {
+          bucket: 'Единая тестовая группа (100% медиабюджет Meta)',
+          sharePct: 100,
+          amountMinor: totalBudgetMinor,
+          rationale: 'Концентрация тестового бюджета ≤ $100 в 1 AdSet с 3 креативами по правилу TOZON',
+        },
+      ];
+    } else if (!hasRetargetingAudience) {
+      const shareBroad = 55;
+      const shareInterest = 45;
+      const amtBroad = Math.round((totalBudgetMinor * shareBroad) / 100);
+      const amtInterest = totalBudgetMinor - amtBroad;
+      const dailyBroad = Math.round((dailyBudgetMinor * shareBroad) / 100);
+      const dailyInterest = dailyBudgetMinor - dailyBroad;
+
+      adSets = [
+        {
+          name: 'AdSet 1 — Широкая локальная аудитория (Тест креативов)',
+          audienceFocus: `${request.geography}, широкая аудитория`,
+          budgetSharePct: shareBroad,
+          placements: request.placements,
+          ads: ['Концепт 1: Рассрочка (RU/TG)', 'Концепт 2: Планировки (RU/TG)'],
+        },
+        {
+          name: 'AdSet 2 — Целевые интересы (Недвижимость и новостройки)',
+          audienceFocus: 'Интересы: покупка жилья, новостройки, ремонт',
+          budgetSharePct: shareInterest,
+          placements: request.placements,
+          ads: ['Концепт 1: Рассрочка', 'Концепт 3: Локация и надёжность'],
+        },
+      ];
+      mediaRows = [
+        {
+          phase: 'Фаза 1: Широкий охват и тест креативов',
+          adSetName: adSets[0].name,
+          days: request.durationDays,
+          dailyBudgetMinor: dailyBroad,
+          totalBudgetMinor: amtBroad,
+          sharePct: shareBroad,
+          goal: 'Выявление лучшего креатива и языка (RU vs TG)',
+        },
+        {
+          phase: 'Фаза 2: Целевой интерес (Недвижимость)',
+          adSetName: adSets[1].name,
+          days: request.durationDays,
+          dailyBudgetMinor: dailyInterest,
+          totalBudgetMinor: amtInterest,
+          sharePct: shareInterest,
+          goal: 'Стабильный сбор целевых заявок по плану CPL',
+        },
+      ];
+      budgetAllocation = [
+        { bucket: 'Широкая аудитория и тест креативов (RU/TG)', sharePct: shareBroad, amountMinor: amtBroad, rationale: 'Быстрое определение связки с минимальным CPL' },
+        { bucket: 'Целевой трафик по интересам недвижимости', sharePct: shareInterest, amountMinor: amtInterest, rationale: 'Основной объём заявок без преждевременного ретаргетинга' },
+      ];
+    } else {
+      const shareTest = 40;
+      const shareCore = 45;
+      const shareRetarget = 15;
+      const amtTest = Math.round((totalBudgetMinor * shareTest) / 100);
+      const amtCore = Math.round((totalBudgetMinor * shareCore) / 100);
+      const amtRetarget = totalBudgetMinor - amtTest - amtCore;
+      const dailyTest = Math.round((dailyBudgetMinor * shareTest) / 100);
+      const dailyCore = Math.round((dailyBudgetMinor * shareCore) / 100);
+      const dailyRetarget = dailyBudgetMinor - dailyTest - dailyCore;
+
+      adSets = [
+        {
+          name: 'AdSet 1 — Тест креативов (Широкая аудитория)',
+          audienceFocus: `${request.geography}, широкая аудитория`,
+          budgetSharePct: shareTest,
+          placements: request.placements,
+          ads: ['Концепт 1: Рассрочка (RU/TG)', 'Концепт 2: Планировки (RU/TG)'],
+        },
+        {
+          name: 'AdSet 2 — Целевой интерес (Недвижимость)',
+          audienceFocus: 'Интересы: покупка жилья, новостройки, ремонт',
+          budgetSharePct: shareCore,
+          placements: request.placements,
+          ads: ['Концепт 1: Рассрочка', 'Концепт 3: Локация и надёжность'],
+        },
+        {
+          name: 'AdSet 3 — Ретаргетинг (Взаимодействия IG/FB)',
+          audienceFocus: 'Взаимодействовавшие с аккаунтом за 30 дней',
+          budgetSharePct: shareRetarget,
+          placements: ['INSTAGRAM_FEED', 'INSTAGRAM_STORIES'],
+          ads: ['Концепт 2: Свободные планировки и приглашение в офис'],
+        },
+      ];
+      mediaRows = [
+        { phase: 'Фаза 1: Тест гипотез', adSetName: adSets[0].name, days: request.durationDays, dailyBudgetMinor: dailyTest, totalBudgetMinor: amtTest, sharePct: shareTest, goal: 'Выявление лучшего креатива и языка (RU vs TG)' },
+        { phase: 'Фаза 2: Основной поток заявок', adSetName: adSets[1].name, days: request.durationDays, dailyBudgetMinor: dailyCore, totalBudgetMinor: amtCore, sharePct: shareCore, goal: 'Стабильный сбор целевых заявок по плану CPL' },
+        { phase: 'Фаза 3: Дожим и ретаргетинг', adSetName: adSets[2].name, days: request.durationDays, dailyBudgetMinor: dailyRetarget, totalBudgetMinor: amtRetarget, sharePct: shareRetarget, goal: 'Возврат заинтересованных пользователей в заявку' },
+      ];
+      budgetAllocation = [
+        { bucket: 'Тест креативов и языков (RU/TG)', sharePct: shareTest, amountMinor: amtTest, rationale: 'Быстрое определение связки с минимальным CPL' },
+        { bucket: 'Основной трафик на целевую аудиторию', sharePct: shareCore, amountMinor: amtCore, rationale: 'Основной объём заявок по ЖК' },
+        { bucket: 'Ретаргетинг накопленной аудитории', sharePct: shareRetarget, amountMinor: amtRetarget, rationale: 'Снижение итогового CPL за счёт повторных касаний' },
+      ];
     }
 
     const housingRequired = Boolean(policyReport?.housingCategoryRequired);
@@ -221,13 +347,13 @@ export class MockAIProvider extends AIProvider {
         projectName: project.name,
         verifiedFacts,
         uniqueSellingPoints: [
-          installmentText,
+          installmentTextRu,
           `Проверенное наличие в CRM: ${summary.unitsCount} свободных квартир (${areaText})`,
           'Прямая продажа от застройщика ТОЗОН с официальным договором',
         ],
         commercialConstraints: [
-          'Использовать только подтверждённые цены и условия из каталога TOZON CRM',
-          'Запрещены неутверждённые скидки и финансовые гарантии доходности',
+          'Использовать только подтверждённые цены (USD) и условия из каталога TOZON CRM',
+          'Запрещены неутверждённые скидки, конвертация валюты без курса и финансовые гарантии доходности',
         ],
         noInventedTermsVerified: true,
       },
@@ -254,46 +380,24 @@ export class MockAIProvider extends AIProvider {
         housingCategoryApplicable: housingRequired,
         notes: housingRequired
           ? 'Включена обязательная гео-зона ≥ 25 км согласно требованиям Special Ad Category HOUSING.'
-          : `Локальный охват: ${request.geography} (радиус 20 км). При расширении на США/Канаду/ЕС активировать категорию HOUSING.`,
+          : `Локальный охват: ${request.geography} (радиус 20 км). При неопределённости применимости Housing Special Ad Category для Таджикистана требуется ручная проверка в Meta Ads Manager перед запуском.`,
       },
 
       audienceSettings: {
-        ageRange: housingRequired ? '18–65+ (фиксировано политикой HOUSING)' : '25–55 лет (рекомендация для локального показа)',
+        ageRange: '18–65+ (без дискриминационных возрастных ограничений)',
         gender: 'Все (без дискриминации)',
         interests: housingRequired
           ? ['Широкая аудитория (Advantage+ / без узких ограничений по политике HOUSING)']
-          : ['Недвижимость и новостройки', 'Ипотека и покупка жилья', 'Дизайн интерьера и ремонт', 'Бизнес и инвестиции'],
+          : ['Недвижимость и новостройки', 'Покупка жилья', 'Дизайн интерьера и ремонт'],
         exclusions: ['Существующие покупатели (при наличии CRM-списка)'],
-        complianceNote: 'Без дискриминационных критериев. Соблюдены требования Meta Housing Policy.',
+        complianceNote: 'Маркетинговые портреты покупателей отделены от параметров таргетинга Meta. Без дискриминационных критериев.',
       },
 
       campaignStructure: {
         campaignName: `${project.name} | ${request.objective} | ${request.geography} | ${request.languages.join('+').toUpperCase()}`,
         objective: request.objective,
         specialAdCategories: housingRequired ? ['HOUSING'] : [],
-        adSets: [
-          {
-            name: 'AdSet 1 — Тест креативов (Широкая аудитория)',
-            audienceFocus: `${request.geography}, широкая аудитория`,
-            budgetSharePct: shareTest,
-            placements: request.placements,
-            ads: ['Концепт 1: Рассрочка (RU/TG)', 'Концепт 2: Планировки (RU/TG)'],
-          },
-          {
-            name: 'AdSet 2 — Целевой интерес (Недвижимость и семьи)',
-            audienceFocus: 'Интересы: покупка жилья, новостройки, ремонт',
-            budgetSharePct: shareCore,
-            placements: request.placements,
-            ads: ['Концепт 1: Рассрочка', 'Концепт 3: Локация и надёжность'],
-          },
-          {
-            name: 'AdSet 3 — Ретаргетинг (Взаимодействия IG/FB)',
-            audienceFocus: 'Взаимодействовавшие с аккаунтом за 30 дней',
-            budgetSharePct: shareRetarget,
-            placements: ['INSTAGRAM_FEED', 'INSTAGRAM_STORIES'],
-            ads: ['Концепт 2: Свободные планировки и приглашение в офис'],
-          },
-        ],
+        adSets,
       },
 
       mediaPlan: {
@@ -302,43 +406,10 @@ export class MockAIProvider extends AIProvider {
         dailyBudgetMinor,
         totalBudgetMinor,
         durationDays: request.durationDays,
-        rows: [
-          {
-            phase: 'Фаза 1: Тест гипотез',
-            adSetName: 'AdSet 1 — Тест креативов (Широкая аудитория)',
-            days: request.durationDays,
-            dailyBudgetMinor: dailyTest,
-            totalBudgetMinor: amtTest,
-            sharePct: shareTest,
-            goal: 'Выявление лучшего креатива и языка (RU vs TG)',
-          },
-          {
-            phase: 'Фаза 2: Основной поток заявок',
-            adSetName: 'AdSet 2 — Целевой интерес (Недвижимость и семьи)',
-            days: request.durationDays,
-            dailyBudgetMinor: dailyCore,
-            totalBudgetMinor: amtCore,
-            sharePct: shareCore,
-            goal: 'Стабильный сбор целевых заявок по плану CPL',
-          },
-          {
-            phase: 'Фаза 3: Дожим и ретаргетинг',
-            adSetName: 'AdSet 3 — Ретаргетинг (Взаимодействия IG/FB)',
-            days: request.durationDays,
-            dailyBudgetMinor: dailyRetarget,
-            totalBudgetMinor: amtRetarget,
-            sharePct: shareRetarget,
-            goal: 'Возврат заинтересованных пользователей в заявку',
-          },
-        ],
+        rows: mediaRows,
       },
 
-      budgetAllocation: [
-        { bucket: 'Тест креативов и языков (RU/TG)', sharePct: shareTest, amountMinor: amtTest, rationale: 'Быстрое определение связки с минимальным CPL' },
-        { bucket: 'Основной трафик на целевую аудиторию', sharePct: shareCore, amountMinor: amtCore, rationale: 'Основной объём заявок по ЖК' },
-        { bucket: 'Ретаргетинг тёплой аудитории', sharePct: shareRetarget, amountMinor: amtRetarget, rationale: 'Снижение итогового CPL за счёт повторных касаний' },
-      ],
-
+      budgetAllocation,
       creativeConcepts,
       adCopies,
       videoScripts,
@@ -361,7 +432,7 @@ export class MockAIProvider extends AIProvider {
       leadForm: {
         formName: `${project.name} — Заявка на прайс и рассрочку (${request.languages.join('/').toUpperCase()})`,
         introTitle: `Получите прайс и планировки ${project.name}`,
-        introBody: `${installmentText}. Оставьте контакты — менеджер отдела продаж свяжется с вами в течение 15 минут.`,
+        introBody: `${installmentTextRu}. Оставьте контакты — менеджер отдела продаж свяжется с вами в течение 15 минут.`,
         fields: ['Имя (full_name)', 'Номер телефона (phone_number)'],
         qualifyingQuestions: [
           'Сколько комнат вас интересует? (1к / 2к / 3к)',
@@ -389,7 +460,7 @@ export class MockAIProvider extends AIProvider {
         targetCpcMinor: 25,
         targetCplMinor: 500,
         targetLeadToVisitPct: 20,
-        notes: 'Целевые KPI являются расчётными гипотезами на период теста и подлежат корректировке после первых 72 часов открутки.',
+        notes: 'Целевые KPI являются расчётными гипотезами на период теста и подлежат корректировке после анализа качества лидов в CRM.',
       },
 
       forecastScenarios: {
@@ -400,17 +471,17 @@ export class MockAIProvider extends AIProvider {
       },
 
       optimizationPlan: [
-        { checkpoint: 'День 3 (72 часа)', action: 'Проверить CTR и стоимость клика по языкам (RU vs TG)', triggerCondition: 'Если CTR < 0.8% при расходе > $15 — обновить первый кадр/заголовок' },
-        { checkpoint: 'День 7', action: 'Оценить CPL и долю целевых лидов по данным отдела продаж CRM', triggerCondition: 'Отключить объявления с CPL > 1.8x от базовой гипотезы без целевых лидов' },
-        { checkpoint: 'День 10–14', action: 'Перераспределить до 20% бюджета на лучшую связку и зафиксировать итоги теста', triggerCondition: 'Наличие ≥ 10 целевых лидов в лучшем AdSet' },
+        { checkpoint: 'День 2–3 (48–72 часа)', action: 'Проверить CTR, стоимость клика и качество лидов в отделе продаж CRM по языкам (RU vs TG)', triggerCondition: 'Если CTR < 0.8% при расходе > $15 — обновить первый кадр/заголовок' },
+        { checkpoint: 'Завершение теста', action: 'Оценить CPL и долю целевых лидов по данным отдела продаж CRM перед любым решением о продлении', triggerCondition: 'Отключить объявления с CPL > 1.8x от базовой гипотезы без целевых лидов' },
+        { checkpoint: 'Пост-анализ', action: 'При подтверждённом качестве лидов в CRM подготовить обновлённый план следующего этапа', triggerCondition: 'Наличие квалифицированных целевых лидов в CRM' },
       ],
 
       manualLaunchGuide: [
         '1. Откройте Meta Ads Manager и убедитесь, что выбран рекламный аккаунт TOZON PLAZA — Ads (act_1487124836940471).',
-        '2. Нажмите «Создать кампанию», выберите цель (Лиды / Трафик) и проверьте применимость Special Ad Category (HOUSING) для выбранной географии.',
-        '3. Создайте 3 группы объявлений согласно разделу «Структура кампании», настройте географию, дневной бюджет и плейсменты.',
+        '2. Нажмите «Создать кампанию», выберите цель (Лиды / Трафик) и вручную проверьте применимость Special Ad Category (HOUSING) для выбранной географии.',
+        `3. Создайте ${adSets.length} ${adSets.length === 1 ? 'группу' : 'группы'} объявлений согласно разделу «Структура кампании», настройте географию, дневной бюджет и плейсменты.`,
         '4. Создайте Instant Lead Form (раздел «Lead Forms»), обязательно указав действующую ссылку на Политику конфиденциальности ТОЗОН.',
-        '5. Загрузите согласованные креативы (RU/TG), проверьте тексты и запустите кампанию. После 72 часов сверьте метрики в разделе «Маркетинг → Обзор» TOZON CRM.',
+        '5. Загрузите согласованные креативы (RU/TG), проверьте тексты и запустите кампанию. После 48–72 часов сверьте метрики и качество лидов в TOZON CRM.',
       ],
     });
 

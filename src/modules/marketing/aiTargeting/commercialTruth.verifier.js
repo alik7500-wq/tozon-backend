@@ -1,7 +1,34 @@
+import { readFileSync } from 'node:fs';
 import { MarketingApiError } from '../errors/marketingErrors.js';
+import {
+  normalizeCommercialContextForAi,
+  substituteVerifiedFactTokens,
+} from './commercialDataNormalizer.js';
+import { validateBudgetStrategy } from './budgetStrategy.validator.js';
+
+export const VALIDATOR_VERSION = '2.0.0';
+
+const TAJIK_GLOSSARY = JSON.parse(
+  readFileSync(new URL('./tajik-real-estate-glossary.json', import.meta.url), 'utf8'),
+);
+
+export const TAJIK_GLOSSARY_VERSION = TAJIK_GLOSSARY.glossaryVersion;
+export function getTajikGlossary() {
+  return TAJIK_GLOSSARY;
+}
 
 const PROHIBITED_GUARANTEE_RX = /(100%\s*(гарант|прибыл|доход|одобрен)|гарантированн(ая|ый|ое)\s*(прибыль|доходность|окупаемость)|без\s+рисков|guaranteed\s+(roi|profit|return))/i;
 const DISCOUNT_CLAIM_RX = /(скидк[аиуе]|-\s*\d+\s*%|discount|тахфиф)/i;
+const INTEREST_FREE_CLAIM_RX = /(без\s+процент|беспроцентн|0\s*%\s*(переплат|наценк|процент|фоиз)|бидуни\s+фоиз|бе\s+фоиз|interest[\s-]?free)/i;
+const UNVERIFIED_FEE_RX = /(скрыт\w*\s+(комисс|плат[её]ж)|обязательн\w*\s+комисс\w*\s+\d+\s*%|дополнительн\w*\s+сбор\s+\$?\d+)/i;
+const DISCRIMINATORY_TARGETING_RX = /(только\s+(для\s+)?(мужчин|женщин|холостых|замужних|женатых|определённой\s+национальности)|без\s+детей|только\s+без\s+детей|\b(only\s+men|only\s+women|no\s+children|married\s+only|single\s+only)\b)/i;
+
+// Non-USD currency markers used when project currency is USD (and no verified FX quote is provided)
+// Note: JS \b is ASCII-only, so use Unicode-safe lookarounds for Cyrillic words (сомони/сомонӣ/рубл/евро).
+const FOREIGN_CURRENCY_FOR_USD_RX = /((?:^|[^\dA-Za-zА-ЯЁа-яё])(\d[\d\s,.]*\s*(?:сомон[иӣ]|смн|tjs|рубл[ейя]?|rub|евро|eur))(?=$|[^A-Za-zА-ЯЁа-яё])|(?:сомон[иӣ]|tjs)\s*\d)/i;
+const USD_CURRENCY_RX = /(\$\s*\d|(?:^|[^\d])\d[\d\s,.]*\s*(?:usd|доллар))/i;
+
+const UNIT_NUMBER_RX = /(?:^|[^A-Za-zА-ЯЁа-яё0-9])([А-ЯЁA-Z]-\d{3,4})(?=$|[^A-Za-zА-ЯЁа-яё0-9])/g;
 
 function computeDeterministicScenario(label, totalBudgetMinor, cpmMinor, ctrPct, leadCrPct, assumptions) {
   const estimatedImpressions = Math.max(0, Math.round((totalBudgetMinor * 1000) / cpmMinor));
@@ -21,32 +48,369 @@ function computeDeterministicScenario(label, totalBudgetMinor, cpmMinor, ctrPct,
   };
 }
 
+function deepSubstituteFacts(node, factMap) {
+  if (typeof node === 'string') return substituteVerifiedFactTokens(node, factMap);
+  if (Array.isArray(node)) return node.map(item => deepSubstituteFacts(item, factMap));
+  if (node && typeof node === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(node)) {
+      out[k] = deepSubstituteFacts(v, factMap);
+    }
+    return out;
+  }
+  return node;
+}
+
+function collectAllStrategyText(strategy) {
+  const chunks = [];
+  const pa = strategy?.productAnalysis;
+  if (pa) {
+    chunks.push(pa.projectName || '');
+    chunks.push(...(pa.verifiedFacts || []));
+    chunks.push(...(pa.uniqueSellingPoints || []));
+    chunks.push(...(pa.commercialConstraints || []));
+  }
+  for (const p of (strategy?.buyerPersonas || [])) {
+    chunks.push(p.name, p.need, ...(p.motivations || []), ...(p.objections || []));
+  }
+  if (strategy?.recommendedGeography?.notes) chunks.push(strategy.recommendedGeography.notes);
+  if (strategy?.audienceSettings) {
+    chunks.push(
+      strategy.audienceSettings.ageRange,
+      strategy.audienceSettings.gender,
+      ...(strategy.audienceSettings.interests || []),
+      ...(strategy.audienceSettings.exclusions || []),
+      strategy.audienceSettings.complianceNote,
+    );
+  }
+  for (const a of (strategy?.campaignStructure?.adSets || [])) {
+    chunks.push(a.name, a.audienceFocus, ...(a.ads || []));
+  }
+  for (const c of (strategy?.creativeConcepts || [])) {
+    chunks.push(c.title, c.angle, c.visualHook, c.targetSegment);
+  }
+  for (const c of (strategy?.adCopies || [])) {
+    chunks.push(c.headline, c.primaryText, c.description, c.cta);
+  }
+  for (const v of (strategy?.videoScripts || [])) {
+    chunks.push(v.title, v.hook, v.body, v.offerCallout, v.cta);
+  }
+  for (const vr of (strategy?.visualRecommendations || [])) {
+    chunks.push(vr.format, vr.guidance);
+  }
+  if (strategy?.leadForm) {
+    chunks.push(
+      strategy.leadForm.formName,
+      strategy.leadForm.introTitle,
+      strategy.leadForm.introBody,
+      ...(strategy.leadForm.qualifyingQuestions || []),
+      strategy.leadForm.thankYouHeadline,
+      strategy.leadForm.thankYouCta,
+    );
+  }
+  for (const o of (strategy?.optimizationPlan || [])) {
+    chunks.push(o.checkpoint, o.action, o.triggerCondition);
+  }
+  chunks.push(...(strategy?.manualLaunchGuide || []));
+  return chunks.filter(Boolean).join('\n');
+}
+
+function collectLanguageText(strategy, lang) {
+  const copies = (strategy?.adCopies || [])
+    .filter(c => c.language === lang)
+    .map(c => `${c.headline} ${c.primaryText} ${c.description} ${c.cta}`);
+  const scripts = (strategy?.videoScripts || [])
+    .filter(v => v.language === lang)
+    .map(v => `${v.title} ${v.hook} ${v.body} ${v.offerCallout} ${v.cta}`);
+  return [...copies, ...scripts].join('\n');
+}
+
+function extractMonetaryValues(text) {
+  const results = [];
+  // Match "$3,500", "$3500.00", "3500 USD", "350 000 сомони", "69,454 USD"
+  const rx = /(?:\$\s*(\d[\d\s,]*(?:\.\d{1,2})?))|(?:(\d[\d\s,]*(?:\.\d{1,2})?)\s*(?:USD|usd|доллар\w*|сомон[иӣ]|TJS|tjs|смн|EUR|RUB))/gi;
+  let m;
+  while ((m = rx.exec(text)) !== null) {
+    const rawNum = (m[1] || m[2] || '').replace(/[\s,]/g, '');
+    const val = Number(rawNum);
+    if (Number.isFinite(val) && val > 0) {
+      results.push({ raw: m[0], value: val });
+    }
+  }
+  return results;
+}
+
+function extractPercentages(text) {
+  const nums = new Set();
+  const rx = /(\d{1,2})\s*%/g;
+  let m;
+  while ((m = rx.exec(text)) !== null) {
+    nums.add(Number(m[1]));
+  }
+  return nums;
+}
+
+function extractInstallmentMonths(text) {
+  const nums = new Set();
+  const rx = /(\d{1,3})\s*(?:мес(?:яц\w*|\.)?|моҳ|months?)/gi;
+  let m;
+  while ((m = rx.exec(text)) !== null) {
+    nums.add(Number(m[1]));
+  }
+  return nums;
+}
+
 /**
- * Post-generation commercial truthfulness verifier & deterministic math enforcer (M03.1 §5).
- * 1. Rejects AI outputs that hallucinate unverified discounts or financial guarantees.
- * 2. Deterministically recalculates all budgets, mediaPlan rows, budgetAllocation amounts,
- *    and forecast scenarios on the backend (never trusting LLM arithmetic).
+ * Pure audit of a strategy against verified CRM commercialContext, Tajik glossary,
+ * bilingual consistency, Meta non-discriminatory targeting, and TOZON budget rules.
+ * Does NOT throw — returns structured verificationReport so it can be stored on the
+ * strategy AND enforced before approval/export.
  */
-export function verifyAndEnforceStrategyTruth(strategy, { request, commercialContext }) {
-  const copyText = [
-    ...(strategy.adCopies || []).map(c => `${c.headline} ${c.primaryText} ${c.description}`),
-    ...(strategy.videoScripts || []).map(v => `${v.hook} ${v.body} ${v.offerCallout}`),
-    ...(strategy.creativeConcepts || []).map(c => `${c.title} ${c.angle}`),
+export function auditStrategyCommercialTruth(strategy, { request, commercialContext, metaStatsSummary = null } = {}) {
+  const blockingIssues = [];
+  const warnings = [];
+
+  const { normalized } = normalizeCommercialContextForAi(commercialContext, request);
+  const projectCurrency = normalized.currency;
+  const fullText = collectAllStrategyText(strategy);
+
+  // 1. Prohibited financial guarantees
+  if (PROHIBITED_GUARANTEE_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_TRUTH_VIOLATION',
+      category: 'FINANCIAL_GUARANTEE',
+      message: 'Обнаружены запрещённые финансовые гарантии доходности («100% прибыль», «без рисков»).',
+    });
+  }
+
+  // 2. Unverified extra fees
+  if (UNVERIFIED_FEE_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNVERIFIED_FEES',
+      category: 'EXTRA_FEES',
+      message: 'Обнаружены неподтверждённые утверждения о комиссиях или дополнительных сборах.',
+    });
+  }
+
+  // 3. Currency accuracy check (block USD -> TJS/сомони/RUB/EUR swap without verified FX rate)
+  if (projectCurrency === 'USD' && FOREIGN_CURRENCY_FOR_USD_RX.test(fullText)) {
+    const match = fullText.match(FOREIGN_CURRENCY_FOR_USD_RX);
+    blockingIssues.push({
+      code: 'MARKETING_AI_CURRENCY_MISMATCH',
+      category: 'CURRENCY',
+      message: `Обнаружена недопустимая подмена валюты («${match?.[0]?.trim()}») при подтверждённой валюте проекта USD без верифицированного курса конвертации.`,
+    });
+  }
+
+  // 4. 100x minor-unit inflation check (e.g., 350000 minor USD rendered as 350 000 instead of 3500.00 USD)
+  const rawMinorValues = new Set();
+  for (const d of (commercialContext?.verifiedDiscounts || [])) {
+    if (Number.isInteger(d.discountMinor) && d.discountMinor >= 10000) rawMinorValues.add(d.discountMinor);
+  }
+  for (const u of (commercialContext?.selectedUnits || [])) {
+    if (Number.isInteger(u.totalPriceMinor) && u.totalPriceMinor >= 100000) rawMinorValues.add(u.totalPriceMinor);
+    if (Number.isInteger(u.pricePerM2Minor) && u.pricePerM2Minor >= 10000) rawMinorValues.add(u.pricePerM2Minor);
+  }
+  const maxUnitPriceMajor = commercialContext?.summary?.maxPriceMinor
+    ? commercialContext.summary.maxPriceMinor / 100
+    : null;
+
+  const mentionedAmounts = extractMonetaryValues(fullText);
+  for (const item of mentionedAmounts) {
+    if (rawMinorValues.has(Math.round(item.value))) {
+      blockingIssues.push({
+        code: 'MARKETING_AI_AMOUNT_DISTORTION',
+        category: 'AMOUNT_DISTORTION_100X',
+        message: `Обнаружено 100-кратное искажение денежной суммы («${item.raw}» совпадает с необработанным значением в minor units).`,
+      });
+      break;
+    }
+    if (maxUnitPriceMajor && item.value > maxUnitPriceMajor * 1.5) {
+      blockingIssues.push({
+        code: 'MARKETING_AI_AMOUNT_DISTORTION',
+        category: 'AMOUNT_OUT_OF_RANGE',
+        message: `Указанная сумма «${item.raw}» превышает максимальную подтверждённую стоимость квартиры (${maxUnitPriceMajor.toFixed(2)} ${projectCurrency}).`,
+      });
+      break;
+    }
+  }
+
+  // 5. Unconfirmed discounts check
+  const hasVerifiedDiscounts = Boolean(commercialContext?.summary?.hasVerifiedDiscounts);
+  const copyAndOfferText = [
+    ...(strategy?.adCopies || []).map(c => `${c.headline} ${c.primaryText} ${c.description}`),
+    ...(strategy?.videoScripts || []).map(v => `${v.hook} ${v.body} ${v.offerCallout}`),
+    ...(strategy?.creativeConcepts || []).map(c => `${c.title} ${c.angle}`),
   ].join(' ');
 
-  if (PROHIBITED_GUARANTEE_RX.test(copyText)) {
-    throw new MarketingApiError('Ответ ИИ отклонён: обнаружены запрещённые финансовые гарантии доходности', {
-      code: 'MARKETING_AI_TRUTH_VIOLATION',
-      statusCode: 502,
+  if (!hasVerifiedDiscounts && DISCOUNT_CLAIM_RX.test(copyAndOfferText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_HALLUCINATED_DISCOUNT',
+      category: 'DISCOUNT',
+      message: 'Ответ ИИ отклонён: модель упомянула неподтверждённую скидку, отсутствующую в CRM.',
     });
   }
 
-  if (!commercialContext.summary?.hasVerifiedDiscounts && DISCOUNT_CLAIM_RX.test(copyText)) {
-    throw new MarketingApiError('Ответ ИИ отклонён: модель упомянула неподтверждённую скидку, отсутствующую в CRM', {
-      code: 'MARKETING_AI_HALLUCINATED_DISCOUNT',
-      statusCode: 502,
+  // 6. Unconfirmed interest-free installment check
+  if (!normalized.installmentTerms?.isInterestFreeVerified && INTEREST_FREE_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNCONFIRMED_INTEREST_FREE',
+      category: 'INTEREST_FREE',
+      message: 'Обнаружено неподтверждённое обещание беспроцентной рассрочки («без процентов» / «бидуни фоиз»), не подтверждённое в CRM.',
     });
   }
+
+  // 7. Invented apartment numbers check
+  const allowedUnitNumbers = new Set(
+    (commercialContext?.selectedUnits || []).map(u => String(u.unitNumber || '').toUpperCase()),
+  );
+  if (allowedUnitNumbers.size > 0) {
+    let unitMatch;
+    const rx = new RegExp(UNIT_NUMBER_RX.source, 'g');
+    const inventedUnits = new Set();
+    while ((unitMatch = rx.exec(fullText)) !== null) {
+      const candidate = unitMatch[1].toUpperCase();
+      if (!allowedUnitNumbers.has(candidate)) {
+        inventedUnits.add(candidate);
+      }
+    }
+    if (inventedUnits.size > 0) {
+      blockingIssues.push({
+        code: 'MARKETING_AI_INVENTED_UNIT',
+        category: 'UNIT_NUMBER',
+        message: `Обнаружены выдуманные или невыбранные номера квартир: ${[...inventedUnits].join(', ')}.`,
+      });
+    }
+  }
+
+  // 8. Tajik terminology distortions check (regression guard from M03.2)
+  const detectedTajikDistortions = [];
+  for (const dist of (TAJIK_GLOSSARY.forbiddenDistortions || [])) {
+    const distRx = new RegExp(dist.pattern, 'i');
+    if (distRx.test(fullText)) {
+      detectedTajikDistortions.push(dist);
+      blockingIssues.push({
+        code: 'MARKETING_AI_TAJIK_DISTORTION',
+        category: 'TAJIK_LANGUAGE',
+        message: `Обнаружена недопустимая таджикская формулировка «${dist.badExample}» (использовать: «${dist.correctTerm}»). ${dist.reason}`,
+      });
+    }
+  }
+
+  // 9. Bilingual RU vs TG financial consistency check
+  const requestedLangs = request?.languages || ['ru', 'tg'];
+  if (requestedLangs.includes('ru') && requestedLangs.includes('tg')) {
+    const ruText = collectLanguageText(strategy, 'ru');
+    const tgText = collectLanguageText(strategy, 'tg');
+
+    // Currency mismatch between RU and TG
+    if (USD_CURRENCY_RX.test(ruText) && FOREIGN_CURRENCY_FOR_USD_RX.test(tgText)) {
+      blockingIssues.push({
+        code: 'MARKETING_AI_BILINGUAL_MISMATCH',
+        category: 'BILINGUAL_CONSISTENCY',
+        message: 'Расхождение валют между русской (USD) и таджикской (TJS/сомони) версиями объявлений.',
+      });
+    }
+
+    // Installment months consistency
+    const ruMonths = extractInstallmentMonths(ruText);
+    const tgMonths = extractInstallmentMonths(tgText);
+    if (ruMonths.size > 0 && tgMonths.size > 0) {
+      const ruList = [...ruMonths].sort((a, b) => a - b).join(',');
+      const tgList = [...tgMonths].sort((a, b) => a - b).join(',');
+      if (ruList !== tgList) {
+        blockingIssues.push({
+          code: 'MARKETING_AI_BILINGUAL_MISMATCH',
+          category: 'BILINGUAL_CONSISTENCY',
+          message: `Расхождение срока рассрочки между RU (${ruList} мес.) и TG (${tgList} моҳ).`,
+        });
+      }
+    }
+
+    // Down payment % consistency
+    const ruPcts = extractPercentages(ruText);
+    const tgPcts = extractPercentages(tgText);
+    if (ruPcts.size > 0 && tgPcts.size > 0) {
+      const ruPctList = [...ruPcts].sort((a, b) => a - b).join(',');
+      const tgPctList = [...tgPcts].sort((a, b) => a - b).join(',');
+      if (ruPctList !== tgPctList) {
+        blockingIssues.push({
+          code: 'MARKETING_AI_BILINGUAL_MISMATCH',
+          category: 'BILINGUAL_CONSISTENCY',
+          message: `Расхождение процентов первоначального взноса между RU (${ruPctList}%) и TG (${tgPctList}%).`,
+        });
+      }
+    }
+
+    // Monetary values consistency when both RU and TG cite explicit amounts
+    const ruVals = [...new Set(extractMonetaryValues(ruText).map(v => Math.round(v.value)))].sort((a, b) => a - b);
+    const tgVals = [...new Set(extractMonetaryValues(tgText).map(v => Math.round(v.value)))].sort((a, b) => a - b);
+    if (ruVals.length > 0 && tgVals.length > 0 && ruVals.join(',') !== tgVals.join(',')) {
+      blockingIssues.push({
+        code: 'MARKETING_AI_BILINGUAL_MISMATCH',
+        category: 'BILINGUAL_CONSISTENCY',
+        message: `Расхождение денежных сумм между русской (${ruVals.join(', ')}) и таджикской (${tgVals.join(', ')}) версиями.`,
+      });
+    }
+  }
+
+  // 10. Non-discriminatory Meta targeting separation check (M03.3 §5)
+  const audienceText = strategy?.audienceSettings
+    ? `${strategy.audienceSettings.ageRange || ''} ${strategy.audienceSettings.gender || ''} ${(strategy.audienceSettings.interests || []).join(' ')} ${(strategy.audienceSettings.exclusions || []).join(' ')}`
+    : '';
+  if (DISCRIMINATORY_TARGETING_RX.test(audienceText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_DISCRIMINATORY_TARGETING',
+      category: 'AD_POLICY',
+      message: 'Настройки аудитории Meta содержат дискриминационные критерии. Описание потребностей покупателей должно быть отделено от параметров таргетинга.',
+    });
+  }
+
+  // 11. TOZON Media-planning & small-budget validation
+  const budgetStrategyReport = validateBudgetStrategy(strategy, { request, metaStatsSummary });
+  for (const bi of budgetStrategyReport.issues) {
+    blockingIssues.push({
+      code: bi.code,
+      category: 'MEDIA_PLANNING',
+      message: bi.message,
+    });
+  }
+  for (const bw of budgetStrategyReport.warnings) {
+    warnings.push({
+      code: bw.code,
+      category: 'MEDIA_PLANNING',
+      message: bw.message,
+    });
+  }
+
+  return {
+    validatorVersion: VALIDATOR_VERSION,
+    glossaryVersion: TAJIK_GLOSSARY_VERSION,
+    budgetValidatorVersion: budgetStrategyReport.validatorVersion,
+    checkedAt: new Date().toISOString(),
+    passed: blockingIssues.length === 0,
+    blockingIssues,
+    warnings,
+    tajikGlossaryChecked: requestedLangs.includes('tg'),
+    tajikHumanReviewRequired: requestedLangs.includes('tg'),
+    tajikDistortionsCount: detectedTajikDistortions.length,
+    budgetStrategyReport,
+  };
+}
+
+/**
+ * Post-generation commercial truthfulness verifier & deterministic math enforcer (M03.1 §5 + M03.3 §2-§5).
+ * 1. Substitutes any verified `{{FACT_ID}}` tokens with exact server-formatted values.
+ * 2. Deterministically recalculates all budgets, mediaPlan rows, budgetAllocation amounts,
+ *    and forecast scenarios on the backend (never trusting LLM arithmetic).
+ * 3. Runs full `auditStrategyCommercialTruth` and blocks invalid commercial claims.
+ */
+export function verifyAndEnforceStrategyTruth(
+  rawStrategy,
+  { request, commercialContext, metaStatsSummary = null, throwOnHardViolation = true } = {},
+) {
+  const { factMap } = normalizeCommercialContextForAi(commercialContext, request);
+  const strategy = deepSubstituteFacts(rawStrategy, factMap);
 
   // Deterministic budget recalculation in integer minor units
   const durationDays = request.durationDays;
@@ -57,14 +421,19 @@ export function verifyAndEnforceStrategyTruth(strategy, { request, commercialCon
     ? request.budgetAmountMinor * durationDays
     : request.budgetAmountMinor;
 
+  const isSmallTestBudget = totalBudgetMinor <= 10000 && durationDays <= 7;
+
   // Normalize budgetAllocation shares to sum strictly to 100% and amountMinor to totalBudgetMinor
-  const rawAlloc = Array.isArray(strategy.budgetAllocation) && strategy.budgetAllocation.length >= 2
+  const rawAlloc = Array.isArray(strategy.budgetAllocation) && strategy.budgetAllocation.length >= 1
     ? strategy.budgetAllocation
-    : [
-      { bucket: 'Тест креативов', sharePct: 40, rationale: 'Определение лучшей связки' },
-      { bucket: 'Основной трафик', sharePct: 45, rationale: 'Сбор заявок' },
-      { bucket: 'Ретаргетинг', sharePct: 15, rationale: 'Возврат аудитории' },
-    ];
+    : (isSmallTestBudget
+      ? [{ bucket: 'Единая тестовая группа объявлений (100% медиабюджет)', sharePct: 100, rationale: 'Концентрация тестового бюджета ≤ $100 на 1 AdSet с 2–3 креативами' }]
+      : [
+        { bucket: 'Тест креативов', sharePct: 40, rationale: 'Определение лучшей связки' },
+        { bucket: 'Основной трафик', sharePct: 45, rationale: 'Сбор заявок' },
+        { bucket: 'Ретаргетинг', sharePct: 15, rationale: 'Возврат аудитории' },
+      ]);
+
   const rawSum = rawAlloc.reduce((s, b) => s + Math.max(1, Number(b.sharePct || 0)), 0);
   let remainingPct = 100;
   let remainingMinor = totalBudgetMinor;
@@ -112,7 +481,7 @@ export function verifyAndEnforceStrategyTruth(strategy, { request, commercialCon
     optimistic: computeDeterministicScenario('Оптимистичный (гипотеза)', totalBudgetMinor, 320, 2.0, 11.0, 'CPM $3.20, Link CTR 2.0%, CR формы 11.0%'),
   };
 
-  return {
+  const enforcedStrategy = {
     ...strategy,
     productAnalysis: {
       ...strategy.productAnalysis,
@@ -128,5 +497,25 @@ export function verifyAndEnforceStrategyTruth(strategy, { request, commercialCon
     },
     budgetAllocation,
     forecastScenarios,
+  };
+
+  const verificationReport = auditStrategyCommercialTruth(enforcedStrategy, {
+    request,
+    commercialContext,
+    metaStatsSummary,
+  });
+
+  if (throwOnHardViolation && !verificationReport.passed) {
+    const primary = verificationReport.blockingIssues[0];
+    throw new MarketingApiError(primary.message, {
+      code: primary.code,
+      statusCode: 502,
+      details: { blockingIssues: verificationReport.blockingIssues },
+    });
+  }
+
+  return {
+    ...enforcedStrategy,
+    verificationReport,
   };
 }

@@ -124,7 +124,7 @@ export const MarketingStrategyOutputSchema = z.object({
     sharePct: z.number().int().min(1).max(100),
     amountMinor: z.number().int().nonnegative(),
     rationale: z.string(),
-  })).min(2),
+  })).min(1),
 
   // 8. At least 3 creative concepts
   creativeConcepts: z.array(z.object({

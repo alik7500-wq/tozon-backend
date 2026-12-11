@@ -17,14 +17,20 @@ import {
   STRATEGY_STATUSES,
   StrategyRequestSchema,
 } from './strategy.schema.js';
-import { MockAIProvider } from './mockAiProvider.js';
+import { MockAIProvider, PROMPT_VERSION } from './mockAiProvider.js';
 import { OpenAIProvider } from './openAiProvider.js';
 import { resolveAiMarketingConfig } from './aiConfig.js';
 import {
   AiCostControlService,
   computeRequestHash,
 } from './costControl.service.js';
-import { verifyAndEnforceStrategyTruth } from './commercialTruth.verifier.js';
+import {
+  TAJIK_GLOSSARY_VERSION,
+  VALIDATOR_VERSION,
+  verifyAndEnforceStrategyTruth,
+} from './commercialTruth.verifier.js';
+import { NORMALIZER_VERSION } from './commercialDataNormalizer.js';
+import { BUDGET_VALIDATOR_VERSION } from './budgetStrategy.validator.js';
 import { buildStrategyMediaPlanExcelBuffer } from './strategyExcel.service.js';
 
 export function createAiProvider(config = resolveAiMarketingConfig()) {
@@ -91,6 +97,11 @@ export class AiTargetingStrategyService {
       liveStatus: liveReady ? 'AI_LIVE_READY' : 'AI_LIVE_BLOCKED',
       storeDisabled: true, // store: false enforced on OpenAI Responses API
       maxOutputTokens: this._aiConfig.maxOutputTokens,
+      promptVersion: PROMPT_VERSION,
+      glossaryVersion: TAJIK_GLOSSARY_VERSION,
+      validatorVersion: VALIDATOR_VERSION,
+      normalizerVersion: NORMALIZER_VERSION,
+      budgetValidatorVersion: BUDGET_VALIDATOR_VERSION,
       canManageConfig: ['ADMIN', 'DIRECTOR'].includes(user?.role),
       usage,
     };
@@ -210,10 +221,12 @@ export class AiTargetingStrategyService {
       }
 
       // Post-generation commercial truthfulness & deterministic server-side math enforcement
-      const verifiedStrategy = verifyAndEnforceStrategyTruth(validatedOutput.data, {
+      const verifiedWithReport = verifyAndEnforceStrategyTruth(validatedOutput.data, {
         request: cleanRequest,
         commercialContext,
+        metaStatsSummary,
       });
+      const { verificationReport, ...verifiedStrategy } = verifiedWithReport;
 
       const usage = aiResult.usage || { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0 };
       await this._costControl.settle(reservation.id, {
@@ -236,6 +249,13 @@ export class AiTargetingStrategyService {
         isMockAi: isMock,
         aiProvider: this._ai.getProviderId(),
         aiModel: activeModel,
+        promptVersion: verifiedStrategy.promptVersion || PROMPT_VERSION,
+        glossaryVersion: TAJIK_GLOSSARY_VERSION,
+        validatorVersion: VALIDATOR_VERSION,
+        normalizerVersion: NORMALIZER_VERSION,
+        commercialDataSource: commercialContext.source || 'CRM_SANDBOX_READ_ONLY',
+        verificationReport,
+        budgetStrategyReport: verificationReport?.budgetStrategyReport || null,
         tokenUsage: usage,
         inputParams: cleanRequest,
         commercialSnapshot: {
@@ -312,6 +332,17 @@ export class AiTargetingStrategyService {
       : MARKETING_PERMISSIONS.STRATEGY_EDIT;
     this._assertAccess(user, rec.projectId, requiredPerm);
 
+    if (status === 'APPROVED' && rec.verificationReport && rec.verificationReport.passed === false) {
+      throw new MarketingApiError(
+        'Утверждение стратегии заблокировано: обнаружены неподтверждённые коммерческие утверждения или ошибки валидации.',
+        {
+          code: 'MARKETING_STRATEGY_VERIFICATION_FAILED',
+          statusCode: 422,
+          details: { blockingIssues: rec.verificationReport.blockingIssues || [] },
+        },
+      );
+    }
+
     const now = new Date().toISOString();
     rec.status = status;
     rec.version += 1;
@@ -331,6 +362,16 @@ export class AiTargetingStrategyService {
   async exportMediaPlanExcel(user, id) {
     const rec = this.getStrategyById(user, id);
     this._assertAccess(user, rec.projectId, MARKETING_PERMISSIONS.STRATEGY_EXPORT);
+    if (rec.verificationReport && rec.verificationReport.passed === false) {
+      throw new MarketingApiError(
+        'Экспорт стратегии заблокирован: обнаружены неподтверждённые коммерческие утверждения или ошибки валидации.',
+        {
+          code: 'MARKETING_STRATEGY_VERIFICATION_FAILED',
+          statusCode: 422,
+          details: { blockingIssues: rec.verificationReport.blockingIssues || [] },
+        },
+      );
+    }
     const buffer = await buildStrategyMediaPlanExcelBuffer(rec);
     const filename = `tozon-ai-mediaplan-${rec.id.slice(0, 8)}-v${rec.version}.xlsx`;
     return { buffer, filename };
