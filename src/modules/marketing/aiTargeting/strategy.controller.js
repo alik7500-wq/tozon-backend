@@ -16,6 +16,25 @@ function handleError(err, res) {
 
 export function createStrategyController(service = new AiTargetingStrategyService()) {
   return {
+    getAiStatus: async (req, res) => {
+      try {
+        const projectId = Number(req.query?.project_id || 3);
+        const data = await service.getAiStatus(req.user, projectId);
+        return res.status(200).json({ success: true, data });
+      } catch (err) {
+        return handleError(err, res);
+      }
+    },
+
+    updateAiConfig: async (req, res) => {
+      try {
+        const data = await service.updateAiConfig(req.user, req.body || {});
+        return res.status(200).json({ success: true, data });
+      } catch (err) {
+        return handleError(err, res);
+      }
+    },
+
     getCatalog: (req, res) => {
       try {
         const projectId = Number(req.query?.project_id || 3);

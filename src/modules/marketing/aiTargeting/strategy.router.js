@@ -6,6 +6,8 @@ export function createStrategyRouter({ service = null } = {}) {
   const router = express.Router();
   const controller = createStrategyController(service || new AiTargetingStrategyService());
 
+  router.get('/ai-status', controller.getAiStatus);
+  router.patch('/ai-config', controller.updateAiConfig);
   router.get('/catalog', controller.getCatalog);
   router.get('/', controller.listStrategies);
   router.post('/generate', controller.generateStrategy);

@@ -18,15 +18,24 @@ import {
   StrategyRequestSchema,
 } from './strategy.schema.js';
 import { MockAIProvider } from './mockAiProvider.js';
-import { OpenAIProviderStub } from './openAiProvider.stub.js';
+import { OpenAIProvider } from './openAiProvider.js';
+import { resolveAiMarketingConfig } from './aiConfig.js';
+import {
+  AiCostControlService,
+  computeRequestHash,
+} from './costControl.service.js';
+import { verifyAndEnforceStrategyTruth } from './commercialTruth.verifier.js';
 import { buildStrategyMediaPlanExcelBuffer } from './strategyExcel.service.js';
 
-export function createAiProvider(env = process.env) {
-  const mode = String(env.MARKETING_AI_PROVIDER || 'mock').trim().toLowerCase();
-  if (mode === 'openai') {
-    return new OpenAIProviderStub({
-      liveEnabled: env.OPENAI_MARKETING_LIVE_ENABLED === 'true',
-      apiKey: env.OPENAI_API_KEY || '',
+export function createAiProvider(config = resolveAiMarketingConfig()) {
+  if (config.provider === 'openai') {
+    return new OpenAIProvider({
+      liveEnabled: config.liveEnabled,
+      apiKey: config.apiKey,
+      model: config.model,
+      maxOutputTokens: config.maxOutputTokens,
+      maxInputChars: config.maxInputChars,
+      timeoutMs: config.timeoutMs,
     });
   }
   return new MockAIProvider();
@@ -35,13 +44,17 @@ export function createAiProvider(env = process.env) {
 export class AiTargetingStrategyService {
   constructor({
     crmContextProvider = new SandboxCrmContextProvider(),
-    aiProvider = createAiProvider(),
+    aiProvider = null,
+    aiConfig = null,
+    costControlService = null,
     marketingService = null,
   } = {}) {
     this._crm = crmContextProvider;
-    this._ai = aiProvider;
+    this._aiConfig = aiConfig || resolveAiMarketingConfig();
+    this._ai = aiProvider || createAiProvider(this._aiConfig);
+    this._costControl = costControlService || new AiCostControlService(this._aiConfig);
     this._marketingService = marketingService;
-    this._store = new Map(); // Sandbox in-memory strategy store (zero Production DB writes!)
+    this._store = new Map();
   }
 
   _assertAccess(user, projectId, permissionKey) {
@@ -51,6 +64,46 @@ export class AiTargetingStrategyService {
         statusCode: 403,
       });
     }
+  }
+
+  _assertAdminConfigAccess(user) {
+    if (!user || !user.is_active || !['ADMIN', 'DIRECTOR'].includes(user.role)) {
+      throw new MarketingPermissionError('Управление настройками AI провайдера доступно только администратору или руководителю', {
+        code: 'MARKETING_AI_CONFIG_FORBIDDEN',
+        statusCode: 403,
+      });
+    }
+  }
+
+  async getAiStatus(user, projectId = 3) {
+    this._assertAccess(user, projectId, MARKETING_PERMISSIONS.STRATEGY_VIEW);
+    const usage = await this._costControl.getSummary();
+    const isMock = this._ai.isMock();
+    const liveReady = this._aiConfig.liveEnabled && this._aiConfig.hasApiKey;
+
+    return {
+      providerId: this._ai.getProviderId(),
+      mode: isMock ? 'mock' : 'live',
+      model: isMock ? 'mock-deterministic-v1' : (typeof this._ai.getModel === 'function' ? this._ai.getModel() : this._aiConfig.model),
+      configuredOpenAiModel: this._aiConfig.model,
+      liveEnabled: this._aiConfig.liveEnabled,
+      liveReady,
+      liveStatus: liveReady ? 'AI_LIVE_READY' : 'AI_LIVE_BLOCKED',
+      storeDisabled: true, // store: false enforced on OpenAI Responses API
+      maxOutputTokens: this._aiConfig.maxOutputTokens,
+      canManageConfig: ['ADMIN', 'DIRECTOR'].includes(user?.role),
+      usage,
+    };
+  }
+
+  async updateAiConfig(user, { dailyLimit, monthlyBudgetUsd, testBudgetUsd } = {}) {
+    this._assertAdminConfigAccess(user);
+    this._costControl.updateLimits({ dailyLimit, monthlyBudgetUsd, testBudgetUsd });
+    if (dailyLimit !== undefined) this._aiConfig.dailyLimit = Math.max(1, Math.min(100, Number(dailyLimit)));
+    if (monthlyBudgetUsd !== undefined) this._aiConfig.monthlyBudgetUsd = Math.max(1, Number(monthlyBudgetUsd));
+    if (testBudgetUsd !== undefined) this._aiConfig.testBudgetUsd = Math.max(0.5, Number(testBudgetUsd));
+    this._aiConfig.activeBudgetCapUsd = Math.min(this._aiConfig.testBudgetUsd, this._aiConfig.monthlyBudgetUsd);
+    return this.getAiStatus(user, 3);
   }
 
   getCatalog(user, projectId = 3) {
@@ -70,7 +123,6 @@ export class AiTargetingStrategyService {
     const input = parsedInput.data;
     this._assertAccess(user, input.projectId, MARKETING_PERMISSIONS.STRATEGY_CREATE);
 
-    // Prompt injection & PII guard on all free-text fields
     const sanitizedOffer = sanitizeAndGuardPromptInput(input.offer, { fieldName: 'offer', maxLength: 500 });
     const sanitizedGeo = sanitizeAndGuardPromptInput(input.geography, { fieldName: 'geography', maxLength: 200 });
     const sanitizedWishes = sanitizeAndGuardPromptInput(input.managerWishes || '', { fieldName: 'managerWishes', maxLength: 800 });
@@ -82,7 +134,6 @@ export class AiTargetingStrategyService {
       managerWishes: sanitizedWishes,
     };
 
-    // Resolve verified CRM commercial context (checks unit ownership to project!)
     const commercialContext = this._crm.resolveCommercialContext({
       projectId: cleanRequest.projectId,
       unitSelectionMode: cleanRequest.unitSelectionMode,
@@ -96,7 +147,6 @@ export class AiTargetingStrategyService {
       );
     }
 
-    // Evaluate Meta Housing Policy & commercial truthfulness
     const policyReport = evaluateMarketingPolicy({
       countries: cleanRequest.countries,
       geographyText: cleanRequest.geography,
@@ -113,7 +163,6 @@ export class AiTargetingStrategyService {
       );
     }
 
-    // Optional read-only Meta stats summary (never writes to Meta!)
     let metaStatsSummary = null;
     if (this._marketingService) {
       try {
@@ -124,71 +173,100 @@ export class AiTargetingStrategyService {
       }
     }
 
-    // Call AI Provider with bounded retry for transient errors
-    const maxRetries = Number(this._ai.maxRetries ?? 1);
-    let aiResult = null;
-    let lastErr = null;
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        aiResult = await this._ai.generateStrategy({
-          request: cleanRequest,
-          commercialContext,
-          policyReport,
-          metaStatsSummary,
-        });
-        break;
-      } catch (err) {
-        lastErr = err;
-        if (!(err instanceof MarketingApiError) || !err.retryable || attempt >= maxRetries) {
-          throw err;
-        }
-      }
-    }
-    if (!aiResult) throw lastErr;
-
-    // Strict server-side JSON Schema validation of AI output
-    const validatedOutput = MarketingStrategyOutputSchema.safeParse(aiResult.raw);
-    if (!validatedOutput.success) {
-      throw new MarketingApiError('AI провайдер вернул ответ, не соответствующий JSON Schema рекламной стратегии', {
-        code: 'MARKETING_AI_SCHEMA_INVALID',
-        statusCode: 502,
-      });
-    }
-
-    const now = new Date().toISOString();
-    const id = randomUUID();
-    const record = {
-      id,
+    // Reserve budget & guard concurrent duplicate requests BEFORE invoking AI provider
+    const isMock = this._ai.isMock();
+    const activeModel = isMock ? 'mock-deterministic-v1' : (typeof this._ai.getModel === 'function' ? this._ai.getModel() : this._aiConfig.model);
+    const requestHash = computeRequestHash({
       projectId: cleanRequest.projectId,
-      projectName: commercialContext.project.name,
-      title: `${commercialContext.project.name} · ${cleanRequest.geography} · $${(cleanRequest.budgetAmountMinor / 100).toFixed(0)}/${cleanRequest.budgetType === 'DAILY' ? 'день' : 'всего'} (${cleanRequest.durationDays} дн.)`,
-      status: 'GENERATED',
-      version: 1,
-      isMockAi: this._ai.isMock(),
-      aiProvider: this._ai.getProviderId(),
-      tokenUsage: aiResult.usage || { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0 },
-      inputParams: cleanRequest,
-      commercialSnapshot: {
-        unitsCount: commercialContext.summary.unitsCount,
-        minPriceMinor: commercialContext.summary.minPriceMinor,
-        maxPriceMinor: commercialContext.summary.maxPriceMinor,
-        hasVerifiedDiscounts: commercialContext.summary.hasVerifiedDiscounts,
-      },
-      policyReport,
-      strategy: validatedOutput.data,
-      managerNotes: '',
-      createdByUserId: user.id,
-      createdByName: user.name || `User #${user.id}`,
-      createdAt: now,
-      updatedAt: now,
-      approvedByUserId: null,
-      approvedByName: null,
-      approvedAt: null,
-      rejectionReason: null,
-    };
+      request: cleanRequest,
+      commercialSnapshot: commercialContext.summary,
+    });
 
-    this._store.set(id, record);
-    return record;
+    const reservation = await this._costControl.reserve({
+      userId: user.id,
+      projectId: cleanRequest.projectId,
+      provider: this._ai.getProviderId(),
+      model: activeModel,
+      isMock,
+      requestHash,
+    });
+
+    let aiResult = null;
+    try {
+      // Provider owns its own bounded retry loop (prevents multiplicative retries).
+      aiResult = await this._ai.generateStrategy({
+        request: cleanRequest,
+        commercialContext,
+        policyReport,
+        metaStatsSummary,
+      });
+
+      const validatedOutput = MarketingStrategyOutputSchema.safeParse(aiResult.raw);
+      if (!validatedOutput.success) {
+        throw new MarketingApiError('AI провайдер вернул ответ, не соответствующий JSON Schema рекламной стратегии', {
+          code: 'MARKETING_AI_SCHEMA_INVALID',
+          statusCode: 502,
+        });
+      }
+
+      // Post-generation commercial truthfulness & deterministic server-side math enforcement
+      const verifiedStrategy = verifyAndEnforceStrategyTruth(validatedOutput.data, {
+        request: cleanRequest,
+        commercialContext,
+      });
+
+      const usage = aiResult.usage || { promptTokens: 0, completionTokens: 0, estimatedCostUsd: 0 };
+      await this._costControl.settle(reservation.id, {
+        success: true,
+        inputTokens: usage.promptTokens || 0,
+        outputTokens: usage.completionTokens || 0,
+        actualCostUsd: isMock ? 0 : (usage.estimatedCostUsd || 0),
+        requestHash,
+      });
+
+      const now = new Date().toISOString();
+      const id = randomUUID();
+      const record = {
+        id,
+        projectId: cleanRequest.projectId,
+        projectName: commercialContext.project.name,
+        title: `${commercialContext.project.name} · ${cleanRequest.geography} · $${(cleanRequest.budgetAmountMinor / 100).toFixed(0)}/${cleanRequest.budgetType === 'DAILY' ? 'день' : 'всего'} (${cleanRequest.durationDays} дн.)`,
+        status: 'GENERATED',
+        version: 1,
+        isMockAi: isMock,
+        aiProvider: this._ai.getProviderId(),
+        aiModel: activeModel,
+        tokenUsage: usage,
+        inputParams: cleanRequest,
+        commercialSnapshot: {
+          unitsCount: commercialContext.summary.unitsCount,
+          minPriceMinor: commercialContext.summary.minPriceMinor,
+          maxPriceMinor: commercialContext.summary.maxPriceMinor,
+          hasVerifiedDiscounts: commercialContext.summary.hasVerifiedDiscounts,
+        },
+        policyReport,
+        strategy: verifiedStrategy,
+        managerNotes: '',
+        createdByUserId: user.id,
+        createdByName: user.name || `User #${user.id}`,
+        createdAt: now,
+        updatedAt: now,
+        approvedByUserId: null,
+        approvedByName: null,
+        approvedAt: null,
+        rejectionReason: null,
+      };
+
+      this._store.set(id, record);
+      return record;
+    } catch (err) {
+      await this._costControl.settle(reservation.id, {
+        success: false,
+        errorCode: err?.code || 'MARKETING_AI_FAILED',
+        requestHash,
+      });
+      throw err;
+    }
   }
 
   listStrategies(user, { projectId = 3 } = {}) {
@@ -222,10 +300,6 @@ export class AiTargetingStrategyService {
     return rec;
   }
 
-  /**
-   * Transitions workflow status (DRAFT/GENERATED/REVIEW_REQUIRED/APPROVED/REJECTED/ARCHIVED).
-   * IMPORTANT: Approving a strategy NEVER creates or launches a campaign in Meta Ads!
-   */
   transitionStatus(user, id, { status, reason = '' } = {}) {
     if (!STRATEGY_STATUSES.includes(status)) {
       throw new MarketingApiError(`Недопустимый статус стратегии: ${status}`, { code: 'MARKETING_INVALID_STATUS', statusCode: 400 });
