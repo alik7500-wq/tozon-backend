@@ -10,6 +10,11 @@ export const MARKETING_PERMISSIONS = Object.freeze({
   STRATEGY_EDIT: 'marketing.strategy.edit',
   STRATEGY_APPROVE: 'marketing.strategy.approve',
   STRATEGY_EXPORT: 'marketing.strategy.export',
+  LEADS_VIEW: 'marketing.leads.view',
+  LEADS_MANAGE: 'marketing.leads.manage',
+  ATTRIBUTION_VIEW: 'marketing.attribution.view',
+  ATTRIBUTION_MANAGE: 'marketing.attribution.manage',
+  FINANCE_VIEW: 'marketing.finance.view',
 });
 
 const DEFAULT_MARKETING_VIEW_ROLES = new Set(['ADMIN', 'DIRECTOR', 'MARKETING_MANAGER']);
@@ -96,6 +101,28 @@ export function hasProjectMarketingAccess(user, projectId) {
   const allowed = getAllowedMarketingProjectIds(user);
   if (allowed === null) return true;
   return allowed.has(Number(projectId));
+}
+
+/**
+ * Evaluates M04 Lead Ads & Attribution permissions (fail-closed, no auto-grant to existing matrix users).
+ */
+export function hasLeadAdsPermission(user, permissionKey) {
+  if (!user || !user.is_active) return false;
+  const perms = Array.isArray(user.permissions) ? user.permissions : [];
+  if (isMatrixUser(user)) {
+    return perms.includes(permissionKey);
+  }
+  if (perms.includes('*') || perms.includes(permissionKey)) return true;
+  if (permissionKey === MARKETING_PERMISSIONS.LEADS_MANAGE || permissionKey === MARKETING_PERMISSIONS.ATTRIBUTION_MANAGE) {
+    return user.role === 'ADMIN';
+  }
+  if (permissionKey === MARKETING_PERMISSIONS.FINANCE_VIEW) {
+    return user.role === 'ADMIN' || user.role === 'DIRECTOR';
+  }
+  if (permissionKey === MARKETING_PERMISSIONS.LEADS_VIEW || permissionKey === MARKETING_PERMISSIONS.ATTRIBUTION_VIEW) {
+    return DEFAULT_MARKETING_VIEW_ROLES.has(user.role);
+  }
+  return false;
 }
 
 export function hasProjectStrategyAccess(user, projectId, permissionKey) {

@@ -1,0 +1,205 @@
+import { MarketingApiError } from '../errors/marketingErrors.js';
+import {
+  assertLiveLeadAdsAllowed,
+  maskEmail,
+  maskFullName,
+  maskPhone,
+  resolveLeadAdsConfig,
+} from './leadAds.config.js';
+
+function extractField(fieldData, names) {
+  const list = Array.isArray(fieldData) ? fieldData : [];
+  for (const name of names) {
+    const found = list.find(f => String(f?.name || '').toLowerCase() === name);
+    if (found && Array.isArray(found.values) && found.values[0]) {
+      return String(found.values[0]).trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Asynchronous Lead Ingest Queue Worker (M04.1 §6–§7).
+ * - Atomically claims jobs via FOR UPDATE SKIP LOCKED (safe for parallel workers).
+ * - Recovers stuck PROCESSING leases.
+ * - Enriches missing ad/campaign metadata via provider.getAdMetadata().
+ * - Records append-only mkt_lead_touchpoints with masked contact preview (NO real CRM leads in M04.1).
+ * - Routes exhausted/non-retryable errors to DEAD_LETTER with safe manual replay.
+ * - NEVER sends lead PII to OpenAI.
+ */
+export class LeadQueueWorkerService {
+  constructor({
+    queueRepo,
+    provider,
+    config = null,
+    workerId = 'lead-worker-1',
+    crmIntakeAdapter = null,
+  } = {}) {
+    if (!queueRepo) throw new Error('LeadQueueWorkerService requires queueRepo');
+    if (!provider) throw new Error('LeadQueueWorkerService requires provider');
+    this._repo = queueRepo;
+    this._provider = provider;
+    this._config = config || resolveLeadAdsConfig();
+    this._workerId = workerId;
+    this._crmIntakeAdapter = crmIntakeAdapter; // optional stub; M04.1 does not create real CRM leads
+  }
+
+  _assertExecutionAllowed() {
+    if (!this._config.workerEnabled) {
+      throw new MarketingApiError('Обработчик очереди рекламных лидов отключён (MARKETING_LEAD_ADS_WORKER_ENABLED=false)', {
+        code: 'MARKETING_LEAD_ADS_WORKER_DISABLED',
+        statusCode: 503,
+        retryable: false,
+      });
+    }
+    if (!this._provider.isMock()) {
+      assertLiveLeadAdsAllowed(this._config);
+    }
+  }
+
+  async recoverStuckJobs() {
+    this._assertExecutionAllowed();
+    return this._repo.recoverStuckJobs();
+  }
+
+  /**
+   * Claims and processes a single job atomically. Returns null if queue is empty.
+   */
+  async processNextJob() {
+    this._assertExecutionAllowed();
+    const job = await this._repo.claimNextJob({
+      workerId: this._workerId,
+      leaseSeconds: this._config.leaseSeconds,
+    });
+    if (!job) return null;
+
+    try {
+      const lead = await this._provider.getLeadById({
+        leadgenId: job.external_lead_id,
+        pageId: job.meta_page_id,
+      });
+
+      let campaignId = lead.campaignId || job.meta_campaign_id || null;
+      let adsetId = lead.adsetId || job.meta_adset_id || null;
+      const adId = lead.adId || job.meta_ad_id || null;
+
+      if ((!campaignId || !adsetId) && adId) {
+        const meta = await this._provider.getAdMetadata({ adId });
+        if (meta) {
+          campaignId = campaignId || meta.campaignId || null;
+          adsetId = adsetId || meta.adsetId || null;
+        }
+      }
+
+      const rawName = extractField(lead.fieldData, ['full_name', 'name']);
+      const rawPhone = extractField(lead.fieldData, ['phone_number', 'phone']);
+      const rawEmail = extractField(lead.fieldData, ['email']);
+      const maskedPreview = [
+        rawName ? maskFullName(rawName) : null,
+        rawPhone ? maskPhone(rawPhone) : null,
+        rawEmail ? maskEmail(rawEmail) : null,
+      ].filter(Boolean).join(' · ') || null;
+
+      const sourceCode = lead.platform === 'ig' ? 'INSTAGRAM_LEAD_ADS' : 'FACEBOOK_LEAD_ADS';
+
+      let crmLeadId = null;
+      let contactId = null;
+      if (this._crmIntakeAdapter && typeof this._crmIntakeAdapter.dryRunOrIntake === 'function') {
+        const intakeRes = await this._crmIntakeAdapter.dryRunOrIntake({
+          projectId: Number(job.project_id),
+          externalLeadId: job.external_lead_id,
+          sourceCode,
+          maskedPreview,
+        });
+        crmLeadId = intakeRes?.crmLeadId ?? null;
+        contactId = intakeRes?.contactId ?? null;
+      }
+
+      const touchpoint = await this._repo.recordTouchpoint({
+        projectId: Number(job.project_id),
+        crmLeadId,
+        contactId,
+        queueEventId: job.id,
+        externalSource: job.external_source,
+        externalLeadId: job.external_lead_id,
+        sourceCode,
+        medium: 'paid_social',
+        metaPageId: job.meta_page_id || lead.pageId || null,
+        metaAdAccountId: job.meta_ad_account_id || null,
+        campaignId,
+        adsetId,
+        adId,
+        formId: job.meta_form_id || lead.formId || null,
+        leadgenId: job.external_lead_id,
+        isFirstTouch: true,
+        maskedContactPreview: maskedPreview,
+        externalCreatedAt: lead.createdTime || null,
+      });
+
+      const completed = await this._repo.markCompleted(job.id, {
+        workerId: this._workerId,
+        metaCampaignId: campaignId,
+        metaAdsetId: adsetId,
+        metaAdId: adId,
+      });
+
+      return { outcome: 'COMPLETED', job: completed, touchpoint };
+    } catch (err) {
+      const retryable = err instanceof MarketingApiError ? Boolean(err.retryable) : true;
+      const errorCode = err?.code || 'LEAD_WORKER_ERROR';
+      const baseBackoff = 30 * (2 ** Math.max(0, Number(job.attempts || 1) - 1));
+      const backoffSeconds = err?.retryAfterSeconds
+        ? Math.max(Number(err.retryAfterSeconds), baseBackoff)
+        : Math.min(7200, baseBackoff);
+
+      const updated = await this._repo.markRetryOrDeadLetter(job.id, {
+        workerId: this._workerId,
+        errorCode,
+        errorMessage: err?.message || errorCode,
+        retryable,
+        backoffSeconds,
+        knownSecrets: [this._config.appSecret, this._config.verifyToken],
+      });
+
+      return {
+        outcome: updated?.status || 'DEAD_LETTER',
+        job: updated,
+        errorCode,
+      };
+    }
+  }
+
+  /**
+   * Safe manual replay of a DEAD_LETTER or QUARANTINED job after issue resolution.
+   */
+  async replayDeadLetter(eventId, { actorId }) {
+    const list = await this._repo.listQueue({ statuses: ['DEAD_LETTER', 'QUARANTINED'], limit: 200 });
+    const target = list.find(e => e.id === eventId);
+    if (!target) {
+      throw new MarketingApiError('Событие не найдено в DLQ / Карантине или уже завершено', {
+        code: 'MARKETING_DLQ_EVENT_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+
+    let bindingId = target.binding_id;
+    let projectId = target.project_id;
+    if (target.status === 'QUARANTINED' && target.meta_page_id) {
+      const resolved = await this._repo.resolveActiveBinding({
+        channelType: 'META_LEAD_ADS',
+        metaPageId: target.meta_page_id,
+        metaFormId: target.meta_form_id,
+      });
+      if (resolved.status !== 'MATCHED') {
+        throw new MarketingApiError('Невозможно повторить событие из карантина: активная однозначная привязка страницы к ЖК всё ещё отсутствует', {
+          code: 'MARKETING_BINDING_STILL_MISSING',
+          statusCode: 422,
+        });
+      }
+      bindingId = resolved.binding.id;
+      projectId = Number(resolved.binding.project_id);
+    }
+
+    return this._repo.replayEvent(eventId, { actorId, bindingId, projectId });
+  }
+}
