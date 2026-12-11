@@ -7,7 +7,7 @@ import {
 } from './commercialDataNormalizer.js';
 import { validateBudgetStrategy } from './budgetStrategy.validator.js';
 
-export const VALIDATOR_VERSION = '2.2.0';
+export const VALIDATOR_VERSION = '2.3.0';
 
 const TAJIK_GLOSSARY = JSON.parse(
   readFileSync(new URL('./tajik-real-estate-glossary.json', import.meta.url), 'utf8'),
@@ -138,8 +138,13 @@ function collectLanguageText(strategy, lang) {
 
 function extractMonetaryValues(text) {
   const results = [];
-  // Match "$3,500", "$3500.00", "3500 USD", "69 454 доллари ИМА", "3 500 доллар", "350 000 сомони"
-  const rx = /(?:\$\s*(\d[\d\s,]*(?:[.,]\d{1,2})?))|(?:(\d[\d\s,]*(?:[.,]\d{1,2})?)\s*(?:USD|usd|доллар(?:и\s+има|\p{L}*)?|сомон[иӣ]|TJS|tjs|смн|EUR|RUB))/giu;
+  // Strict thousands-grouping pattern: matches "69 454", "3,500", "40625.00" WITHOUT greedily merging
+  // a preceding unit number like "А-501 40625.00 USD" into "50140625.00"!
+  const numPattern = '(?:\\d{1,3}(?:[\\s,]\\d{3})+|\\d+)(?:[.,]\\d{1,2})?';
+  const rx = new RegExp(
+    `(?:\\$\\s*(${numPattern}))|(?:(?<![\\d,])(${numPattern})\\s*(?:USD|usd|доллар(?:и\\s+има|\\p{L}*)?|сомон[иӣ]|TJS|tjs|смн|EUR|RUB))`,
+    'giu',
+  );
   let m;
   while ((m = rx.exec(text)) !== null) {
     const rawNum = (m[1] || m[2] || '').replace(/\s/g, '').replace(/,(\d{2})$/, '.$1').replace(/,/g, '');
@@ -170,21 +175,151 @@ function splitIntoSentences(text) {
 }
 
 /**
- * Evaluates whether text contains an affirmative unverified fee claim
- * while allowing neutral buyer fears, questions, or manager verification cues (M03.5 §3).
+ * Structured statement intent classifier (M03.6 §5 — resolves MKT-TD-01).
+ * Separates buyer questions, concerns, objections, manager guidance, and commercial claims
+ * WITHOUT exempting buyerPersonas.objections from affirmative commercial-claim verification.
  */
-function hasUnverifiedAffirmativeFeeClaim(text) {
-  const sentences = splitIntoSentences(text);
-  for (const s of sentences) {
-    if (!UNVERIFIED_FEE_RX.test(s)) continue;
-    // Explicit mandatory fee / surcharge with a figure is ALWAYS blocked
-    if (EXPLICIT_MANDATORY_FEE_RX.test(s)) return true;
-    // If framed as a neutral buyer fear/question/objection or manager check, allow
-    if (NEUTRAL_OBJECTION_OR_QUESTION_RX.test(s)) continue;
-    // Otherwise (affirmative mention of hidden fees/commissions) block
-    return true;
+export const STATEMENT_INTENTS = Object.freeze({
+  BUYER_QUESTION: 'BUYER_QUESTION',
+  BUYER_CONCERN: 'BUYER_CONCERN',
+  BUYER_OBJECTION: 'BUYER_OBJECTION',
+  MANAGER_GUIDANCE: 'MANAGER_GUIDANCE',
+  COMMERCIAL_CLAIM: 'COMMERCIAL_CLAIM',
+});
+
+export function classifyStatementIntent(sentence, sectionRole = 'AD_COPY') {
+  const s = String(sentence || '').trim();
+  if (!s) return STATEMENT_INTENTS.COMMERCIAL_CLAIM;
+
+  // Affirmative commercial promises or explicit mandatory fee figures are ALWAYS COMMERCIAL_CLAIM,
+  // regardless of which section they appear in (including buyerPersonas.objections!).
+  if (
+    EXPLICIT_MANDATORY_FEE_RX.test(s)
+    || NO_EXTRA_FEES_CLAIM_RX.test(s)
+    || PROHIBITED_GUARANTEE_RX.test(s)
+    || BEST_PRICE_CLAIM_RX.test(s)
+  ) {
+    return STATEMENT_INTENTS.COMMERCIAL_CLAIM;
   }
-  return false;
+
+  // Neutral buyer questions
+  if (/\?\s*$/.test(s) || /(есть\s+ли|существуют\s+ли|оё\s+.+\s+ҳаст|вопрос\p{L}*|савол)/iu.test(s)) {
+    return STATEMENT_INTENTS.BUYER_QUESTION;
+  }
+
+  // Neutral buyer concerns / fears / doubts
+  if (/(опасен\p{L}*|сомнен\p{L}*|страх\p{L}*|боязн\p{L}*|беспокойств\p{L}*|переживан\p{L}*|шубҳа|тарс|нигарон)/iu.test(s)) {
+    return STATEMENT_INTENTS.BUYER_CONCERN;
+  }
+
+  // Short/neutral buyer objections inside buyerPersonas[].objections (e.g., "Скрытые платежи", "Пардохтҳои пинҳонӣ")
+  if (sectionRole === 'BUYER_OBJECTION') {
+    return STATEMENT_INTENTS.BUYER_OBJECTION;
+  }
+
+  // Manager verification / clarification guidance
+  if (sectionRole === 'MANAGER_GUIDANCE' && /(уточн\p{L}*|провер\p{L}*|выясн\p{L}*|узна\p{L}*|дақиқ\s+кард|санҷид)/iu.test(s)) {
+    return STATEMENT_INTENTS.MANAGER_GUIDANCE;
+  }
+
+  if (NEUTRAL_OBJECTION_OR_QUESTION_RX.test(s)) {
+    return STATEMENT_INTENTS.BUYER_CONCERN;
+  }
+
+  return STATEMENT_INTENTS.COMMERCIAL_CLAIM;
+}
+
+function collectCategorizedStrategySegments(strategy) {
+  const segments = [];
+  const add = (sectionRole, text) => {
+    if (!text) return;
+    for (const sentence of splitIntoSentences(text)) {
+      segments.push({ sectionRole, text: sentence, intent: classifyStatementIntent(sentence, sectionRole) });
+    }
+  };
+
+  const pa = strategy?.productAnalysis;
+  if (pa) {
+    add('AD_COPY', pa.projectName);
+    (pa.verifiedFacts || []).forEach(t => add('AD_COPY', t));
+    (pa.uniqueSellingPoints || []).forEach(t => add('AD_COPY', t));
+    (pa.commercialConstraints || []).forEach(t => add('AD_COPY', t));
+  }
+  for (const p of (strategy?.buyerPersonas || [])) {
+    add('BUYER_PERSONA', p.name);
+    add('BUYER_PERSONA', p.need);
+    (p.motivations || []).forEach(t => add('BUYER_PERSONA', t));
+    (p.objections || []).forEach(t => add('BUYER_OBJECTION', t));
+  }
+  if (strategy?.recommendedGeography?.notes) add('TARGETING', strategy.recommendedGeography.notes);
+  if (strategy?.audienceSettings) {
+    add('TARGETING', strategy.audienceSettings.ageRange);
+    add('TARGETING', strategy.audienceSettings.gender);
+    (strategy.audienceSettings.interests || []).forEach(t => add('TARGETING', t));
+    (strategy.audienceSettings.exclusions || []).forEach(t => add('TARGETING', t));
+    add('TARGETING', strategy.audienceSettings.complianceNote);
+  }
+  for (const a of (strategy?.campaignStructure?.adSets || [])) {
+    add('TARGETING', a.name);
+    add('TARGETING', a.audienceFocus);
+    (a.ads || []).forEach(t => add('AD_COPY', t));
+  }
+  for (const c of (strategy?.creativeConcepts || [])) {
+    add('AD_COPY', c.title);
+    add('AD_COPY', c.angle);
+    add('AD_COPY', c.visualHook);
+    add('AD_COPY', c.targetSegment);
+  }
+  for (const c of (strategy?.adCopies || [])) {
+    add('AD_COPY', c.headline);
+    add('AD_COPY', c.primaryText);
+    add('AD_COPY', c.description);
+    add('AD_COPY', c.cta);
+  }
+  for (const v of (strategy?.videoScripts || [])) {
+    add('AD_COPY', v.title);
+    add('AD_COPY', v.hook);
+    add('AD_COPY', v.body);
+    add('AD_COPY', v.offerCallout);
+    add('AD_COPY', v.cta);
+  }
+  for (const vr of (strategy?.visualRecommendations || [])) {
+    add('AD_COPY', vr.format);
+    add('AD_COPY', vr.guidance);
+  }
+  if (strategy?.leadForm) {
+    add('AD_COPY', strategy.leadForm.formName);
+    add('AD_COPY', strategy.leadForm.introTitle);
+    add('AD_COPY', strategy.leadForm.introBody);
+    (strategy.leadForm.qualifyingQuestions || []).forEach(t => add('BUYER_QUESTION', t));
+    add('AD_COPY', strategy.leadForm.thankYouHeadline);
+    add('AD_COPY', strategy.leadForm.thankYouCta);
+  }
+  if (strategy?.leadHandlingPlan) {
+    (strategy.leadHandlingPlan.steps || []).forEach(t => add('MANAGER_GUIDANCE', t));
+  }
+  for (const o of (strategy?.optimizationPlan || [])) {
+    add('MANAGER_GUIDANCE', o.checkpoint);
+    add('MANAGER_GUIDANCE', o.action);
+    add('MANAGER_GUIDANCE', o.triggerCondition);
+  }
+  (strategy?.manualLaunchGuide || []).forEach(t => add('MANAGER_GUIDANCE', t));
+
+  return segments;
+}
+
+/**
+ * Evaluates whether categorized strategy segments contain an affirmative unverified fee claim
+ * while allowing structured BUYER_OBJECTION / BUYER_CONCERN / BUYER_QUESTION / MANAGER_GUIDANCE.
+ */
+function findUnverifiedAffirmativeFeeClaim(segments) {
+  for (const seg of segments) {
+    if (!UNVERIFIED_FEE_RX.test(seg.text)) continue;
+    if (seg.intent === STATEMENT_INTENTS.COMMERCIAL_CLAIM) {
+      return seg.text.slice(0, 160);
+    }
+  }
+  return null;
 }
 
 const INSTALLMENT_MENTION_RX = /(рассрочк|пардохти\s+қисм\s+ба\s+қисм|(?:36|40)\s*(?:мес|моҳ))/iu;
@@ -272,6 +407,7 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
   const { normalized } = normalizeCommercialContextForAi(commercialContext, request);
   const projectCurrency = normalized.currency;
   const fullText = collectAllStrategyText(strategy);
+  const categorizedSegments = collectCategorizedStrategySegments(strategy);
 
   // 1. Prohibited financial guarantees
   if (PROHIBITED_GUARANTEE_RX.test(fullText)) {
@@ -282,12 +418,14 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
     });
   }
 
-  // 2. Contextual unverified extra fees check (M03.5 §3: allow neutral buyer objections/questions, block affirmative claims)
-  if (hasUnverifiedAffirmativeFeeClaim(fullText)) {
+  // 2. Structured contextual unverified extra fees check (M03.6 §5 — MKT-TD-01 resolved)
+  const feeClaimSnippet = findUnverifiedAffirmativeFeeClaim(categorizedSegments);
+  if (feeClaimSnippet) {
     blockingIssues.push({
       code: 'MARKETING_AI_UNVERIFIED_FEES',
       category: 'EXTRA_FEES',
       message: 'Обнаружены неподтверждённые утверждения о комиссиях или дополнительных сборах.',
+      matchedSnippet: feeClaimSnippet,
     });
   }
 
@@ -369,15 +507,15 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
 
   const noExtraFeesVerified = Boolean(commercialContext?.installmentTerms?.noExtraFeesVerified === true);
   if (!noExtraFeesVerified) {
-    const sentences = splitIntoSentences(fullText);
-    const hasAffirmativeNoExtraFees = sentences.some(s =>
-      NO_EXTRA_FEES_CLAIM_RX.test(s) && !NEUTRAL_OBJECTION_OR_QUESTION_RX.test(s),
+    const offendingNoExtraSeg = categorizedSegments.find(
+      seg => NO_EXTRA_FEES_CLAIM_RX.test(seg.text) && seg.intent === STATEMENT_INTENTS.COMMERCIAL_CLAIM,
     );
-    if (hasAffirmativeNoExtraFees) {
+    if (offendingNoExtraSeg) {
       blockingIssues.push({
         code: 'MARKETING_AI_UNCONFIRMED_NO_EXTRA_FEES',
         category: 'NO_EXTRA_FEES',
         message: 'Обнаружено неподтверждённое утверждение «без дополнительных платежей / комиссий» — отсутствует подтверждение в CRM.',
+        matchedSnippet: offendingNoExtraSeg.text.slice(0, 160),
       });
     }
   }

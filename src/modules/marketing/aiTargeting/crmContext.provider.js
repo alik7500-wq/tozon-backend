@@ -217,3 +217,86 @@ export class SandboxCrmContextProvider {
     };
   }
 }
+
+/**
+ * Factory for TOZON PLAZA Actual Pricing CRM Context (M03.6 §3 & §6).
+ * Uses ONLY the owner-approved 11-plan pricing table (36m / 40m / 100% full payment).
+ * Contains ZERO legacy 24-month terms and ZERO synthetic $2,500 / $3,500 discounts.
+ */
+export function createTozonPlazaActualPricingProvider({ allowedPlanCodes = null } = {}) {
+  const plans = Array.isArray(allowedPlanCodes) && allowedPlanCodes.length > 0
+    ? TOZON_PLAZA_PAYMENT_PLANS.filter(p => allowedPlanCodes.includes(p.planCode))
+    : TOZON_PLAZA_PAYMENT_PLANS;
+
+  const baseProject = SANDBOX_PROJECTS[3];
+  const minPlanPricePerM2 = Math.min(...plans.map(p => p.pricePerM2Minor));
+  const actualUnits = [
+    {
+      id: 311,
+      projectId: 3,
+      block: 'Блок А',
+      floor: 5,
+      unitNumber: 'А-501',
+      rooms: 2,
+      areaM2x100: 6250,
+      status: 'FREE',
+      pricePerM2Minor: minPlanPricePerM2,
+      totalPriceMinor: Math.round((6250 * minPlanPricePerM2) / 100),
+      discountMinor: 0,
+      discountLabel: null,
+      discountType: null,
+      familyDiscountVerified: false,
+      downPaymentDiscountVerified: false,
+      salesVelocity: 'NORMAL',
+    },
+    {
+      id: 312,
+      projectId: 3,
+      block: 'Блок Б',
+      floor: 7,
+      unitNumber: 'Б-704',
+      rooms: 3,
+      areaM2x100: 8470,
+      status: 'FREE',
+      pricePerM2Minor: minPlanPricePerM2,
+      totalPriceMinor: Math.round((8470 * minPlanPricePerM2) / 100),
+      discountMinor: 0,
+      discountLabel: null,
+      discountType: null,
+      familyDiscountVerified: false,
+      downPaymentDiscountVerified: false,
+      salesVelocity: 'SLOW',
+    },
+  ];
+
+  const minDp = Math.min(...plans.map(p => p.downPaymentPct));
+  const maxMonths = Math.max(...plans.map(p => p.installmentMonths));
+
+  const provider = new SandboxCrmContextProvider({
+    3: {
+      id: baseProject.id,
+      name: baseProject.name,
+      code: baseProject.code,
+      city: baseProject.city,
+      currency: baseProject.currency,
+      installmentTerms: {
+        downPaymentMinPct: minDp,
+        maxMonths,
+        markupPct: null, // Pricing strictly governed by 11-plan tariff matrix; do NOT invent "0% / беспроцентная"
+        verified: true,
+        interestFreeConfirmed: false,
+        noExtraFeesVerified: false,
+      },
+      paymentPlans: plans,
+      availableAssets: baseProject.availableAssets,
+      units: actualUnits,
+    },
+  });
+
+  const origResolve = provider.resolveCommercialContext.bind(provider);
+  provider.resolveCommercialContext = (args) => ({
+    ...origResolve(args),
+    source: 'CRM_TOZON_PLAZA_ACTUAL_PRICING',
+  });
+  return provider;
+}

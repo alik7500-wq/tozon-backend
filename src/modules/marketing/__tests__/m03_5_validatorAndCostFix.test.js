@@ -67,8 +67,8 @@ describe('M03.5 §3 — Contextual Fee Validation (RU & TG)', () => {
     strategy.leadHandlingPlan.steps.push('Менеджеру уточнить отсутствие скрытых платежей по договору.');
 
     const report = auditStrategyCommercialTruth(strategy, { request: BASE_REQ, commercialContext });
-    expect(report.validatorVersion).toBe('2.2.0');
-    expect(VALIDATOR_VERSION).toBe('2.2.0');
+    expect(report.validatorVersion).toBe('2.3.0');
+    expect(VALIDATOR_VERSION).toBe('2.3.0');
     expect(report.passed).toBe(true);
   });
 

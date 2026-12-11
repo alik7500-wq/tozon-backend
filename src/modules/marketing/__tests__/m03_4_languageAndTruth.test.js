@@ -47,7 +47,7 @@ describe('M03.4 §3 — Tajik Language Standard v1.1.0 & Prompt v1.2.0', () => {
     expect(glossary.glossaryVersion).toBe('1.2.0');
     expect(TAJIK_GLOSSARY_VERSION).toBe('1.2.0');
     expect(PROMPT_VERSION).toBe('tozon-targeting-v1.2.0');
-    expect(VALIDATOR_VERSION).toBe('2.2.0');
+    expect(VALIDATOR_VERSION).toBe('2.3.0');
     expect(glossary.terms).toHaveLength(20);
     expect(glossary.referenceFixtures.length).toBeGreaterThanOrEqual(3);
 
