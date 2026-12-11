@@ -6,7 +6,7 @@ import {
   normalizeCommercialContextForAi,
 } from './commercialDataNormalizer.js';
 
-export const PROMPT_VERSION = 'tozon-targeting-v1.1.0';
+export const PROMPT_VERSION = 'tozon-targeting-v1.2.0';
 
 function buildScenario(label, totalBudgetMinor, cpmMinor, ctrPct, leadCrPct, assumptions) {
   const estimatedImpressions = Math.max(0, Math.round((totalBudgetMinor * 1000) / cpmMinor));
@@ -91,7 +91,7 @@ export class MockAIProvider extends AIProvider {
       ? `Рассрочка до ${installment.maxMonths} мес., первоначальный взнос от ${installment.downPaymentMinPct}%`
       : 'Условия рассрочки уточняются в отделе продаж';
     const installmentTextTg = installment?.verified
-      ? `Пардохти қисм-қисм то ${installment.maxMonths} моҳ, пардохти аввалия аз ${installment.downPaymentMinPct}%`
+      ? `Пардохти қисмӣ то ${installment.maxMonths} моҳ, пешпардохт аз ${installment.downPaymentMinPct}%`
       : 'Шартҳои харид дар шуъбаи фурӯш дақиқ карда мешаванд';
 
     const verifiedFacts = [
@@ -160,22 +160,23 @@ export class MockAIProvider extends AIProvider {
       );
     }
     if (request.languages.includes('tg')) {
+      const tgProjectName = project.name.replace(/^ЖК\s+/i, '');
       adCopies.push(
         {
           language: 'tg',
           conceptId: 'concept_installment',
-          headline: `${project.name} — хонаҳо бо пардохти қисм-қисм то ${installment?.maxMonths || 24} моҳ`,
-          primaryText: `Хонаи замонавӣ дар шаҳри ${project.city} меҷӯед? Дар маҷмааи истиқоматии ${project.name} хонаҳои дастрас бо масоҳати ${areaText} (${priceRangeText}) мавҷуданд. ${installmentTextTg}. Дархост гузоред ва аз шуъбаи фурӯши ширкати сохтмонии ТОЗОН машварат гиред.`,
-          description: 'Шуъбаи фурӯши ширкати сохтмонии ТОЗОН',
-          cta: 'Дархост гузоред',
+          headline: `${tgProjectName} — хонаҳо бо пардохти қисмӣ то ${installment?.maxMonths || 24} моҳ`,
+          primaryText: `Хонаи замонавӣ дар шаҳри Хуҷанд меҷӯед? Дар Маҷмааи истиқоматии ${tgProjectName} хонаҳои дастрас бо масоҳати хона ${areaText} (${priceRangeText}) мавҷуданд. ${installmentTextTg}. Барои машварат муроҷиат намоед.`,
+          description: 'Шуъбаи фурӯши ширкати сохтмонии TOZON',
+          cta: 'Дархост фиристед',
         },
         {
           language: 'tg',
           conceptId: 'concept_layout',
-          headline: `Нақшаи хона бо масоҳати ${areaText} дар ${project.name}`,
-          primaryText: `Нақшаи хона ва тамошои 360° хонаҳои дастрасро дар ${project.name} (${priceRangeText}) бинед. Барои гирифтани машварат ва шартҳои харид дархост гузоред.`,
-          description: `${project.city} · Шартномаи расмӣ`,
-          cta: 'Муфассал',
+          headline: `Тарҳи хона бо масоҳати ${areaText} дар ${tgProjectName}`,
+          primaryText: `Тарҳи хона ва хонаҳои дастрасро дар Маҷмааи истиқоматии ${tgProjectName} (${priceRangeText}) бинед. Шартномаи хариду фурӯш мустақим бо ширкати сохтмонӣ.`,
+          description: `Хуҷанд · Шартномаи хариду фурӯш`,
+          cta: 'Маълумоти бештар',
         },
       );
     }
@@ -193,14 +194,15 @@ export class MockAIProvider extends AIProvider {
       });
     }
     if (request.languages.includes('tg')) {
+      const tgProjectName = project.name.replace(/^ЖК\s+/i, '');
       videoScripts.push({
         language: 'tg',
-        title: `Reels 25 сония — Муаррифии хона дар ${project.name} (TG)`,
+        title: `Reels 25 сония — Муаррифии хона дар ${tgProjectName} (TG)`,
         durationSec: 25,
-        hook: `0–3 сон: «Дар ${project.city} хонаи замонавӣ бо пардохти қисм-қисм меҷӯед? Маҷмааи истиқоматии ${project.name}-ро бинед!»`,
-        body: `3–15 сон: Намоиши намуди сохтмон, нақшаи хона (${areaText}) ва шароити қулай барои оилаҳо.`,
-        offerCallout: `15–20 сон: Навишта дар экран — ${installmentTextTg}, арзиши хона ${priceRangeText}.`,
-        cta: '20–25 сон: «Дархост гузоред ва аз шуъбаи фурӯш машварат гиред».',
+        hook: `0–3 сон: «Дар шаҳри Хуҷанд хонаи замонавӣ бо пардохти қисмӣ меҷӯед? Маҷмааи истиқоматии ${tgProjectName}-ро бинед!»`,
+        body: `3–15 сон: Намоиши бино, тарҳи хона (${areaText}) ва шароити қулай барои оилаҳо.`,
+        offerCallout: `15–20 сон: Навишта дар экран — ${installmentTextTg}, нархи хона ${priceRangeText}.`,
+        cta: '20–25 сон: «Дархост фиристед ва аз шуъбаи фурӯш машварат гиред».',
       });
     }
 

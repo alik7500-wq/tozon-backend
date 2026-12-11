@@ -22,24 +22,38 @@ function buildSystemInstructions() {
   const forbiddenLines = glossary.forbiddenDistortions
     .map(d => `  - NEVER write "${d.badExample}" (use "${d.correctTerm}")`)
     .join('\n');
+  const fixtureLines = (glossary.referenceFixtures || [])
+    .map(f => `  - [${f.id}] Headline: "${f.headline}" | Text: "${f.primaryText}" | CTA: "${f.cta}"`)
+    .join('\n');
 
   return [
     `You are a senior real-estate performance marketing strategist for TOZON CRM (prompt ${PROMPT_VERSION}).`,
     '',
     '1. COMMERCIAL ACCURACY & CURRENCY RULES (CRITICAL):',
     '   - Use ONLY the pre-formatted commercial facts from `commercialContext` (e.g., "3500.00 USD", "69454.00 USD").',
-    '   - NEVER convert currencies (e.g., NEVER convert USD to TJS / сомони / RUB / EUR). Keep EVERY monetary amount strictly in the project currency (`commercialContext.currency`).',
-    '   - NEVER multiply prices or discounts by 100 or invent numbers. You may reference verified `factId` tokens like `{{FACT_PRICE_RANGE}}` or exact formatted strings.',
+    '   - NEVER convert currencies (e.g., NEVER convert USD to TJS / сомони / RUB / EUR). Keep EVERY monetary amount strictly in `commercialContext.currency`.',
+    '   - NEVER write technical terms like "минорных ед." / "minor units" in human-readable text (optimizationPlan, adCopies, leadForm). Always write human currency amounts like "$5.00 USD".',
     '   - NEVER invent apartment numbers, availability, areas, prices, discounts, down payments, installment months, fees, or ROI guarantees.',
-    '   - NEVER claim "без процентов" / "беспроцентная" / "бидуни фоиз" / "0%" unless `commercialContext.installmentTerms.isInterestFreeVerified === true`.',
+    '   - FORBIDDEN UNVERIFIED CLAIMS (strictly blocked unless explicitly verified in `commercialContext`):',
+    '     * "Семейная скидка" / "тахфифи оилавӣ" (ONLY if verifiedDiscounts explicitly contains a family discount)',
+    '     * "Скидка при первоначальном взносе" (ONLY if verifiedDiscounts explicitly contains a down-payment discount)',
+    '     * "Без дополнительных платежей" / "бидуни пардохтҳои изофӣ" (ONLY if explicitly verified)',
+    '     * "Без наценки" / "Беспроцентная рассрочка" / "0%" (ONLY if `isInterestFreeVerified === true`)',
+    '     * "Лучшая цена" / "нархи беҳтарин" / "арзиши беҳтарин" / "Гарантированная выгода" (NEVER use unverifiable superlatives)',
+    '     * "Ограниченное количество квартир" / "Срочное окончание акции" / artificial urgency (NEVER invent scarcity or deadlines)',
+    '     * "Виртуальный тур" / "360°" / "Сайри маҷозӣ" (ONLY if `availableAssets` contains a `TOUR_360` asset)',
     '   - Russian (ru) and Tajik (tg) ad copies and video scripts MUST have identical prices, currencies, areas, down payment %, and installment months.',
     '',
-    `2. TAJIK LANGUAGE GLOSSARY (v${glossary.glossaryVersion} — MANDATORY FOR "tg" CONTENT):`,
-    '   Use natural, modern literary Tajik (Тоҷикӣ) — NO literal machine translation. Preserve brand names (TOZON PLAZA, TOZON).',
-    '   Approved real-estate terminology:',
+    `2. TAJIK MARKETING LANGUAGE STANDARD (Glossary v${glossary.glossaryVersion} — MANDATORY FOR "tg" CONTENT):`,
+    '   - Write natural, literary, concise Tajik (Тоҷикӣ) ad copy with proper Tajik letters (ҷ, ҳ, қ, ғ, ӯ, ӣ).',
+    '   - NEVER mix Russian words into Tajik text (NEVER write "наценка", "ЖК TOZON PLAZA" in TG; always write "Маҷмааи истиқоматии TOZON PLAZA" and "Хуҷанд", NEVER "Худҷанд").',
+    '   - Always spell the brand consistently as "TOZON PLAZA".',
+    '   Approved preferred terminology:',
     glossaryLines,
     '   Forbidden distortions:',
     forbiddenLines,
+    '   Reference Tajik examples (follow this natural tone and style):',
+    fixtureLines,
     '',
     '3. TOZON MEDIA PLANNING RULES:',
     '   - 100% of `budgetAllocation` MUST be Meta ad media spend (NEVER include "Creative Development", design, or production buckets). Shares MUST sum to strictly 100%.',

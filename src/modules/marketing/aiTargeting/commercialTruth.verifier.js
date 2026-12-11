@@ -6,7 +6,7 @@ import {
 } from './commercialDataNormalizer.js';
 import { validateBudgetStrategy } from './budgetStrategy.validator.js';
 
-export const VALIDATOR_VERSION = '2.0.0';
+export const VALIDATOR_VERSION = '2.1.0';
 
 const TAJIK_GLOSSARY = JSON.parse(
   readFileSync(new URL('./tajik-real-estate-glossary.json', import.meta.url), 'utf8'),
@@ -17,10 +17,18 @@ export function getTajikGlossary() {
   return TAJIK_GLOSSARY;
 }
 
-const PROHIBITED_GUARANTEE_RX = /(100%\s*(гарант|прибыл|доход|одобрен)|гарантированн(ая|ый|ое)\s*(прибыль|доходность|окупаемость)|без\s+рисков|guaranteed\s+(roi|profit|return))/i;
-const DISCOUNT_CLAIM_RX = /(скидк[аиуе]|-\s*\d+\s*%|discount|тахфиф)/i;
-const INTEREST_FREE_CLAIM_RX = /(без\s+процент|беспроцентн|0\s*%\s*(переплат|наценк|процент|фоиз)|бидуни\s+фоиз|бе\s+фоиз|interest[\s-]?free)/i;
-const UNVERIFIED_FEE_RX = /(скрыт\w*\s+(комисс|плат[её]ж)|обязательн\w*\s+комисс\w*\s+\d+\s*%|дополнительн\w*\s+сбор\s+\$?\d+)/i;
+const PROHIBITED_GUARANTEE_RX = /(100%\s*(гарант|прибыл|доход|одобрен)|гарантированн(ая|ый|ое)\s*(прибыль|доходность|окупаемость|выгод[аыу])|фоидаи\s+кафолатнок|без\s+рисков|guaranteed\s+(roi|profit|return|benefit))/iu;
+const DISCOUNT_CLAIM_RX = /(скидк[аиуе]|-\s*\d+\s*%|discount|тахфиф)/iu;
+const INTEREST_FREE_CLAIM_RX = /(без\s+процент|беспроцентн|0\s*%\s*(переплат|наценк|процент|фоиз)|бидуни\s+фоиз|бе\s+фоиз|interest[\s-]?free)/iu;
+const ZERO_MARKUP_CLAIM_RX = /(без\s+наценк|без\s+переплат|0\s*%\s*наценк|бидуни\s+наценк|бе\s+иловапул[иӣ])/iu;
+const NO_EXTRA_FEES_CLAIM_RX = /(без\s+дополнительн\p{L}*\s+платеж|бидуни\s+пардохтҳои\s+изоф[иӣ]|бе\s+хароҷоти\s+иловаг[иӣ]|no\s+additional\s+(fees|payments))/iu;
+const FAMILY_DISCOUNT_CLAIM_RX = /(семейн\p{L}*\s+скидк|тахфифи\s+оилав[иӣ]|family\s+discount)/iu;
+const DOWNPAYMENT_DISCOUNT_CLAIM_RX = /(скидк\p{L}*\s+при\s+(первоначальн\p{L}*|первом)\s+взнос|тахфиф\p{L}*\s+(бо|ҳангоми)\s+(пешпардохт|пардохти\s+аввалия))/iu;
+const BEST_PRICE_CLAIM_RX = /(лучш\p{L}*\s+цен[аыуе]|нархи\s+беҳтарин|арзиши\s+беҳтарин|best\s+price)/iu;
+const SCARCITY_CLAIM_RX = /(ограниченн\p{L}*\s+количеств\p{L}*\s+квартир|осталось\s+всего\s+\d+\s+квартир|шумораи\s+маҳдуди\s+хонаҳо|limited\s+number\s+of\s+apartments)/iu;
+const URGENCY_CLAIM_RX = /(срочн\p{L}*\s+окончани\p{L}*\s+акци|акци\p{L}*\s+заканчивается|только\s+до\s+конца\s+(месяца|недели)|танҳо\s+то\s+охири\s+(моҳ|ҳафта)|мӯҳлати\s+аксия\s+ба\s+охир)/iu;
+const VIRTUAL_TOUR_CLAIM_RX = /(виртуальн\p{L}*\s+тур|360°|тур\s+360|сайри\s+маҷоз[иӣ]|гардиши\s+виртуал[иӣ]|virtual\s+tour)/iu;
+const UNVERIFIED_FEE_RX = /(скрыт\p{L}*\s+(комисс|плат[её]ж)|обязательн\p{L}*\s+комисс\p{L}*\s+\d+\s*%|дополнительн\p{L}*\s+сбор\s+\$?\d+)/iu;
 const DISCRIMINATORY_TARGETING_RX = /(только\s+(для\s+)?(мужчин|женщин|холостых|замужних|женатых|определённой\s+национальности)|без\s+детей|только\s+без\s+детей|\b(only\s+men|only\s+women|no\s+children|married\s+only|single\s+only)\b)/i;
 
 // Non-USD currency markers used when project currency is USD (and no verified FX quote is provided)
@@ -251,12 +259,83 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
     });
   }
 
-  // 6. Unconfirmed interest-free installment check
+  // 6. Unconfirmed interest-free / zero-markup / no-extra-fees / promo / virtual-tour claims (M03.4 §4)
   if (!normalized.installmentTerms?.isInterestFreeVerified && INTEREST_FREE_CLAIM_RX.test(fullText)) {
     blockingIssues.push({
       code: 'MARKETING_AI_UNCONFIRMED_INTEREST_FREE',
       category: 'INTEREST_FREE',
       message: 'Обнаружено неподтверждённое обещание беспроцентной рассрочки («без процентов» / «бидуни фоиз»), не подтверждённое в CRM.',
+    });
+  }
+
+  if (!normalized.installmentTerms?.isInterestFreeVerified && ZERO_MARKUP_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNCONFIRMED_ZERO_MARKUP',
+      category: 'ZERO_MARKUP',
+      message: 'Обнаружено неподтверждённое утверждение «без наценки / без переплат», не подтверждённое в CRM.',
+    });
+  }
+
+  const noExtraFeesVerified = Boolean(commercialContext?.installmentTerms?.noExtraFeesVerified === true);
+  if (!noExtraFeesVerified && NO_EXTRA_FEES_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNCONFIRMED_NO_EXTRA_FEES',
+      category: 'NO_EXTRA_FEES',
+      message: 'Обнаружено неподтверждённое утверждение «без дополнительных платежей» — отсутствует подтверждение в CRM.',
+    });
+  }
+
+  const verifiedDiscountLabels = (commercialContext?.verifiedDiscounts || [])
+    .map(d => String(d.discountLabel || ''))
+    .join(' ');
+  const hasVerifiedFamilyDiscount = hasVerifiedDiscounts && /(семейн|оилав|family)/i.test(verifiedDiscountLabels);
+  if (!hasVerifiedFamilyDiscount && FAMILY_DISCOUNT_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNCONFIRMED_FAMILY_DISCOUNT',
+      category: 'DISCOUNT_CONDITION',
+      message: 'Обнаружено неподтверждённое упоминание «семейная скидка / тахфифи оилавӣ» — такое условие отсутствует в CRM.',
+    });
+  }
+
+  const hasVerifiedDownPaymentDiscount = hasVerifiedDiscounts && /(пв|первоначальн|первом\s+взнос|пешпардохт|аввалия)/i.test(verifiedDiscountLabels);
+  if (!hasVerifiedDownPaymentDiscount && DOWNPAYMENT_DISCOUNT_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNCONFIRMED_DOWNPAYMENT_DISCOUNT',
+      category: 'DISCOUNT_CONDITION',
+      message: 'Обнаружено неподтверждённое упоминание «скидка при первоначальном взносе» — такое условие отсутствует в CRM.',
+    });
+  }
+
+  if (BEST_PRICE_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNVERIFIED_SUPERLATIVE',
+      category: 'SUPERLATIVE',
+      message: 'Запрещено использовать неподтверждённые превосходные утверждения («лучшая цена» / «нархи беҳтарин»).',
+    });
+  }
+
+  if (!commercialContext?.summary?.limitedInventoryVerified && SCARCITY_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNCONFIRMED_SCARCITY',
+      category: 'SCARCITY',
+      message: 'Запрещено заявлять «ограниченное количество квартир» без подтверждённого флага в CRM.',
+    });
+  }
+
+  if (!commercialContext?.summary?.promoDeadlineVerified && URGENCY_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNCONFIRMED_URGENCY',
+      category: 'URGENCY',
+      message: 'Запрещено заявлять срочное окончание акции без подтверждённой даты окончания в CRM.',
+    });
+  }
+
+  const hasVerifiedVirtualTour = (commercialContext?.availableAssets || []).some(a => a?.type === 'TOUR_360');
+  if (!hasVerifiedVirtualTour && VIRTUAL_TOUR_CLAIM_RX.test(fullText)) {
+    blockingIssues.push({
+      code: 'MARKETING_AI_UNCONFIRMED_VIRTUAL_TOUR',
+      category: 'VISUAL_ASSET',
+      message: 'Упомянут виртуальный тур (360° / сайри маҷозӣ), но в материалах CRM по выбранному объекту отсутствует TOUR_360.',
     });
   }
 
@@ -283,11 +362,13 @@ export function auditStrategyCommercialTruth(strategy, { request, commercialCont
     }
   }
 
-  // 8. Tajik terminology distortions check (regression guard from M03.2)
+  // 8. Tajik terminology distortions check (regression guard from M03.2 + M03.3 + M03.4)
+  const tgOnlyText = collectLanguageText(strategy, 'tg');
   const detectedTajikDistortions = [];
   for (const dist of (TAJIK_GLOSSARY.forbiddenDistortions || [])) {
     const distRx = new RegExp(dist.pattern, 'i');
-    if (distRx.test(fullText)) {
+    const targetText = dist.tgOnly ? tgOnlyText : fullText;
+    if (distRx.test(targetText)) {
       detectedTajikDistortions.push(dist);
       blockingIssues.push({
         code: 'MARKETING_AI_TAJIK_DISTORTION',

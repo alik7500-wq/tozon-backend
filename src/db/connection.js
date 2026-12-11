@@ -17,9 +17,25 @@ if (!supabaseUrl || (!supabaseKey && !serverAccessEnabled)) {
 
 const PRODUCTION_PROJECT_REF = 'yeslzrrcwgcqfxhgbrqk';
 
+function isServiceRoleJwt(rawKey) {
+  if (!rawKey || typeof rawKey !== 'string') return false;
+  const parts = rawKey.trim().split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return payload?.role === 'service_role';
+  } catch {
+    return false;
+  }
+}
+
 export const assertSafeTestDatabase = (customEnv = process.env) => {
-  const nodeEnv = customEnv.NODE_ENV;
-  if (nodeEnv !== 'test') {
+  const isTestRuntime = customEnv.NODE_ENV === 'test'
+    || customEnv.VITEST === 'true'
+    || Boolean(customEnv.VITEST_WORKER_ID)
+    || Boolean(customEnv.VITEST_POOL_ID);
+
+  if (!isTestRuntime) {
     return true;
   }
 
@@ -40,7 +56,19 @@ export const assertSafeTestDatabase = (customEnv = process.env) => {
     }
   }
 
-  // 2. Strict requirement: NODE_ENV=test MUST specify dedicated TEST_DATABASE_URL or TEST_SUPABASE_URL
+  // 2. Forbid Production service_role JWTs inside test runtime
+  const keyCandidates = [
+    customEnv.SUPABASE_SERVICE_ROLE_KEY,
+    customEnv.SUPABASE_KEY,
+    customEnv.TEST_SUPABASE_SERVICE_ROLE_KEY,
+  ].filter(Boolean);
+  for (const key of keyCandidates) {
+    if (isServiceRoleJwt(key)) {
+      throw new Error('FATAL_TEST_PRODUCTION_SERVICE_ROLE_FORBIDDEN');
+    }
+  }
+
+  // 3. Strict requirement: test runtime MUST specify dedicated TEST_DATABASE_URL or TEST_SUPABASE_URL
   const testConfig = customEnv.TEST_DATABASE_URL || customEnv.TEST_SUPABASE_URL;
   if (!testConfig) {
     throw new Error('TEST_DATABASE_CONFIGURATION_REQUIRED');
