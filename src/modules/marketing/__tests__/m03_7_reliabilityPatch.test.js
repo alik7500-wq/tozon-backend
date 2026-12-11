@@ -316,4 +316,59 @@ describe('M03.7 Final Reliability Patch', () => {
     expect(adminRes.body.data.usage).toBeDefined();
     expect(adminRes.body.data.tokenUsage).toBeDefined();
   });
+
+  it('§3 Final Closure: distinguishes internal prohibitions from commercial promises & mixed RU/TG statements without exempting commercialConstraints or AD_COPY', async () => {
+    const actualCrm = createTozonPlazaActualPricingProvider();
+    const ctx = actualCrm.resolveCommercialContext({ projectId: 3, unitSelectionMode: 'AVAILABLE' });
+    const mockAi = new MockAIProvider();
+    const base = (await mockAi.generateStrategy({
+      request: REQ_B,
+      commercialContext: ctx,
+      policyReport: { housingCategoryApplicable: false, specialAdCategories: [], violations: [] },
+    })).raw;
+
+    // 1. Positive RU/TG internal prohibition constraints -> PASS
+    const allowedProhibitions = [
+      'Без обещаний нулевого процента или без переплат',
+      'Запрещено обещать рассрочку без процентов и без комиссий',
+      'Бидуни ваъдаи бе фоиз ва бе маблағи иловагӣ',
+      'Ваъдаи бе комиссия надиҳед',
+    ];
+    for (const note of allowedProhibitions) {
+      const s = JSON.parse(JSON.stringify(base));
+      s.productAnalysis.commercialConstraints = [note];
+      const audit = auditStrategyCommercialTruth(s, { request: REQ_B, commercialContext: ctx });
+      expect(audit.passed, `Expected internal prohibition "${note}" to PASS`).toBe(true);
+    }
+
+    // 2. Negative direct promises inside commercialConstraints -> BLOCKED (section NOT exempted)
+    const directPromisesInConstraints = [
+      'Рассрочка предоставляется без переплат и без комиссий',
+      'Пардохти қисм ба қисм бе фоиз ва бе комиссия аст',
+    ];
+    for (const claim of directPromisesInConstraints) {
+      const s = JSON.parse(JSON.stringify(base));
+      s.productAnalysis.commercialConstraints = [claim];
+      const audit = auditStrategyCommercialTruth(s, { request: REQ_B, commercialContext: ctx });
+      expect(audit.passed, `Expected direct promise "${claim}" in commercialConstraints to be BLOCKED`).toBe(false);
+    }
+
+    // 3. Mixed statements (prohibition + adversative unverified promise) -> BLOCKED (RU & TG)
+    const mixedStatements = [
+      'Не обещать скидки, но рассрочка без переплат и без процентов',
+      'Без обещаний акций; оформление без скрытых комиссий',
+      'Ваъдаи тахфиф надиҳед, аммо пардохти қисм ба қисм бе фоиз аст',
+    ];
+    for (const mixed of mixedStatements) {
+      const s = JSON.parse(JSON.stringify(base));
+      s.productAnalysis.commercialConstraints = [mixed];
+      const audit = auditStrategyCommercialTruth(s, { request: REQ_B, commercialContext: ctx });
+      expect(audit.passed, `Expected mixed statement "${mixed}" to be BLOCKED`).toBe(false);
+    }
+
+    // 4. Public AD_COPY is NEVER exempted even with prohibition wording -> BLOCKED
+    const sPublic = JSON.parse(JSON.stringify(base));
+    sPublic.adCopies[0].primaryText += ' Без обещаний нулевого процента или без переплат.';
+    expect(auditStrategyCommercialTruth(sPublic, { request: REQ_B, commercialContext: ctx }).passed).toBe(false);
+  });
 });

@@ -194,12 +194,46 @@ export const STATEMENT_INTENTS = Object.freeze({
   BUYER_CONCERN: 'BUYER_CONCERN',
   BUYER_OBJECTION: 'BUYER_OBJECTION',
   MANAGER_GUIDANCE: 'MANAGER_GUIDANCE',
+  PROHIBITION_CONSTRAINT: 'PROHIBITION_CONSTRAINT',
   COMMERCIAL_CLAIM: 'COMMERCIAL_CLAIM',
 });
+
+const PROHIBITION_CUE_RX = /(без[\s\u00A0]+обещан\p{L}*|не[\s\u00A0]+обеща\p{L}*|не[\s\u00A0]+заявля\p{L}*|не[\s\u00A0]+упомина\p{L}*|не[\s\u00A0]+использова\p{L}*|не[\s\u00A0]+придумыва\p{L}*|не[\s\u00A0]+писа\p{L}*|не[\s\u00A0]+указыва\p{L}*|запрещен\p{L}*|избега\p{L}*[\s\u00A0]+обещан\p{L}*|бидуни[\s\u00A0]+ваъда\p{L}*|бе[\s\u00A0]+ваъда\p{L}*|ваъда\p{L}*[\s\u00A0]+(?:[^\n;]*?[\s\u00A0]+)?надиҳ\p{L}*|истифода[\s\u00A0]+набар\p{L}*|манъ[\s\u00A0]+аст)/iu;
+const ADVERSATIVE_SPLIT_RX = /(?:[;]|(?<![\p{L}])(?:но|однако|зато|при[\s\u00A0]+этом|аммо|вале|лекин)(?![\p{L}]))/iu;
+
+function hasUnverifiedPromiseClaim(text) {
+  return (
+    EXPLICIT_MANDATORY_FEE_RX.test(text)
+    || NO_EXTRA_FEES_CLAIM_RX.test(text)
+    || INTEREST_FREE_CLAIM_RX.test(text)
+    || ZERO_MARKUP_CLAIM_RX.test(text)
+    || PROHIBITED_GUARANTEE_RX.test(text)
+    || BEST_PRICE_CLAIM_RX.test(text)
+  );
+}
 
 export function classifyStatementIntent(sentence, sectionRole = 'AD_COPY') {
   const s = String(sentence || '').trim();
   if (!s) return STATEMENT_INTENTS.COMMERCIAL_CLAIM;
+
+  // Internal commercial constraints / manager guidance explicitly prohibiting unverified promises
+  // (e.g., "Без обещаний нулевого процента или без переплат", "Ваъдаи бе фоиз надиҳед").
+  // Mixed statements with an adversative unverified promise clause ("Не обещать скидки, но рассрочка без переплат")
+  // are STILL classified as COMMERCIAL_CLAIM and blocked! Public AD_COPY is NEVER exempted.
+  if (
+    (sectionRole === 'COMMERCIAL_CONSTRAINT' || sectionRole === 'MANAGER_GUIDANCE')
+    && PROHIBITION_CUE_RX.test(s)
+    && !EXPLICIT_MANDATORY_FEE_RX.test(s)
+  ) {
+    const clauses = s.split(ADVERSATIVE_SPLIT_RX).map(c => c.trim()).filter(Boolean);
+    const hasMixedAffirmativePromise = clauses.some(
+      clause => hasUnverifiedPromiseClaim(clause) && !PROHIBITION_CUE_RX.test(clause),
+    );
+    if (!hasMixedAffirmativePromise) {
+      return STATEMENT_INTENTS.PROHIBITION_CONSTRAINT;
+    }
+    return STATEMENT_INTENTS.COMMERCIAL_CLAIM;
+  }
 
   // Affirmative commercial promises or explicit mandatory fee figures are ALWAYS COMMERCIAL_CLAIM,
   // regardless of which section they appear in (including buyerPersonas.objections!).
