@@ -2,12 +2,19 @@ import express from 'express';
 import { protect } from '../../middleware/auth.middleware.js';
 import { createMarketingController } from './marketing.controller.js';
 import { MarketingService } from './marketing.service.js';
+import { createStrategyRouter } from './aiTargeting/strategy.router.js';
+import { AiTargetingStrategyService } from './aiTargeting/strategy.service.js';
 
-export function createMarketingRouter({ service = null, authMiddleware = protect } = {}) {
+export function createMarketingRouter({ service = null, strategyService = null, authMiddleware = protect } = {}) {
   const router = express.Router();
-  const controller = createMarketingController(service || new MarketingService());
+  const marketingSvc = service || new MarketingService();
+  const controller = createMarketingController(marketingSvc);
+  const stratSvc = strategyService || new AiTargetingStrategyService({ marketingService: marketingSvc });
 
   router.use(authMiddleware);
+
+  // M03 AI Targeting Assistant routes (CRM-internal strategies only — NEVER writes to Meta!)
+  router.use('/strategies', createStrategyRouter({ service: stratSvc }));
 
   // Strictly Read-Only GET endpoints in M01–M02.
   router.get('/status', controller.getStatus);

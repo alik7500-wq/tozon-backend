@@ -5,6 +5,11 @@ export const MARKETING_PERMISSIONS = Object.freeze({
   MANAGE: 'marketing.manage',
   ACCOUNTS: 'marketing.accounts',
   APPROVE: 'marketing.approve',
+  STRATEGY_VIEW: 'marketing.strategy.view',
+  STRATEGY_CREATE: 'marketing.strategy.create',
+  STRATEGY_EDIT: 'marketing.strategy.edit',
+  STRATEGY_APPROVE: 'marketing.strategy.approve',
+  STRATEGY_EXPORT: 'marketing.strategy.export',
 });
 
 const DEFAULT_MARKETING_VIEW_ROLES = new Set(['ADMIN', 'DIRECTOR', 'MARKETING_MANAGER']);
@@ -39,9 +44,38 @@ export function canManageMarketingAccounts(user) {
 }
 
 /**
+ * Evaluates granular M03 AI Targeting Strategy permissions.
+ * IMPORTANT (M03 §10): Does NOT automatically grant new strategy permissions to
+ * existing access.v2 matrix users — requires explicit grant of `marketing.strategy.*`.
+ * Legacy wildcard (`*`) ADMIN/DIRECTOR accounts retain explicit administrative capability.
+ */
+export function hasStrategyPermission(user, permissionKey) {
+  if (!user || !user.is_active) return false;
+  const perms = Array.isArray(user.permissions) ? user.permissions : [];
+
+  if (isMatrixUser(user)) {
+    return perms.includes(permissionKey);
+  }
+
+  if (perms.includes('*') || perms.includes(permissionKey)) return true;
+
+  // Non-matrix legacy fallback strictly scoped by role and action
+  if (permissionKey === MARKETING_PERMISSIONS.STRATEGY_APPROVE) {
+    return user.role === 'ADMIN' || user.role === 'DIRECTOR';
+  }
+  if (
+    permissionKey === MARKETING_PERMISSIONS.STRATEGY_VIEW
+    || permissionKey === MARKETING_PERMISSIONS.STRATEGY_CREATE
+    || permissionKey === MARKETING_PERMISSIONS.STRATEGY_EDIT
+    || permissionKey === MARKETING_PERMISSIONS.STRATEGY_EXPORT
+  ) {
+    return DEFAULT_MARKETING_VIEW_ROLES.has(user.role);
+  }
+  return false;
+}
+
+/**
  * Fail-closed project scoping aligned with R09 migration 066 (user_project_access).
- * Returns null if user has global project access (all_projects_access === true),
- * or a Set of allowed integer project IDs (empty Set = no projects allowed).
  */
 export function getAllowedMarketingProjectIds(user) {
   if (!user || !user.is_active) return new Set();
@@ -50,9 +84,6 @@ export function getAllowedMarketingProjectIds(user) {
   return new Set(raw.map(Number).filter(n => Number.isInteger(n) && n > 0));
 }
 
-/**
- * Filters ad account <-> project bindings strictly to the user's allowed projects.
- */
 export function filterBindingsByProjectAccess(user, bindings = []) {
   if (!canAccessMarketing(user)) return [];
   const allowed = getAllowedMarketingProjectIds(user);
@@ -60,11 +91,15 @@ export function filterBindingsByProjectAccess(user, bindings = []) {
   return bindings.filter(b => allowed.has(Number(b.projectId)));
 }
 
-/**
- * Asserts a user can view a specific CRM project's marketing data.
- */
 export function hasProjectMarketingAccess(user, projectId) {
   if (!canAccessMarketing(user)) return false;
+  const allowed = getAllowedMarketingProjectIds(user);
+  if (allowed === null) return true;
+  return allowed.has(Number(projectId));
+}
+
+export function hasProjectStrategyAccess(user, projectId, permissionKey) {
+  if (!hasStrategyPermission(user, permissionKey)) return false;
   const allowed = getAllowedMarketingProjectIds(user);
   if (allowed === null) return true;
   return allowed.has(Number(projectId));

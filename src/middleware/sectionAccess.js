@@ -154,6 +154,12 @@ export const authorizeSectionRequest = async req => {
     key = 'leads.view';
     if (user.role === 'FINANCE_MANAGER') allowed = false;
   }
+  else if (path.startsWith('/api/marketing/strategies')) {
+    if (read) allowed = hasSection(user, 'marketing.strategy.view');
+    else if (/\/status$/.test(path)) allowed = hasSection(user, 'marketing.strategy.approve') || hasSection(user, 'marketing.strategy.edit');
+    else if (req.method === 'POST' && /\/generate$/.test(path)) allowed = hasSection(user, 'marketing.strategy.create');
+    else allowed = hasSection(user, 'marketing.strategy.edit');
+  }
   else if (path.startsWith('/api/marketing')) {
     key = 'marketing.view';
     if (!read) allowed = false;
