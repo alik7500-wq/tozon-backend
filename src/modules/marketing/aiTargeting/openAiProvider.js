@@ -12,6 +12,7 @@ import {
   assertNoRawMinorFields,
   normalizeCommercialContextForAi,
 } from './commercialDataNormalizer.js';
+import { buildCommercialFactCatalog } from './commercialFactCatalog.js';
 import { getTajikGlossary } from './commercialTruth.verifier.js';
 
 function buildSystemInstructions() {
@@ -30,7 +31,8 @@ function buildSystemInstructions() {
     `You are a senior real-estate performance marketing strategist for TOZON CRM (prompt ${PROMPT_VERSION}).`,
     '',
     '1. COMMERCIAL ACCURACY & DETERMINISTIC COMMERCIAL BLOCKS (M03.7):',
-    '   - OpenAI produces creative marketing strategy, headlines, emotional copy, video scripts, CTA, media plan, and selects verified `selectedTariffIds` / `selectedFactIds` + `commercialBlockOrder`.',
+    '   - OpenAI produces creative marketing strategy, headlines, emotional copy, video scripts, CTA, media plan, and selects verified `selectedTariffIds` / `selectedFactIds` + `commercialBlockOrder` ("AFTER_COPY" or "BEFORE_COPY").',
+    '   - `selectedTariffIds` MUST contain ONLY IDs present in `commercialContext.allowedTariffIds`. `selectedFactIds` MUST contain ONLY IDs present in `commercialContext.allowedFactIds`. NEVER invent FACT_IDs or tariff IDs.',
     '   - Backend CommercialContentRenderer deterministically renders exact prices, down payments, terms, and schedules from CRM CommercialFactCatalog. NEVER invent arbitrary prices, discounts, commissions, or promotions in creative copy.',
     '   - Use ONLY verified commercial facts from `commercialContext` (e.g., "3500.00 USD", "69454.00 USD").',
     '   - NEVER convert currencies (e.g., NEVER convert USD to TJS / сомони / RUB / EUR). Keep EVERY monetary amount strictly in `commercialContext.currency`.',
@@ -79,11 +81,30 @@ function buildSystemInstructions() {
 
 export const SYSTEM_INSTRUCTIONS = buildSystemInstructions();
 
-function buildStrategyJsonSchema() {
+function enforceOpenAiStrictSchema(node) {
+  if (!node || typeof node !== 'object') return node;
+  if (node.type === 'object' && node.properties && typeof node.properties === 'object') {
+    node.additionalProperties = false;
+    node.required = Object.keys(node.properties);
+    for (const key of Object.keys(node.properties)) {
+      enforceOpenAiStrictSchema(node.properties[key]);
+    }
+  }
+  if (node.items) {
+    enforceOpenAiStrictSchema(node.items);
+  }
+  return node;
+}
+
+export function buildStrategyJsonSchema() {
   if (typeof z.toJSONSchema === 'function') {
     const schema = z.toJSONSchema(MarketingStrategyOutputSchema);
     delete schema.$schema;
-    return schema;
+    // Backend CommercialContentRenderer populates renderedCommercialBlock deterministically
+    if (schema?.properties?.adCopies?.items?.properties?.renderedCommercialBlock) {
+      delete schema.properties.adCopies.items.properties.renderedCommercialBlock;
+    }
+    return enforceOpenAiStrictSchema(schema);
   }
   return { type: 'object', additionalProperties: true };
 }
@@ -187,6 +208,7 @@ export class OpenAIProvider extends AIProvider {
 
   _buildNormalizedPayload({ request, commercialContext, policyReport, metaStatsSummary }) {
     const { normalized } = normalizeCommercialContextForAi(commercialContext, request);
+    const catalog = buildCommercialFactCatalog(commercialContext, request);
 
     // Strip raw budgetAmountMinor from request sent to LLM; pass formatted budget instead
     const { budgetAmountMinor: _omittedMinor, ...safeRequest } = request;
@@ -207,7 +229,11 @@ export class OpenAIProvider extends AIProvider {
     const payload = {
       promptVersion: PROMPT_VERSION,
       request: normalizedRequest,
-      commercialContext: normalized,
+      commercialContext: {
+        ...normalized,
+        allowedTariffIds: catalog.tariffs.map(t => t.canonicalValue.tariffId),
+        allowedFactIds: catalog.facts.map(f => f.factId),
+      },
       policyReport,
       metaStatsSummary: sanitizedMetaStats,
     };
