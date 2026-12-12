@@ -1,0 +1,54 @@
+# Isolated Render Blueprint for TOZON Marketing Lead Ads Webhook Sandbox Test Service
+# IMPORTANT:
+# - Separate from Production CRM Render service (NEVER modifies Production or Instagram Direct).
+# - Does NOT connect to Production Supabase DB (uses isolated in-memory PGlite for Sandbox testing).
+# - Do NOT deploy without explicit owner authorization.
+# - All secrets are sync: false (set manually in Render Dashboard, NEVER committed to Git).
+
+services:
+  - type: web
+    name: tozon-marketing-webhook-sandbox
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: feat/ai-marketing
+    rootDir: .
+    buildCommand: npm ci
+    startCommand: node src/modules/marketing/leadAds/webhookSandboxServer.js
+    healthCheckPath: /health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MARKETING_AI_LIVE_ENABLED
+        value: "false"
+      - key: MARKETING_LEAD_ADS_ENABLED
+        value: "false"
+      - key: MARKETING_LEAD_ADS_PROVIDER
+        value: mock
+      - key: MARKETING_LEAD_ADS_WEBHOOK_ENABLED
+        value: "false"
+      - key: MARKETING_LEAD_ADS_WORKER_ENABLED
+        value: "false"
+      - key: MARKETING_LEAD_ADS_RECOVERY_ENABLED
+        value: "false"
+      - key: META_API_VERSION
+        value: v27.0
+      - key: META_APP_ID
+        value: "1693612795557994"
+      - key: META_BUSINESS_PORTFOLIO_ID
+        value: "1837125720756139"
+      - key: META_AD_ACCOUNT_ID
+        value: act_1487124836940471
+      - key: META_LEAD_ADS_PILOT_PROJECT_ID
+        value: "3"
+      - key: META_LEAD_ADS_PAGE_ID
+        sync: false
+      - key: META_LEAD_ADS_FORM_ID
+        sync: false
+      - key: META_LEAD_ADS_VERIFY_TOKEN
+        sync: false
+      - key: META_LEAD_ADS_APP_SECRET
+        sync: false
+      - key: META_LEAD_ADS_PAGE_TOKEN
+        sync: false

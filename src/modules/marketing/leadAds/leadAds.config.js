@@ -14,7 +14,8 @@ export function resolveLeadAdsConfig(env = process.env) {
 
   const appSecret = String(env.META_LEAD_ADS_APP_SECRET || '').trim();
   const verifyToken = String(env.META_LEAD_ADS_VERIFY_TOKEN || '').trim();
-  const apiVersion = String(env.META_API_VERSION || 'v21.0').trim();
+  const rawApiVersion = String(env.META_API_VERSION || 'v23.0').trim();
+  const apiVersion = /^v\d+\.\d+$/.test(rawApiVersion) ? rawApiVersion : 'v23.0';
 
   const maxAttempts = Math.max(1, Math.min(20, Number(env.MARKETING_LEAD_ADS_MAX_ATTEMPTS || 5)));
   const leaseSeconds = Math.max(10, Math.min(600, Number(env.MARKETING_LEAD_ADS_LEASE_SECONDS || 60)));
