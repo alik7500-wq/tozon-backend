@@ -170,6 +170,20 @@ export class MockMetaLeadAdsProvider extends LeadAdsProvider {
     return found ? { ...found } : null;
   }
 
+  async getFormMetadata({ formId }) {
+    this.calls.push({ method: 'getFormMetadata', formId });
+    return {
+      formId: String(formId),
+      name: `TOZON PLAZA Instant Form (${formId})`,
+      status: 'ACTIVE',
+      locale: 'ru_RU',
+      questions: [
+        { key: 'full_name', type: 'FULL_NAME', label: 'ФИО' },
+        { key: 'phone_number', type: 'PHONE', label: 'Телефон' },
+      ],
+    };
+  }
+
   async listFormLeads({ formId, sinceIso = null } = {}) {
     this.calls.push({ method: 'listFormLeads', formId, sinceIso });
     const sinceMs = sinceIso ? Date.parse(sinceIso) : 0;
@@ -178,5 +192,23 @@ export class MockMetaLeadAdsProvider extends LeadAdsProvider {
       if (sinceMs && Date.parse(l.createdTime) <= sinceMs) return false;
       return true;
     });
+  }
+
+  async getFormLeads({ formId, sinceIso = null, cursor = null, limit = 100 } = {}) {
+    const all = await this.listFormLeads({ formId, sinceIso });
+    const offset = cursor ? Number(cursor) : 0;
+    const slice = all.slice(offset, offset + limit);
+    const nextCursor = offset + limit < all.length ? String(offset + limit) : null;
+    return { data: slice, nextCursor, hasMore: Boolean(nextCursor) };
+  }
+
+  async validateConnection({ pageId } = {}) {
+    this.calls.push({ method: 'validateConnection', pageId });
+    return {
+      connected: true,
+      isMock: true,
+      pageId: pageId || 'page_tozon_plaza_001',
+      pageName: 'TOZON PLAZA (Mock)',
+    };
   }
 }

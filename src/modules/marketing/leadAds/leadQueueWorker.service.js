@@ -138,10 +138,15 @@ export class LeadQueueWorkerService {
 
       const completed = await this._repo.markCompleted(job.id, {
         workerId: this._workerId,
+        expectedAttempt: Number(job.attempts),
         metaCampaignId: campaignId,
         metaAdsetId: adsetId,
         metaAdId: adId,
       });
+
+      if (!completed) {
+        return { outcome: 'STALE_WORKER_FENCED', job: null, touchpoint };
+      }
 
       return { outcome: 'COMPLETED', job: completed, touchpoint };
     } catch (err) {
@@ -154,6 +159,7 @@ export class LeadQueueWorkerService {
 
       const updated = await this._repo.markRetryOrDeadLetter(job.id, {
         workerId: this._workerId,
+        expectedAttempt: Number(job.attempts),
         errorCode,
         errorMessage: err?.message || errorCode,
         retryable,
@@ -162,7 +168,7 @@ export class LeadQueueWorkerService {
       });
 
       return {
-        outcome: updated?.status || 'DEAD_LETTER',
+        outcome: updated?.status || 'STALE_WORKER_FENCED',
         job: updated,
         errorCode,
       };

@@ -167,7 +167,7 @@ export class LeadQueueRepository {
     return res.rows || [];
   }
 
-  async markCompleted(eventId, { workerId, metaCampaignId = null, metaAdsetId = null, metaAdId = null } = {}) {
+  async markCompleted(eventId, { workerId, expectedAttempt = null, metaCampaignId = null, metaAdsetId = null, metaAdId = null } = {}) {
     const res = await this._pg.query(
       `UPDATE public.mkt_lead_ingest_queue
        SET status = 'COMPLETED',
@@ -182,15 +182,19 @@ export class LeadQueueRepository {
            processing_history = processing_history || jsonb_build_array(
              jsonb_build_object('at', NOW(), 'event', 'COMPLETED', 'workerId', $5::text)
            )
-       WHERE id = $1 AND status = 'PROCESSING'
+       WHERE id = $1
+         AND status = 'PROCESSING'
+         AND locked_by = $5::text
+         AND ($6::integer IS NULL OR attempts = $6::integer)
        RETURNING *`,
-      [eventId, metaCampaignId, metaAdsetId, metaAdId, String(workerId || 'worker')],
+      [eventId, metaCampaignId, metaAdsetId, metaAdId, String(workerId || 'worker'), expectedAttempt],
     );
     return res.rows[0] || null;
   }
 
   async markRetryOrDeadLetter(eventId, {
     workerId,
+    expectedAttempt = null,
     errorCode,
     errorMessage,
     retryable = true,
@@ -214,9 +218,12 @@ export class LeadQueueRepository {
            processing_history = processing_history || jsonb_build_array(
              jsonb_build_object('at', NOW(), 'event', CASE WHEN $2::boolean = FALSE OR attempts >= max_attempts THEN 'DEAD_LETTER' ELSE 'RETRY_SCHEDULED' END, 'workerId', $6::text, 'errorCode', $3::text)
            )
-       WHERE id = $1 AND status = 'PROCESSING'
+       WHERE id = $1
+         AND status = 'PROCESSING'
+         AND locked_by = $6::text
+         AND ($7::integer IS NULL OR attempts = $7::integer)
        RETURNING *`,
-      [eventId, Boolean(retryable), String(errorCode || 'ERROR'), safeMsg, String(backoffSeconds), String(workerId || 'worker')],
+      [eventId, Boolean(retryable), String(errorCode || 'ERROR'), safeMsg, String(backoffSeconds), String(workerId || 'worker'), expectedAttempt],
     );
     return res.rows[0] || null;
   }

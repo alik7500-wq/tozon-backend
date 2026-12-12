@@ -105,3 +105,72 @@ export function createDryRunCrmIntakeAdapter() {
     },
   };
 }
+
+/**
+ * Isolated Sandbox CRM Intake Adapter for M04.2A §14 testing.
+ * Exercises crm_intake_matches, ContactsService.resolveOrCreateActiveContactResult,
+ * and crm_intake_lead contracts WITHOUT creating real CRM leads in Production.
+ */
+export function createSandboxCrmIntakeAdapter({
+  findMatchesByPhone,
+  resolveActiveContact,
+  createLeadRecord,
+} = {}) {
+  return {
+    mode: 'SANDBOX_ISOLATED_ADAPTER',
+    async evaluateAndSimulateIntake({ projectId, normalizedLead }) {
+      if (!normalizedLead || normalizedLead.status === 'NEEDS_REVIEW' || !normalizedLead.contact?.phoneE164) {
+        return {
+          action: 'NEEDS_REVIEW',
+          reason: normalizedLead?.reviewReasons?.[0] || 'MISSING_OR_INVALID_PHONE',
+          crmLeadId: null,
+          contactId: null,
+          createdRealLead: false,
+        };
+      }
+
+      const phone = normalizedLead.contact.phoneE164;
+      const matches = typeof findMatchesByPhone === 'function'
+        ? await findMatchesByPhone(phone)
+        : [];
+      const contactRes = typeof resolveActiveContact === 'function'
+        ? await resolveActiveContact({ phone, fullName: normalizedLead.contact.fullName })
+        : { status: 'NEW', contacts: [] };
+
+      const existingContacts = contactRes.status === 'AMBIGUOUS'
+        ? (contactRes.candidateIds || []).map(id => ({ id, archived: false }))
+        : (contactRes.contact ? [{ id: contactRes.contact.id, archived: false }] : []);
+
+      const decision = evaluateBusinessDeduplication({
+        projectId,
+        normalizedPhone: phone,
+        existingContactsByPhone: existingContacts,
+        existingActiveLeadsForProject: matches,
+      });
+
+      if (decision.action === 'HOLD_AMBIGUOUS_CONTACT') {
+        return { ...decision, crmLeadId: null, contactId: null, createdRealLead: false };
+      }
+      if (decision.action === 'APPEND_REPEAT_TOUCHPOINT') {
+        return { ...decision, crmLeadId: decision.existingLeadId, createdRealLead: false };
+      }
+
+      if (typeof createLeadRecord === 'function') {
+        const sim = await createLeadRecord({
+          projectId,
+          contactId: decision.contactId,
+          phoneE164: phone,
+          fullName: normalizedLead.contact.fullName,
+        });
+        return {
+          ...decision,
+          crmLeadId: sim?.leadId ?? null,
+          contactId: sim?.contactId ?? decision.contactId,
+          createdRealLead: false,
+        };
+      }
+
+      return { ...decision, crmLeadId: null, createdRealLead: false };
+    },
+  };
+}

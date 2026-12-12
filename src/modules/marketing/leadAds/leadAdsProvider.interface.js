@@ -38,9 +38,27 @@ export class LeadAdsProvider {
   }
 
   /**
-   * Fetch recent leads for a form (Recovery Sync within Meta 90-day retention window).
+   * Fetch form metadata (name, status, questions) by form_id.
    */
+  async getFormMetadata(_params) {
+    throw new Error('LeadAdsProvider.getFormMetadata() must be implemented');
+  }
+
+  /**
+   * Fetch recent leads for a form with pagination (Recovery Sync).
+   */
+  async getFormLeads(params) {
+    return this.listFormLeads(params);
+  }
+
   async listFormLeads(_params) {
     throw new Error('LeadAdsProvider.listFormLeads() must be implemented');
+  }
+
+  /**
+   * Validate Page / Token connectivity without fetching real lead PII.
+   */
+  async validateConnection(_params) {
+    throw new Error('LeadAdsProvider.validateConnection() must be implemented');
   }
 }
