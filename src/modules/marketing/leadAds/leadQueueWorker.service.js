@@ -73,6 +73,7 @@ export class LeadQueueWorkerService {
     });
     if (!job) return null;
 
+    const startedAt = Date.now();
     try {
       const lead = await this._provider.getLeadById({
         leadgenId: job.external_lead_id,
@@ -148,6 +149,17 @@ export class LeadQueueWorkerService {
         return { outcome: 'STALE_WORKER_FENCED', job: null, touchpoint };
       }
 
+      if (typeof this._repo.recordProcessingAttempt === 'function') {
+        await this._repo.recordProcessingAttempt({
+          queueEventId: job.id,
+          projectId: job.project_id,
+          attemptNumber: Number(job.attempts),
+          workerId: this._workerId,
+          outcome: 'COMPLETED',
+          durationMs: Date.now() - startedAt,
+        });
+      }
+
       return { outcome: 'COMPLETED', job: completed, touchpoint };
     } catch (err) {
       const retryable = err instanceof MarketingApiError ? Boolean(err.retryable) : true;
@@ -164,8 +176,22 @@ export class LeadQueueWorkerService {
         errorMessage: err?.message || errorCode,
         retryable,
         backoffSeconds,
-        knownSecrets: [this._config.appSecret, this._config.verifyToken],
+        knownSecrets: [this._config.appSecret, this._config.verifyToken, this._config.sandboxDatabaseUrl],
       });
+
+      if (updated && typeof this._repo.recordProcessingAttempt === 'function') {
+        await this._repo.recordProcessingAttempt({
+          queueEventId: job.id,
+          projectId: job.project_id,
+          attemptNumber: Number(job.attempts),
+          workerId: this._workerId,
+          outcome: updated.status === 'DEAD_LETTER' ? 'DEAD_LETTER' : 'RETRY_SCHEDULED',
+          errorCode,
+          errorMessage: err?.message || errorCode,
+          durationMs: Date.now() - startedAt,
+          knownSecrets: [this._config.appSecret, this._config.verifyToken, this._config.sandboxDatabaseUrl],
+        });
+      }
 
       return {
         outcome: updated?.status || 'STALE_WORKER_FENCED',
@@ -178,7 +204,7 @@ export class LeadQueueWorkerService {
   /**
    * Safe manual replay of a DEAD_LETTER or QUARANTINED job after issue resolution.
    */
-  async replayDeadLetter(eventId, { actorId }) {
+  async replayDeadLetter(eventId, { actorId, allowedProjectIds = null }) {
     const list = await this._repo.listQueue({ statuses: ['DEAD_LETTER', 'QUARANTINED'], limit: 200 });
     const target = list.find(e => e.id === eventId);
     if (!target) {
@@ -186,6 +212,15 @@ export class LeadQueueWorkerService {
         code: 'MARKETING_DLQ_EVENT_NOT_FOUND',
         statusCode: 404,
       });
+    }
+
+    if (Array.isArray(allowedProjectIds)) {
+      if (target.project_id === null || target.project_id === undefined || !allowedProjectIds.includes(Number(target.project_id))) {
+        throw new MarketingApiError('Доступ к повторной обработке события другого проекта запрещён', {
+          code: 'MARKETING_LEADS_PROJECT_FORBIDDEN',
+          statusCode: 403,
+        });
+      }
     }
 
     let bindingId = target.binding_id;

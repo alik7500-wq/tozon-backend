@@ -57,6 +57,10 @@ export class LeadRecoverySyncService {
 
     const projectId = Number(bindingRes.binding.project_id);
     const lockKey = `${projectId}:${formId}`;
+    const hasPersistentCheckpoints = typeof this._repo.acquireRecoveryLock === 'function'
+      && typeof this._repo.releaseRecoveryLock === 'function';
+    const workerId = `recovery-sync-${process.pid}`;
+
     if (this._inFlightKeys.has(lockKey)) {
       throw new MarketingApiError(`Recovery Sync для формы ${formId} (projectId=${projectId}) уже выполняется`, {
         code: 'RECOVERY_SYNC_IN_FLIGHT',
@@ -65,15 +69,35 @@ export class LeadRecoverySyncService {
       });
     }
 
+    let persistentLock = null;
+    if (hasPersistentCheckpoints) {
+      persistentLock = await this._repo.acquireRecoveryLock({
+        projectId,
+        metaPageId,
+        metaFormId: formId,
+        workerId,
+        leaseSeconds: this._config.leaseSeconds || 120,
+      });
+      if (!persistentLock.acquired) {
+        throw new MarketingApiError(`Recovery Sync для формы ${formId} (projectId=${projectId}) уже выполняется другим процессом`, {
+          code: 'RECOVERY_SYNC_IN_FLIGHT',
+          statusCode: 409,
+          retryable: false,
+        });
+      }
+    }
+
     this._inFlightKeys.add(lockKey);
+    let newestCreatedIso = null;
+    let syncFailedError = null;
     try {
-      const existingCheckpoint = this.getCheckpoint(projectId, formId);
+      const existingCheckpoint = persistentLock?.checkpointIso || this.getCheckpoint(projectId, formId);
       const boundedWindowDays = Math.max(1, Math.min(90, Number(windowDays || 7)));
       const sinceIso = existingCheckpoint || new Date(Date.now() - boundedWindowDays * 86400 * 1000).toISOString();
 
       let cursor = null;
       let pagesFetched = 0;
-      let newestCreatedIso = existingCheckpoint;
+      newestCreatedIso = existingCheckpoint;
       const report = {
         projectId,
         metaPageId: String(metaPageId),
@@ -153,8 +177,24 @@ export class LeadRecoverySyncService {
       }
 
       return report;
+    } catch (err) {
+      syncFailedError = err;
+      throw err;
     } finally {
       this._inFlightKeys.delete(lockKey);
+      if (hasPersistentCheckpoints && persistentLock && !persistentLock.fallbackInMemory) {
+        await this._repo.releaseRecoveryLock({
+          projectId,
+          metaPageId,
+          metaFormId: formId,
+          workerId,
+          checkpointIso: newestCreatedIso,
+          status: syncFailedError ? 'FAILED' : 'SUCCEEDED',
+          errorCode: syncFailedError?.code || null,
+          errorMessage: syncFailedError?.message || null,
+          knownSecrets: [this._config.appSecret, this._config.verifyToken, this._config.sandboxDatabaseUrl],
+        });
+      }
     }
   }
 }

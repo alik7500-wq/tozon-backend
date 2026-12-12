@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveLeadAdsConfig } from './leadAds.config.js';
 import { InMemoryLeadQueueRepository } from './inMemoryLeadQueue.repository.js';
 import { LeadQueueRepository } from './leadQueue.repository.js';
+import { createPostgresSandboxClient } from './postgresSandboxClient.js';
 import { MetaLeadWebhookService } from './leadWebhook.service.js';
 import { LeadQueueWorkerService } from './leadQueueWorker.service.js';
 import { MockMetaLeadAdsProvider } from './mockMetaLeadAds.provider.js';
@@ -16,12 +17,13 @@ const __filename = fileURLToPath(import.meta.url);
 
 /**
  * Creates a memory-optimized (<100 MiB RSS) isolated Express application for the
- * Render Free Tier (512 MiB) Marketing Lead Ads Webhook Sandbox service (M04.2.1).
+ * Render Free Tier (512 MiB) Marketing Lead Ads Webhook Sandbox service (M04.2.1 + M04.3).
  *
- * - Defaults to lightweight zero-WASM InMemoryLeadQueueRepository (avoids PGlite ~350+ MiB WASM OOM).
+ * - Supports persistent Supabase PostgreSQL Sandbox via MARKETING_LEAD_ADS_STORAGE_MODE=postgres
+ *   + MARKETING_SANDBOX_DATABASE_URL (fail-closed Production DB guard).
+ * - Falls back to lightweight zero-WASM InMemoryLeadQueueRepository ONLY when storageMode=memory.
  * - Preserves raw request bytes for HMAC-SHA256 verification before any JSON parser.
  * - Completely isolated from Production Supabase DB, Instagram Direct Webhook, and POPUTKI.ONLINE.
- * - Ephemeral storage ONLY (state resets on restart/spin-down; never claimed as persistent).
  */
 export async function createLeadAdsWebhookSandboxApp({
   pgClient = null,
@@ -31,14 +33,23 @@ export async function createLeadAdsWebhookSandboxApp({
   logger = null,
 } = {}) {
   const cfg = config || resolveLeadAdsConfig();
-  const isEphemeralInMemory = !pgClient;
-  const queueRepo = pgClient
-    ? new LeadQueueRepository(pgClient)
+  let activePgClient = pgClient;
+  let ownsPgClient = false;
+
+  if (!activePgClient && cfg.storageMode === 'postgres') {
+    // Fail-closed: validates URI against Production DB guard before opening any connection
+    activePgClient = createPostgresSandboxClient(cfg.sandboxDatabaseUrl);
+    ownsPgClient = true;
+  }
+
+  const isEphemeralInMemory = !activePgClient;
+  const queueRepo = activePgClient
+    ? new LeadQueueRepository(activePgClient)
     : new InMemoryLeadQueueRepository();
 
   if (pilotBinding?.metaPageId && pilotBinding?.projectId) {
-    if (pgClient) {
-      await pgClient.query(
+    if (activePgClient) {
+      await activePgClient.query(
         `INSERT INTO public.mkt_lead_channel_bindings
            (project_id, channel_type, meta_page_id, meta_ad_account_id, meta_form_id, is_active)
          VALUES ($1, 'META_LEAD_ADS', $2, $3, $4, TRUE)
@@ -85,18 +96,33 @@ export async function createLeadAdsWebhookSandboxApp({
   app.disable('x-powered-by');
   app.use(helmet());
 
-  // Health check (never exposes secrets or tokens)
-  app.get('/health', (_req, res) => {
-    res.status(200).json({
-      ok: true,
+  // Health check (never exposes secrets, tokens, or connection URIs)
+  app.get('/health', async (_req, res) => {
+    let dbReachable = true;
+    if (activePgClient) {
+      try {
+        if (typeof activePgClient.healthCheck === 'function') {
+          dbReachable = await activePgClient.healthCheck();
+        } else {
+          await activePgClient.query('SELECT 1');
+          dbReachable = true;
+        }
+      } catch {
+        dbReachable = false;
+      }
+    }
+    const statusCode = dbReachable ? 200 : 503;
+    res.status(statusCode).json({
+      ok: dbReachable,
       service: 'tozon-marketing-webhook-sandbox',
       provider: activeProvider.getProviderId(),
       isMock: activeProvider.isMock(),
       webhookEnabled: cfg.webhookEnabled,
       workerEnabled: cfg.workerEnabled,
       apiVersion: cfg.apiVersion,
-      dbMode: isEphemeralInMemory ? 'EPHEMERAL_IN_MEMORY_SANDBOX' : 'ISOLATED_POSTGRES_SANDBOX',
+      dbMode: isEphemeralInMemory ? 'EPHEMERAL_IN_MEMORY_SANDBOX' : 'PERSISTENT_POSTGRES_SANDBOX',
       ephemeralStorage: isEphemeralInMemory,
+      dbReachable,
     });
   });
 
@@ -109,7 +135,13 @@ export async function createLeadAdsWebhookSandboxApp({
     logger: logger || undefined,
   }));
 
-  return { app, db: pgClient || queueRepo, queueRepo, webhookService, workerService, provider: activeProvider };
+  const close = async () => {
+    if (ownsPgClient && activePgClient && typeof activePgClient.close === 'function') {
+      await activePgClient.close();
+    }
+  };
+
+  return { app, db: activePgClient || queueRepo, queueRepo, webhookService, workerService, provider: activeProvider, close };
 }
 
 // Standalone entrypoint when invoked directly on Render Free Tier (binds 0.0.0.0:$PORT)
@@ -125,11 +157,19 @@ if (process.argv[1] && resolve(process.argv[1]) === __filename) {
     }
     : null;
 
-  createLeadAdsWebhookSandboxApp({ pilotBinding }).then(({ app }) => {
-    app.listen(port, host, () => {
+  createLeadAdsWebhookSandboxApp({ pilotBinding }).then(({ app, db, close }) => {
+    const modeLabel = db && typeof db.query === 'function' ? 'persistent postgres sandbox' : 'ephemeral in-memory sandbox';
+    const server = app.listen(port, host, () => {
       const rssMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
-      console.log(`[tozon-marketing-webhook-sandbox] listening on http://${host}:${port} (ephemeral in-memory sandbox, RSS=${rssMb} MiB)`);
+      console.log(`[tozon-marketing-webhook-sandbox] listening on http://${host}:${port} (${modeLabel}, RSS=${rssMb} MiB)`);
     });
+    const shutdown = () => {
+      server.close(() => {
+        close().finally(() => process.exit(0));
+      });
+    };
+    process.on('SIGTERM', shutdown);
+    process.on('SIGINT', shutdown);
   }).catch((err) => {
     console.error('[tozon-marketing-webhook-sandbox] failed to start:', err.message);
     process.exit(1);

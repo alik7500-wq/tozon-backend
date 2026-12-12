@@ -351,4 +351,202 @@ export class LeadQueueRepository {
     );
     return res.rows || [];
   }
+
+  /**
+   * Inserts or updates a verified Page/Form -> Project binding (M04.3).
+   */
+  async upsertChannelBinding({
+    projectId,
+    channelType = 'META_LEAD_ADS',
+    metaPageId,
+    metaAdAccountId = null,
+    metaFormId = null,
+    authConfigRef = null,
+    isActive = true,
+  }) {
+    const res = await this._pg.query(
+      `INSERT INTO public.mkt_lead_channel_bindings (
+         project_id, channel_type, meta_page_id, meta_ad_account_id,
+         meta_form_id, auth_config_ref, is_active
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [
+        Number(projectId),
+        String(channelType),
+        String(metaPageId),
+        metaAdAccountId ? String(metaAdAccountId) : null,
+        metaFormId ? String(metaFormId) : null,
+        authConfigRef ? String(authConfigRef) : null,
+        Boolean(isActive),
+      ],
+    );
+    return res.rows[0] || null;
+  }
+
+  /**
+   * Appends a normalized attempt/error record into mkt_lead_processing_attempts (M04.3).
+   * Tolerates pre-089 test schemas cleanly without breaking older M04.1/M04.2 tests.
+   */
+  async recordProcessingAttempt({
+    queueEventId,
+    projectId = null,
+    attemptNumber = 1,
+    workerId = 'worker',
+    outcome,
+    errorCode = null,
+    errorMessage = null,
+    durationMs = null,
+    knownSecrets = [],
+  }) {
+    const safeMsg = errorMessage
+      ? scrubSecretsAndPii(errorMessage, knownSecrets).slice(0, 500)
+      : null;
+    try {
+      const res = await this._pg.query(
+        `INSERT INTO public.mkt_lead_processing_attempts (
+           queue_event_id, project_id, attempt_number, worker_id,
+           outcome, error_code, error_message, duration_ms
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING *`,
+        [
+          queueEventId,
+          projectId !== null && projectId !== undefined ? Number(projectId) : null,
+          Math.max(1, Number(attemptNumber || 1)),
+          String(workerId || 'worker'),
+          String(outcome),
+          errorCode ? String(errorCode) : null,
+          safeMsg,
+          durationMs !== null && durationMs !== undefined ? Math.max(0, Math.round(Number(durationMs))) : null,
+        ],
+      );
+      return res.rows[0] || null;
+    } catch (err) {
+      if (err?.code === '42P01' || /mkt_lead_processing_attempts/i.test(String(err?.message || ''))) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async listProcessingAttempts(queueEventId, { limit = 50 } = {}) {
+    const res = await this._pg.query(
+      `SELECT id, queue_event_id, project_id, attempt_number, worker_id,
+              outcome, error_code, error_message, duration_ms, created_at
+       FROM public.mkt_lead_processing_attempts
+       WHERE queue_event_id = $1
+       ORDER BY attempt_number ASC, created_at ASC
+       LIMIT $2`,
+      [queueEventId, Math.max(1, Math.min(200, Number(limit || 50)))],
+    );
+    return res.rows || [];
+  }
+
+  /**
+   * Acquires a persistent PostgreSQL lease lock for Recovery Sync (resolves M04.2B tech debt).
+   * Returns { acquired: true, checkpointIso } or { acquired: false }.
+   */
+  async acquireRecoveryLock({ projectId, metaPageId, metaFormId, workerId = 'recovery-sync', leaseSeconds = 120 }) {
+    try {
+      const res = await this._pg.query(
+        `INSERT INTO public.mkt_lead_recovery_checkpoints (
+           project_id, meta_page_id, meta_form_id,
+           last_sync_started_at, locked_by, lease_expires_at, last_status, updated_at
+         )
+         VALUES ($1, $2, $3, NOW(), $4, NOW() + ($5 || ' seconds')::interval, 'RUNNING', NOW())
+         ON CONFLICT (project_id, meta_page_id, meta_form_id)
+         DO UPDATE SET
+           last_sync_started_at = NOW(),
+           locked_by = EXCLUDED.locked_by,
+           lease_expires_at = EXCLUDED.lease_expires_at,
+           last_status = 'RUNNING',
+           updated_at = NOW()
+         WHERE public.mkt_lead_recovery_checkpoints.locked_by IS NULL
+            OR public.mkt_lead_recovery_checkpoints.lease_expires_at < NOW()
+         RETURNING last_synced_lead_created_at`,
+        [Number(projectId), String(metaPageId), String(metaFormId), String(workerId), String(leaseSeconds)],
+      );
+      if (res.rows.length === 0) {
+        return { acquired: false, checkpointIso: null };
+      }
+      const ts = res.rows[0].last_synced_lead_created_at;
+      return {
+        acquired: true,
+        checkpointIso: ts ? new Date(ts).toISOString() : null,
+      };
+    } catch (err) {
+      if (err?.code === '42P01' || /mkt_lead_recovery_checkpoints/i.test(String(err?.message || ''))) {
+        return { acquired: true, checkpointIso: null, fallbackInMemory: true };
+      }
+      throw err;
+    }
+  }
+
+  async releaseRecoveryLock({
+    projectId,
+    metaPageId,
+    metaFormId,
+    workerId = 'recovery-sync',
+    checkpointIso = null,
+    status = 'SUCCEEDED',
+    errorCode = null,
+    errorMessage = null,
+    knownSecrets = [],
+  }) {
+    const safeErr = errorMessage ? scrubSecretsAndPii(errorMessage, knownSecrets).slice(0, 500) : null;
+    try {
+      const res = await this._pg.query(
+        `UPDATE public.mkt_lead_recovery_checkpoints
+         SET last_synced_lead_created_at = COALESCE($5::timestamptz, last_synced_lead_created_at),
+             last_sync_completed_at = NOW(),
+             locked_by = NULL,
+             lease_expires_at = NULL,
+             last_status = $6,
+             last_error_code = $7,
+             last_error_message = $8,
+             updated_at = NOW()
+         WHERE project_id = $1
+           AND meta_page_id = $2
+           AND meta_form_id = $3
+           AND locked_by = $4
+         RETURNING *`,
+        [
+          Number(projectId),
+          String(metaPageId),
+          String(metaFormId),
+          String(workerId),
+          checkpointIso || null,
+          String(status),
+          errorCode ? String(errorCode) : null,
+          safeErr,
+        ],
+      );
+      return res.rows[0] || null;
+    } catch (err) {
+      if (err?.code === '42P01' || /mkt_lead_recovery_checkpoints/i.test(String(err?.message || ''))) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  async getRecoveryCheckpoint({ projectId, metaPageId, metaFormId }) {
+    try {
+      const res = await this._pg.query(
+        `SELECT last_synced_lead_created_at, last_status, last_sync_completed_at
+         FROM public.mkt_lead_recovery_checkpoints
+         WHERE project_id = $1 AND meta_page_id = $2 AND meta_form_id = $3`,
+        [Number(projectId), String(metaPageId), String(metaFormId)],
+      );
+      const row = res.rows[0];
+      if (!row || !row.last_synced_lead_created_at) return null;
+      return new Date(row.last_synced_lead_created_at).toISOString();
+    } catch (err) {
+      if (err?.code === '42P01' || /mkt_lead_recovery_checkpoints/i.test(String(err?.message || ''))) {
+        return null;
+      }
+      throw err;
+    }
+  }
 }

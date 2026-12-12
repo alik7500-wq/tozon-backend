@@ -21,12 +21,21 @@ export function resolveLeadAdsConfig(env = process.env) {
   const leaseSeconds = Math.max(10, Math.min(600, Number(env.MARKETING_LEAD_ADS_LEASE_SECONDS || 60)));
   const maxBodyBytes = Math.max(1024, Math.min(1024 * 1024, Number(env.MARKETING_LEAD_ADS_MAX_BODY_BYTES || 262144)));
 
+  const sandboxDatabaseUrl = String(env.MARKETING_SANDBOX_DATABASE_URL || '').trim();
+  const storageModeRaw = String(env.MARKETING_LEAD_ADS_STORAGE_MODE || '').trim().toLowerCase();
+  const storageMode = storageModeRaw
+    ? (storageModeRaw === 'postgres' ? 'postgres' : 'memory')
+    : (sandboxDatabaseUrl ? 'postgres' : 'memory');
+
   return Object.freeze({
     enabled,
     provider,
     webhookEnabled,
     workerEnabled,
     recoveryEnabled,
+    storageMode,
+    hasSandboxDatabaseUrl: sandboxDatabaseUrl.length > 0,
+    sandboxDatabaseUrl, // internal only — NEVER log or return in API DTOs
     hasAppSecret: appSecret.length > 0,
     hasVerifyToken: verifyToken.length > 0,
     appSecret, // internal only — NEVER log or return in API DTOs

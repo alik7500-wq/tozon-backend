@@ -166,7 +166,12 @@ export function createLeadAdsRouter({ webhookService, workerService, queueRepo, 
           error: { code: 'MARKETING_LEADS_FORBIDDEN', message: 'Недостаточно прав (marketing.leads.manage)' },
         });
       }
-      const replayed = await workerService.replayDeadLetter(req.params.id, { actorId: req.user?.id });
+      const allowed = getAllowedMarketingProjectIds(req.user);
+      const allowedProjectIds = allowed === null ? null : [...allowed];
+      const replayed = await workerService.replayDeadLetter(req.params.id, {
+        actorId: req.user?.id,
+        allowedProjectIds,
+      });
       return res.status(200).json({ success: true, data: replayed });
     } catch (err) {
       return sendError(res, err);

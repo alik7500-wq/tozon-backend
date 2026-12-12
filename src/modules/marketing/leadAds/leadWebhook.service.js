@@ -194,30 +194,30 @@ export class MetaLeadWebhookService {
 
         summary.received += 1;
 
-        // NEVER trust external project_id — resolve strictly from verified active channel binding
-        const bindingRes = await this._repo.resolveActiveBinding({
-          channelType: 'META_LEAD_ADS',
-          metaPageId: pageId,
-          metaFormId: formId,
-        });
-
-        const isQuarantined = bindingRes.status !== 'MATCHED';
-        const quarantineReason = bindingRes.status === 'NOT_FOUND'
-          ? `UNKNOWN_OR_INACTIVE_PAGE:${pageId}`
-          : (bindingRes.status === 'AMBIGUOUS' ? `AMBIGUOUS_BINDING:${pageId}` : null);
-
-        // Sanitized metadata only (never store secrets or raw PII)
-        const sanitizedPayload = {
-          leadgen_id: leadgenId,
-          page_id: pageId,
-          form_id: formId,
-          ad_id: adId,
-          adset_id: adsetId,
-          created_time: val.created_time || null,
-          external_project_id_ignored: val.project_id !== undefined,
-        };
-
         try {
+          // NEVER trust external project_id — resolve strictly from verified active channel binding
+          const bindingRes = await this._repo.resolveActiveBinding({
+            channelType: 'META_LEAD_ADS',
+            metaPageId: pageId,
+            metaFormId: formId,
+          });
+
+          const isQuarantined = bindingRes.status !== 'MATCHED';
+          const quarantineReason = bindingRes.status === 'NOT_FOUND'
+            ? `UNKNOWN_OR_INACTIVE_PAGE:${pageId}`
+            : (bindingRes.status === 'AMBIGUOUS' ? `AMBIGUOUS_BINDING:${pageId}` : null);
+
+          // Sanitized metadata only (never store secrets or raw PII)
+          const sanitizedPayload = {
+            leadgen_id: leadgenId,
+            page_id: pageId,
+            form_id: formId,
+            ad_id: adId,
+            adset_id: adsetId,
+            created_time: val.created_time || null,
+            external_project_id_ignored: val.project_id !== undefined,
+          };
+
           const enq = await this._repo.enqueueEvent({
             bindingId: bindingRes.binding?.id || null,
             projectId: bindingRes.binding ? Number(bindingRes.binding.project_id) : null,
@@ -270,9 +270,17 @@ export class MetaLeadWebhookService {
             });
           }
         } catch (dbErr) {
+          this._emitLog('WEBHOOK_PERSISTENCE_FAILED', {
+            request_id: reqId,
+            leadgen_id: leadgenId,
+            page_id: pageId,
+            signature_verified: true,
+            http_status: 503,
+            error_code: 'WEBHOOK_PERSISTENCE_FAILED',
+          });
           // Fail-closed: NEVER ACK 200 if durable persistence fails
           throw new MarketingApiError(
-            `Ошибка сохранения входящего события в очередь: ${scrubSecretsAndPii(dbErr?.message, [this._config.appSecret, this._config.verifyToken])}`,
+            `Ошибка сохранения входящего события в очередь: ${scrubSecretsAndPii(dbErr?.message, [this._config.appSecret, this._config.verifyToken, this._config.sandboxDatabaseUrl])}`,
             { code: 'WEBHOOK_PERSISTENCE_FAILED', statusCode: 503, retryable: true },
           );
         }
