@@ -10,6 +10,7 @@ describe('M04.1 — Meta Lead Ads Webhook HTTP Integration (v27.0 + Isolated San
   let server;
   let baseUrl;
   let ctx;
+  const capturedLogs = [];
 
   beforeAll(async () => {
     const config = resolveLeadAdsConfig({
@@ -24,6 +25,7 @@ describe('M04.1 — Meta Lead Ads Webhook HTTP Integration (v27.0 + Isolated San
 
     ctx = await createLeadAdsWebhookSandboxApp({
       config,
+      logger: (entry) => capturedLogs.push(entry),
       pilotBinding: {
         projectId: 3,
         metaPageId: 'page_tozon_plaza_001',
@@ -138,5 +140,23 @@ describe('M04.1 — Meta Lead Ads Webhook HTTP Integration (v27.0 + Isolated San
     // Unauthenticated DLQ access -> 403
     const dlqUnauth = await fetch(`${baseUrl}/api/marketing/lead-ads/dlq`);
     expect(dlqUnauth.status).toBe(403);
+
+    // M04.2.3: Verify all 6 structured log events emitted with request_id, leadgen_id, status & ZERO secrets/raw body
+    const eventTypes = new Set(capturedLogs.map(l => l.event));
+    for (const requiredEvent of [
+      'WEBHOOK_RECEIVED',
+      'WEBHOOK_SIGNATURE_VERIFIED',
+      'WEBHOOK_SIGNATURE_REJECTED',
+      'LEAD_EVENT_ENQUEUED',
+      'LEAD_EVENT_DUPLICATE',
+      'WEBHOOK_RESPONSE_SENT',
+    ]) {
+      expect(eventTypes.has(requiredEvent), `Expected structured log event ${requiredEvent}`).toBe(true);
+    }
+    const serializedLogs = JSON.stringify(capturedLogs);
+    expect(serializedLogs).not.toContain(TEST_SECRET);
+    expect(serializedLogs).not.toContain(TEST_VERIFY);
+    expect(serializedLogs).not.toContain(validSig);
+    expect(capturedLogs.every(l => Boolean(l.ts) && Boolean(l.request_id))).toBe(true);
   });
 });

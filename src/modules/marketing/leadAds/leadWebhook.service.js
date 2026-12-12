@@ -55,11 +55,24 @@ export function verifyMetaSignature256({ rawBody, signatureHeader, appSecret }) 
  * Meta Lead Ads Webhook Receiver Service (M04.1 §5).
  * Strictly isolated from Instagram Direct Webhook.
  */
+const defaultWebhookLogger = (entry) => {
+  console.log(JSON.stringify(entry));
+};
+
 export class MetaLeadWebhookService {
-  constructor({ queueRepo, config = null } = {}) {
+  constructor({ queueRepo, config = null, logger = defaultWebhookLogger } = {}) {
     if (!queueRepo) throw new Error('MetaLeadWebhookService requires queueRepo');
     this._repo = queueRepo;
     this._config = config || resolveLeadAdsConfig();
+    this._log = typeof logger === 'function' ? logger : defaultWebhookLogger;
+  }
+
+  _emitLog(event, fields = {}) {
+    this._log({
+      ts: new Date().toISOString(),
+      event,
+      ...fields,
+    });
   }
 
   /**
@@ -104,7 +117,8 @@ export class MetaLeadWebhookService {
    * strictly from active mkt_lead_channel_bindings (NEVER trusting external project_id),
    * and durably enqueues events BEFORE returning ACK.
    */
-  async receiveWebhook({ rawBody, signatureHeader, payload }) {
+  async receiveWebhook({ rawBody, signatureHeader, payload, requestId = null }) {
+    const reqId = requestId || crypto.randomUUID();
     if (!this._config.webhookEnabled) {
       throw new MarketingApiError('Meta Lead Ads Webhook отключён (MARKETING_LEAD_ADS_WEBHOOK_ENABLED=false)', {
         code: 'WEBHOOK_DISABLED',
@@ -122,11 +136,25 @@ export class MetaLeadWebhookService {
       });
     }
 
-    verifyMetaSignature256({
-      rawBody: buf,
-      signatureHeader,
-      appSecret: this._config.appSecret,
-    });
+    try {
+      verifyMetaSignature256({
+        rawBody: buf,
+        signatureHeader,
+        appSecret: this._config.appSecret,
+      });
+      this._emitLog('WEBHOOK_SIGNATURE_VERIFIED', {
+        request_id: reqId,
+        signature_verified: true,
+      });
+    } catch (sigErr) {
+      this._emitLog('WEBHOOK_SIGNATURE_REJECTED', {
+        request_id: reqId,
+        signature_verified: false,
+        error_code: sigErr?.code || 'WEBHOOK_SIGNATURE_INVALID',
+        http_status: sigErr?.statusCode || 403,
+      });
+      throw sigErr;
+    }
 
     if (!payload || payload.object !== 'page' || !Array.isArray(payload.entry)) {
       throw new MarketingApiError('Некорректная структура события Meta Lead Ads Webhook (ожидается object="page" и массив entry)', {
@@ -209,12 +237,37 @@ export class MetaLeadWebhookService {
           if (enq.duplicate) {
             summary.duplicates += 1;
             summary.events.push({ leadgenId, status: 'DUPLICATE' });
+            this._emitLog('LEAD_EVENT_DUPLICATE', {
+              request_id: reqId,
+              leadgen_id: leadgenId,
+              page_id: pageId,
+              signature_verified: true,
+            });
           } else if (isQuarantined) {
             summary.quarantined += 1;
             summary.events.push({ id: enq.event.id, leadgenId, status: 'QUARANTINED', quarantineReason });
+            this._emitLog('LEAD_EVENT_ENQUEUED', {
+              request_id: reqId,
+              leadgen_id: leadgenId,
+              page_id: pageId,
+              form_id: formId,
+              project_id: null,
+              queue_status: 'QUARANTINED',
+              quarantine_reason: quarantineReason,
+              signature_verified: true,
+            });
           } else {
             summary.enqueued += 1;
             summary.events.push({ id: enq.event.id, leadgenId, projectId: Number(bindingRes.binding.project_id), status: 'RECEIVED' });
+            this._emitLog('LEAD_EVENT_ENQUEUED', {
+              request_id: reqId,
+              leadgen_id: leadgenId,
+              page_id: pageId,
+              form_id: formId,
+              project_id: Number(bindingRes.binding.project_id),
+              queue_status: 'RECEIVED',
+              signature_verified: true,
+            });
           }
         } catch (dbErr) {
           // Fail-closed: NEVER ACK 200 if durable persistence fails

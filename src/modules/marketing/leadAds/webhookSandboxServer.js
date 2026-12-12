@@ -28,6 +28,7 @@ export async function createLeadAdsWebhookSandboxApp({
   config = null,
   provider = null,
   pilotBinding = null,
+  logger = null,
 } = {}) {
   const cfg = config || resolveLeadAdsConfig();
   const isEphemeralInMemory = !pgClient;
@@ -61,7 +62,7 @@ export async function createLeadAdsWebhookSandboxApp({
     }
   }
 
-  const webhookService = new MetaLeadWebhookService({ queueRepo, config: cfg });
+  const webhookService = new MetaLeadWebhookService({ queueRepo, config: cfg, logger: logger || undefined });
   const activeProvider = provider || (
     cfg.provider === 'live' && cfg.enabled
       ? new LiveMetaLeadAdsProvider({
@@ -105,6 +106,7 @@ export async function createLeadAdsWebhookSandboxApp({
     workerService,
     queueRepo,
     maxBodyBytes: cfg.maxBodyBytes,
+    logger: logger || undefined,
   }));
 
   return { app, db: pgClient || queueRepo, queueRepo, webhookService, workerService, provider: activeProvider };
