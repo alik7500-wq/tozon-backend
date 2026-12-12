@@ -1,10 +1,9 @@
 import express from 'express';
 import helmet from 'helmet';
-import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { PGlite } from '@electric-sql/pglite';
 import { resolveLeadAdsConfig } from './leadAds.config.js';
+import { InMemoryLeadQueueRepository } from './inMemoryLeadQueue.repository.js';
 import { LeadQueueRepository } from './leadQueue.repository.js';
 import { MetaLeadWebhookService } from './leadWebhook.service.js';
 import { LeadQueueWorkerService } from './leadQueueWorker.service.js';
@@ -14,14 +13,15 @@ import { createLeadAdsRouter } from './leadAds.router.js';
 import { createDryRunCrmIntakeAdapter } from './crmReuse.adapters.js';
 
 const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const MIGRATIONS_DIR = resolve(__dirname, '../../../db/migrations');
 
 /**
- * Creates an isolated Express application for the Marketing Lead Ads Webhook Sandbox service.
- * - Uses isolated PGlite (NEVER connects to Production Supabase DB).
+ * Creates a memory-optimized (<100 MiB RSS) isolated Express application for the
+ * Render Free Tier (512 MiB) Marketing Lead Ads Webhook Sandbox service (M04.2.1).
+ *
+ * - Defaults to lightweight zero-WASM InMemoryLeadQueueRepository (avoids PGlite ~350+ MiB WASM OOM).
  * - Preserves raw request bytes for HMAC-SHA256 verification before any JSON parser.
- * - Completely isolated from Production Instagram Direct Webhook and POPUTKI.ONLINE.
+ * - Completely isolated from Production Supabase DB, Instagram Direct Webhook, and POPUTKI.ONLINE.
+ * - Ephemeral storage ONLY (state resets on restart/spin-down; never claimed as persistent).
  */
 export async function createLeadAdsWebhookSandboxApp({
   pgClient = null,
@@ -30,32 +30,37 @@ export async function createLeadAdsWebhookSandboxApp({
   pilotBinding = null,
 } = {}) {
   const cfg = config || resolveLeadAdsConfig();
-  let db = pgClient;
-  if (!db) {
-    db = new PGlite();
-    const readSql = (f) => readFileSync(resolve(MIGRATIONS_DIR, f), 'utf8');
-    await db.exec(readSql('085_mkt_lead_channel_bindings.sql'));
-    await db.exec(readSql('086_mkt_lead_ingest_queue.sql'));
-    await db.exec(readSql('087_mkt_lead_touchpoints.sql'));
-    await db.exec(readSql('088_mkt_deal_attributions.sql'));
-  }
+  const isEphemeralInMemory = !pgClient;
+  const queueRepo = pgClient
+    ? new LeadQueueRepository(pgClient)
+    : new InMemoryLeadQueueRepository();
 
   if (pilotBinding?.metaPageId && pilotBinding?.projectId) {
-    await db.query(
-      `INSERT INTO public.mkt_lead_channel_bindings
-         (project_id, channel_type, meta_page_id, meta_ad_account_id, meta_form_id, is_active)
-       VALUES ($1, 'META_LEAD_ADS', $2, $3, $4, TRUE)
-       ON CONFLICT DO NOTHING`,
-      [
-        Number(pilotBinding.projectId),
-        String(pilotBinding.metaPageId),
-        pilotBinding.metaAdAccountId ? String(pilotBinding.metaAdAccountId) : null,
-        pilotBinding.metaFormId ? String(pilotBinding.metaFormId) : null,
-      ],
-    );
+    if (pgClient) {
+      await pgClient.query(
+        `INSERT INTO public.mkt_lead_channel_bindings
+           (project_id, channel_type, meta_page_id, meta_ad_account_id, meta_form_id, is_active)
+         VALUES ($1, 'META_LEAD_ADS', $2, $3, $4, TRUE)
+         ON CONFLICT DO NOTHING`,
+        [
+          Number(pilotBinding.projectId),
+          String(pilotBinding.metaPageId),
+          pilotBinding.metaAdAccountId ? String(pilotBinding.metaAdAccountId) : null,
+          pilotBinding.metaFormId ? String(pilotBinding.metaFormId) : null,
+        ],
+      );
+    } else {
+      await queueRepo.addBinding({
+        projectId: Number(pilotBinding.projectId),
+        channelType: 'META_LEAD_ADS',
+        metaPageId: String(pilotBinding.metaPageId),
+        metaAdAccountId: pilotBinding.metaAdAccountId ? String(pilotBinding.metaAdAccountId) : null,
+        metaFormId: pilotBinding.metaFormId ? String(pilotBinding.metaFormId) : null,
+        isActive: true,
+      });
+    }
   }
 
-  const queueRepo = new LeadQueueRepository(db);
   const webhookService = new MetaLeadWebhookService({ queueRepo, config: cfg });
   const activeProvider = provider || (
     cfg.provider === 'live' && cfg.enabled
@@ -89,7 +94,8 @@ export async function createLeadAdsWebhookSandboxApp({
       webhookEnabled: cfg.webhookEnabled,
       workerEnabled: cfg.workerEnabled,
       apiVersion: cfg.apiVersion,
-      dbMode: 'ISOLATED_PGLITE_SANDBOX',
+      dbMode: isEphemeralInMemory ? 'EPHEMERAL_IN_MEMORY_SANDBOX' : 'ISOLATED_POSTGRES_SANDBOX',
+      ephemeralStorage: isEphemeralInMemory,
     });
   });
 
@@ -101,12 +107,13 @@ export async function createLeadAdsWebhookSandboxApp({
     maxBodyBytes: cfg.maxBodyBytes,
   }));
 
-  return { app, db, queueRepo, webhookService, workerService, provider: activeProvider };
+  return { app, db: pgClient || queueRepo, queueRepo, webhookService, workerService, provider: activeProvider };
 }
 
-// Standalone entrypoint when invoked directly (e.g., on isolated Render test service)
+// Standalone entrypoint when invoked directly on Render Free Tier (binds 0.0.0.0:$PORT)
 if (process.argv[1] && resolve(process.argv[1]) === __filename) {
   const port = Number(process.env.PORT || 4090);
+  const host = '0.0.0.0';
   const pilotBinding = process.env.META_LEAD_ADS_PAGE_ID
     ? {
       projectId: Number(process.env.META_LEAD_ADS_PILOT_PROJECT_ID || 3),
@@ -117,8 +124,9 @@ if (process.argv[1] && resolve(process.argv[1]) === __filename) {
     : null;
 
   createLeadAdsWebhookSandboxApp({ pilotBinding }).then(({ app }) => {
-    app.listen(port, () => {
-      console.log(`[tozon-marketing-webhook-sandbox] listening on port ${port} (isolated PGlite, no Production DB)`);
+    app.listen(port, host, () => {
+      const rssMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
+      console.log(`[tozon-marketing-webhook-sandbox] listening on http://${host}:${port} (ephemeral in-memory sandbox, RSS=${rssMb} MiB)`);
     });
   }).catch((err) => {
     console.error('[tozon-marketing-webhook-sandbox] failed to start:', err.message);

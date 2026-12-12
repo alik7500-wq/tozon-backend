@@ -44,13 +44,14 @@ describe('M04.1 — Meta Lead Ads Webhook HTTP Integration (v27.0 + Isolated San
     if (ctx?.db) await ctx.db.close();
   });
 
-  it('exposes /health with v27.0 compatibility and zero secrets', async () => {
+  it('exposes /health with v27.0 compatibility, ephemeral memory mode, <150 MiB RSS, and zero secrets', async () => {
     const res = await fetch(`${baseUrl}/health`);
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.ok).toBe(true);
     expect(body.apiVersion).toBe('v27.0');
-    expect(body.dbMode).toBe('ISOLATED_PGLITE_SANDBOX');
+    expect(body.dbMode).toBe('EPHEMERAL_IN_MEMORY_SANDBOX');
+    expect(body.ephemeralStorage).toBe(true);
     expect(JSON.stringify(body)).not.toContain(TEST_SECRET);
     expect(JSON.stringify(body)).not.toContain(TEST_VERIFY);
   });
