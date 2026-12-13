@@ -4,6 +4,7 @@ import {syncSheets} from './sheets-sync.js';
 import crypto from 'node:crypto';
 import { buildReport, renderReport, periodFor, validDay, localDay, dailyDue, splitMessage } from './report.js';
 import { cashCommand, scopeSnapshot } from './cash.js';
+import { describeDeliveryFailure, fetchFailure, isTimeout, telegramFailure, telegramReason } from './delivery-diagnostics.js';
 
 export const slots = { AKMALKHON: 'Акмалхон', ILHOM: 'Илхом', ASRORKHON: 'Асрорхон', MUBINCHON: 'Мубинчон' };
 export const roleFor = user => user.slot === 'AKMALKHON' ? 'OWNER' : 'PARTNER';
@@ -24,30 +25,35 @@ export function keyboard(role) {
 export class TelegramAPI {
   constructor(token, fetchImpl = fetch) { this.token = token; this.fetch = fetchImpl; }
   async call(method, payload = {}) {
+    // Errors never carry the token-bearing URL, chat IDs, the payload or Telegram's raw description.
     let response;
     try {
       response = await this.fetch(`https://api.telegram.org/bot${this.token}/${method}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(method === 'getUpdates' ? 30000 : 15000) });
-      const data = await response.json();
-      if (!response.ok || !data.ok) {
-        const error = new Error('TELEGRAM_REQUEST_FAILED');
-        error.code = data.error_code || response.status;
-        error.retryAfter = data.parameters?.retry_after;
-        throw error;
-      }
-      return data.result;
     } catch (error) {
-      // Never propagate a fetch exception containing the token-bearing URL.
-      const safe = new Error('TELEGRAM_REQUEST_FAILED');
-      safe.code = error.code || 'NETWORK';
-      safe.retryAfter = error.retryAfter;
-      throw safe;
+      throw fetchFailure(error);
     }
+    let data;
+    try { data = await response.json(); }
+    catch (error) {
+      if (isTimeout(error)) throw fetchFailure(error);
+      throw telegramFailure({ kind: 'BAD_RESPONSE', httpStatus: response.status });
+    }
+    if (!response.ok || !data?.ok) {
+      throw telegramFailure({ kind: 'TELEGRAM_ERROR', httpStatus: response.status, telegramCode: data?.error_code, reason: telegramReason(data?.description), retryAfter: data?.parameters?.retry_after });
+    }
+    return data.result;
   }
   async send(chatId, text, markup, options={}) {
     const parts = splitMessage(text);
     for (let i = 0; i < parts.length; i++) {
       const buttons=i===parts.length-1?markup:undefined;
-      await this.call('sendMessage', { chat_id: chatId, text: parts[i], ...(options.html?{parse_mode:'HTML'}:{}),reply_markup:options.mainMenu===false?buttons:withMainMenu(buttons) });
+      try {
+        await this.call('sendMessage', { chat_id: chatId, text: parts[i], ...(options.html?{parse_mode:'HTML'}:{}),reply_markup:options.mainMenu===false?buttons:withMainMenu(buttons) });
+      } catch (error) {
+        // Which part failed tells whether earlier parts already reached the recipient.
+        if (error && typeof error === 'object') { error.part = i + 1; error.parts = parts.length; }
+        throw error;
+      }
     }
   }
 }
@@ -136,13 +142,20 @@ export class FinanceBot {
       const report=buildReport(scopeSnapshot(fresh,snapshot),date,date,this.clock());
       const delivery = await this.repo.beginDelivery(user.telegram_id, date);
       if (!delivery) continue;
+      let phase = 'RENDER';
+      const startedAt = Date.now();
       try {
-        await this.api.send(user.telegram_id, renderReport(report), keyboard(roleFor(fresh)));
+        const text = renderReport(report);
+        const markup = keyboard(roleFor(fresh));
+        phase = 'SEND';
+        await this.api.send(user.telegram_id, text, markup);
+        phase = 'RECORD';
         await this.repo.finishDelivery(user.telegram_id, date, 'SENT');
-      } catch {
+      } catch (error) {
         // Network timeout can mean Telegram accepted the message. Do not resend automatically.
+        // Log a safe classification first, so it survives a failure of the UNKNOWN write.
+        this.logger.warn('Telegram finance delivery requires review', JSON.stringify(describeDeliveryFailure(error, { phase, reportDate: date, elapsedMs: Date.now() - startedAt })));
         await this.repo.finishDelivery(user.telegram_id, date, 'UNKNOWN');
-        this.logger.warn('Telegram finance delivery requires review');
       }
     }
   }
