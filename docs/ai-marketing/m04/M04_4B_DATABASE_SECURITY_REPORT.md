@@ -38,3 +38,4 @@ Verified BOTH in isolated PostgreSQL (`m04_4b_full18Scenarios.test.js`) AND in *
 - **PII & Secret Protection:** Masked contact previews in technical DTOs (`maskFullName`, `maskPhone`, `maskEmail`); zero raw phones, passwords, tokens, or URIs in logs or HTTP errors.
 - **Rate Limiting & Concurrency:** `429` on rapid worker/recovery triggers; `409` on in-flight worker overlap; DB partial unique indexes prevent parallel duplicate contacts/leads.
 - **Production DB & Live Meta Guard:** `m03_4_sandboxDbGuard.test.js` 4/4 PASS + `assertSafeMarketingSandboxDbUrl` fail-closed + `MARKETING_LEAD_ADS_PROVIDER=mock` & `MARKETING_LEAD_ADS_ENABLED=false`.
+- **Cloud E2E Security Confirmation (`d84704e`):** `quarantined_preserved = 1`, zero cross-project leakage between Project 101 (10 leads) and Project 102 (1 lead), zero secrets or raw PII in Render/script logs, permanent worker remains OFF (`workerEnabled: false`).

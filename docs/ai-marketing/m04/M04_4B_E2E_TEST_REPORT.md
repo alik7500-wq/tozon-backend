@@ -5,7 +5,7 @@
 - `src/modules/marketing/__tests__/m04_4b_full18Scenarios.test.js` (4/4 PASS)
 - `src/modules/marketing/__tests__/m04_4_e2eLeadProcessing.test.js` (4/4 PASS)
 - Full Marketing Regression + Sandbox DB Guard (`src/modules/marketing/__tests__`): **22/22 files, 139/139 tests PASS**
-- **Cloud E2E Runner Prepared:** `scripts/runM044bCloudE2e.mjs` (awaits explicit owner authorization `--i-approve-controlled-mock-worker` to execute against live Render + `sxhbruwgjaeoritzpmkh` in Mock mode).
+- **Cloud E2E Run Confirmed (`d84704e` on Render + `sxhbruwgjaeoritzpmkh`):** `enqueuedTotal = 12`, `duplicateCheck = true`, `completed_queue = 12`, `quarantined_preserved = 1`, `sandbox_leads_created = 11`, `needs_review_leads = 1`, `touchpoints_recorded = 12`. Confirmed `CREATE_CONTACT_AND_LEAD`, `APPEND_REPEAT_TOUCHPOINT`, `CREATE_PROJECT_LEAD_FOR_EXISTING_CONTACT`, and `NEEDS_REVIEW`. Round-Robin Project 101: `SYNTH_P1_M1 = 4` (`3` normal + `1` `NEEDS_REVIEW`), `SYNTH_P1_M2 = 3`, `SYNTH_P1_M3 = 3`, `SYNTH_P1_OFF = 0`.
 
 ---
 
