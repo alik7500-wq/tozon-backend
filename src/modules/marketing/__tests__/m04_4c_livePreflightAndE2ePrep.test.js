@@ -42,7 +42,7 @@ beforeAll(async () => {
           is_valid: true,
           expires_at: 0,
           data_access_expires_at: 1797000000,
-          scopes: ['leads_retrieval', 'pages_manage_metadata', 'pages_read_engagement', 'pages_show_list'],
+          scopes: ['leads_retrieval', 'pages_manage_ads', 'pages_manage_metadata', 'pages_read_engagement', 'pages_show_list'],
         },
       }));
       return;
@@ -158,17 +158,17 @@ afterAll(async () => {
 
 describe('M04.4C — C1 Preflight, Permission Policy & Controlled Live E2E / Recovery Prep', () => {
   it('1. evaluates Meta permission scopes strictly (mandatory vs forbidden ads_management / business_management)', () => {
-    const ok = evaluateMetaPermissionScopes(['leads_retrieval', 'pages_manage_metadata', 'pages_read_engagement', 'pages_show_list']);
+    const ok = evaluateMetaPermissionScopes(['leads_retrieval', 'pages_manage_ads', 'pages_manage_metadata', 'pages_read_engagement', 'pages_show_list']);
     expect(ok.ready).toBe(true);
     expect(ok.missingMandatory).toEqual([]);
     expect(ok.presentForbidden).toEqual([]);
 
     const missing = evaluateMetaPermissionScopes(['pages_manage_metadata', 'pages_show_list']);
     expect(missing.ready).toBe(false);
-    expect(missing.missingMandatory).toEqual(['leads_retrieval', 'pages_read_engagement']);
+    expect(missing.missingMandatory).toEqual(['leads_retrieval', 'pages_manage_ads', 'pages_read_engagement']);
 
     const forbidden = evaluateMetaPermissionScopes([
-      'leads_retrieval', 'pages_manage_metadata', 'pages_read_engagement', 'pages_show_list', 'ads_management',
+      'leads_retrieval', 'pages_manage_ads', 'pages_manage_metadata', 'pages_read_engagement', 'pages_show_list', 'ads_management',
     ]);
     expect(forbidden.ready).toBe(false);
     expect(forbidden.presentForbidden).toEqual(['ads_management']);

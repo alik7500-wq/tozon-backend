@@ -561,6 +561,7 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
 export const META_LEAD_ADS_PERMISSION_POLICY = Object.freeze({
   mandatory: Object.freeze([
     'leads_retrieval',
+    'pages_manage_ads',
     'pages_manage_metadata',
     'pages_read_engagement',
     'pages_show_list',
