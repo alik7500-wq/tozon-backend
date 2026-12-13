@@ -211,7 +211,8 @@ if (process.argv[1] && resolve(process.argv[1]) === __filename) {
     }
     : null;
 
-  createLeadAdsWebhookSandboxApp({ pilotBinding }).then(async ({ app, db, close }) => {
+  const enableSandboxCrm = String(process.env.MARKETING_SANDBOX_CRM_INTAKE_ENABLED || 'false').trim().toLowerCase() === 'true';
+  createLeadAdsWebhookSandboxApp({ pilotBinding, enableSandboxCrmIntake: enableSandboxCrm }).then(async ({ app, db, close }) => {
     const modeLabel = db && typeof db.query === 'function' ? 'persistent postgres sandbox' : 'ephemeral in-memory sandbox';
     if (db && typeof db.healthCheckDetails === 'function') {
       const bootCheck = await db.healthCheckDetails();

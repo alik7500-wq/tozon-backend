@@ -2,45 +2,79 @@ import { evaluateBusinessDeduplication } from './crmReuse.adapters.js';
 import { maskEmail, maskFullName, maskPhone } from './leadAds.config.js';
 
 const DUSHANBE_OFFSET_MS = 5 * 60 * 60 * 1000; // Asia/Dushanbe is strictly UTC+5 (no DST)
-const WORK_START_HOUR = 9;
-const WORK_END_HOUR = 18;
 
 /**
- * Calculates SLA first-contact due timestamp respecting Asia/Dushanbe (UTC+5)
- * working hours (09:00–18:00). Never fabricates or shifts into invalid dates.
+ * Default TEST working schedule (NOT a hardcoded company policy — configurable per project).
+ * weekendDays uses JS UTC day-of-week: 0=Sunday, 6=Saturday.
  */
-export function calculateAsiaDushanbeSlaDueAt(receivedAtIso = new Date().toISOString(), slaMinutes = 15) {
+export const DEFAULT_TEST_SLA_SCHEDULE = Object.freeze({
+  workStartHour: 9,
+  workEndHour: 18,
+  weekendDays: Object.freeze([0]), // Sunday off by default in test calendar; configurable per project
+});
+
+/**
+ * Calculates SLA first-contact due timestamp respecting configurable per-project
+ * working hours and weekend calendar in Asia/Dushanbe (UTC+5).
+ */
+export function calculateAsiaDushanbeSlaDueAt(
+  receivedAtIso = new Date().toISOString(),
+  slaMinutes = 15,
+  schedule = DEFAULT_TEST_SLA_SCHEDULE,
+) {
   const baseMs = Number.isFinite(Date.parse(receivedAtIso)) ? Date.parse(receivedAtIso) : Date.now();
   const boundedMinutes = Math.max(1, Math.min(1440, Number(slaMinutes || 15)));
-  const localMs = baseMs + DUSHANBE_OFFSET_MS;
-  const localDate = new Date(localMs);
+  const startHour = Math.max(0, Math.min(22, Number(schedule?.workStartHour ?? DEFAULT_TEST_SLA_SCHEDULE.workStartHour)));
+  const endHour = Math.max(startHour + 1, Math.min(24, Number(schedule?.workEndHour ?? DEFAULT_TEST_SLA_SCHEDULE.workEndHour)));
+  const weekendSet = new Set(
+    Array.isArray(schedule?.weekendDays)
+      ? schedule.weekendDays.map(Number).filter(d => d >= 0 && d <= 6)
+      : DEFAULT_TEST_SLA_SCHEDULE.weekendDays,
+  );
+  // Safety guard: never infinite-loop if caller passes all 7 days as weekend
+  if (weekendSet.size >= 7) weekendSet.clear();
 
-  const year = localDate.getUTCFullYear();
-  const month = localDate.getUTCMonth();
-  const day = localDate.getUTCDate();
-  const workStartMs = Date.UTC(year, month, day, WORK_START_HOUR, 0, 0, 0);
-  const workEndMs = Date.UTC(year, month, day, WORK_END_HOUR, 0, 0, 0);
+  const advanceToWorkingDayStart = (localMs) => {
+    let cursor = localMs;
+    for (let i = 0; i < 14; i += 1) {
+      const d = new Date(cursor);
+      if (!weekendSet.has(d.getUTCDay())) return cursor;
+      cursor = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, startHour, 0, 0, 0);
+    }
+    return cursor;
+  };
 
-  let effectiveStartLocalMs = localMs;
-  if (localMs < workStartMs) {
-    effectiveStartLocalMs = workStartMs;
-  } else if (localMs >= workEndMs) {
-    effectiveStartLocalMs = Date.UTC(year, month, day + 1, WORK_START_HOUR, 0, 0, 0);
+  let cursorLocalMs = baseMs + DUSHANBE_OFFSET_MS;
+  const initDate = new Date(cursorLocalMs);
+  const initDayStart = Date.UTC(initDate.getUTCFullYear(), initDate.getUTCMonth(), initDate.getUTCDate(), startHour, 0, 0, 0);
+  const initDayEnd = Date.UTC(initDate.getUTCFullYear(), initDate.getUTCMonth(), initDate.getUTCDate(), endHour, 0, 0, 0);
+
+  if (weekendSet.has(initDate.getUTCDay())) {
+    cursorLocalMs = advanceToWorkingDayStart(
+      Date.UTC(initDate.getUTCFullYear(), initDate.getUTCMonth(), initDate.getUTCDate() + 1, startHour, 0, 0, 0),
+    );
+  } else if (cursorLocalMs < initDayStart) {
+    cursorLocalMs = initDayStart;
+  } else if (cursorLocalMs >= initDayEnd) {
+    cursorLocalMs = advanceToWorkingDayStart(
+      Date.UTC(initDate.getUTCFullYear(), initDate.getUTCMonth(), initDate.getUTCDate() + 1, startHour, 0, 0, 0),
+    );
   }
 
   let remainingMs = boundedMinutes * 60 * 1000;
-  let cursorLocalMs = effectiveStartLocalMs;
-
   while (remainingMs > 0) {
+    cursorLocalMs = advanceToWorkingDayStart(cursorLocalMs);
     const d = new Date(cursorLocalMs);
-    const dayEndMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), WORK_END_HOUR, 0, 0, 0);
+    const dayEndMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), endHour, 0, 0, 0);
     const availableTodayMs = Math.max(0, dayEndMs - cursorLocalMs);
     if (remainingMs <= availableTodayMs) {
       cursorLocalMs += remainingMs;
       remainingMs = 0;
     } else {
       remainingMs -= availableTodayMs;
-      cursorLocalMs = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, WORK_START_HOUR, 0, 0, 0);
+      cursorLocalMs = advanceToWorkingDayStart(
+        Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, startHour, 0, 0, 0),
+      );
     }
   }
 
@@ -56,12 +90,23 @@ export function calculateAsiaDushanbeSlaDueAt(receivedAtIso = new Date().toISOSt
  * - Concurrency-safe against parallel workers via DB partial unique indexes.
  */
 export class SandboxCrmIntakeService {
-  constructor({ pgClient }) {
+  constructor({ pgClient, projectSchedules = {} }) {
     if (!pgClient || typeof pgClient.query !== 'function') {
       throw new Error('SandboxCrmIntakeService requires a valid PostgreSQL/PGlite client');
     }
     this._pg = pgClient;
+    this._projectSchedules = new Map(
+      Object.entries(projectSchedules || {}).map(([pid, sched]) => [Number(pid), sched]),
+    );
     this.mode = 'SANDBOX_CRM_INTAKE_M04_4A';
+  }
+
+  setProjectSlaSchedule(projectId, schedule) {
+    this._projectSchedules.set(Number(projectId), schedule);
+  }
+
+  getProjectSlaSchedule(projectId) {
+    return this._projectSchedules.get(Number(projectId)) || DEFAULT_TEST_SLA_SCHEDULE;
   }
 
   async addManager({ projectId, managerCode, displayName, isActive = true }) {
@@ -167,7 +212,11 @@ export class SandboxCrmIntakeService {
       };
     }
 
-    const slaDueAt = calculateAsiaDushanbeSlaDueAt(receivedAt, slaFirstContactMinutes);
+    const slaDueAt = calculateAsiaDushanbeSlaDueAt(
+      receivedAt,
+      slaFirstContactMinutes,
+      this.getProjectSlaSchedule(pid),
+    );
     const intent = normalizedLead?.intent || {};
     const contactInput = normalizedLead?.contact || {};
     const phoneE164 = contactInput.phoneE164 || null;
