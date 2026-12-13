@@ -8,6 +8,7 @@ import { WeeklyDynamicsService } from './weeklyDynamics.service.js';
 import { BlockPlanFactService } from './blockPlanFact.service.js';
 import { SalesManagementExportService } from './salesManagementExport.service.js';
 import { ApartmentSalesReportService } from './apartmentSalesReport.service.js';
+import { ProjectDashboardService } from './projectDashboard.service.js';
 import { marketingAttributionService } from './marketingAttribution.service.js';
 import { protect } from '../../middleware/auth.middleware.js';
 
@@ -228,6 +229,15 @@ router.get('/sales-management/export.xlsx', async (req, res, next) => {
 });
 
 // Apartment Sales Report by Blocks (TOZON PLAZA / TOZON PLAZA-2)
+router.get('/project-dashboard', async (req, res, next) => {
+  try {
+    const data = await ProjectDashboardService.getProjectDashboard(req.query, req.user);
+    res.status(200).json({ status: 'success', data });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/apartment-sales', async (req, res, next) => {
   try {
     const data = await ApartmentSalesReportService.getApartmentSalesReport(req.query, req.user);

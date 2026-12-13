@@ -1,0 +1,74 @@
+import { describe, it, expect } from 'vitest';
+import { buildProjectDashboard, quarterKey, addDays, ProjectDashboardService } from '../modules/reports/projectDashboard.service.js';
+
+const units = [
+  { id: 1, status: 'SOLD', area_m2_x100: 5000, blockName: 'Блок А' },
+  { id: 2, status: 'RESERVED', area_m2_x100: 6000, blockName: 'Блок А' },
+  { id: 3, status: 'AVAILABLE', area_m2_x100: 7000, blockName: 'Блок Б' },
+  { id: 4, status: 'SOLD', area_m2_x100: 4000, blockName: 'Блок Б' },
+];
+const deals = [
+  { id: 10, unit_id: 1, status: 'SIGNED', payment_type: 'INSTALLMENT', sales_source: 'DIRECT', final_price_minor: 3000000, signed_at: '2026-11-05' },
+  { id: 11, unit_id: 4, status: 'SIGNED', payment_type: 'FULL', sales_source: 'MARKETER', final_price_minor: 2000000, deal_date: '2026-12-01' },
+  { id: 12, unit_id: 2, status: 'RESERVED', payment_type: 'INSTALLMENT', sales_source: null, final_price_minor: 1000000 },
+  { id: 13, unit_id: 3, status: 'CANCELLED', payment_type: 'FULL', final_price_minor: 500000 },
+];
+const payments = [
+  { deal_id: 10, amount_minor: 500000, currency: 'USD', payment_date: '2026-11-05', status: 'ACTIVE' },
+  { deal_id: 10, amount_minor: 930000, amount_usd: 1000, currency: 'TJS', payment_date: '2026-12-02', status: 'ACTIVE' },
+  { deal_id: 10, amount_minor: 99999, currency: 'USD', payment_date: '2026-12-03', status: 'VOIDED' },
+  { deal_id: 11, amount_minor: 2000000, currency: 'USD', payment_date: '2026-12-01', status: 'ACTIVE' },
+  { deal_id: 13, amount_minor: 100000, currency: 'USD', payment_date: '2026-10-01', status: 'ACTIVE' },
+];
+const schedules = [
+  { deal_id: 10, due_date: '2026-12-01', amount_minor: 100000, paid_amount_minor: 40000, status: 'OVERDUE' },
+  { deal_id: 10, due_date: '2026-12-13', amount_minor: 100000, paid_amount_minor: 0, status: 'UPCOMING' },
+  { deal_id: 10, due_date: '2027-02-01', amount_minor: 100000, paid_amount_minor: 0, status: 'UPCOMING' },
+  { deal_id: 10, due_date: '2026-11-01', amount_minor: 100000, paid_amount_minor: 100000, status: 'PAID' },
+  { deal_id: 10, due_date: '2026-10-01', amount_minor: 100000, paid_amount_minor: 0, status: 'CANCELLED' },
+];
+
+describe('buildProjectDashboard', () => {
+  const r = buildProjectDashboard({ units, deals, payments, schedules, today: '2026-12-13' });
+
+  it('counts signed contracts, received money and percent', () => {
+    expect(r.kpi.signedCount).toBe(2);
+    expect(r.kpi.contractsUsd).toBe(50000);
+    expect(r.kpi.receivedUsd).toBe(26000);
+    expect(r.kpi.receivedPercent).toBe(52);
+    expect(r.kpi.reservedCount).toBe(1);
+    expect(r.kpi.cancelledUsd).toBe(5000);
+  });
+
+  it('treats only past-due open schedule rows as overdue', () => {
+    expect(r.kpi.overdueUsd).toBe(600);
+    expect(r.kpi.overdueDeals).toBe(1);
+    expect(r.kpi.next30Usd).toBe(1000);
+    expect(r.kpi.futureUsd).toBe(2000);
+    expect(r.futureByQuarter).toEqual([
+      { quarter: '2026-Q4', amountUsd: 1000 },
+      { quarter: '2027-Q1', amountUsd: 1000 },
+    ]);
+  });
+
+  it('groups sales and units', () => {
+    expect(r.salesByMonth.map((m) => m.month)).toEqual(['2026-11', '2026-12']);
+    expect(r.salesByMonth[0].pricePerM2Usd).toBe(600);
+    expect(r.unitsByBlock[0]).toMatchObject({ block: 'Блок А', total: 2, SOLD: 1, RESERVED: 1 });
+    expect(r.salesSources).toEqual({ DIRECT: 1, MARKETER: 1, UNSPECIFIED: 1 });
+    expect(r.receivedByMonth).toEqual([
+      { month: '2026-11', amountUsd: 5000 },
+      { month: '2026-12', amountUsd: 21000 },
+    ]);
+  });
+
+  it('has date helpers', () => {
+    expect(quarterKey('2027-05-02')).toBe('2027-Q2');
+    expect(addDays('2026-12-31', 1)).toBe('2027-01-01');
+  });
+
+  it('allows only directors and admins', () => {
+    expect(() => ProjectDashboardService.checkAccess({ role: 'SALES_MANAGER' })).toThrow();
+    expect(() => ProjectDashboardService.checkAccess({ role: 'DIRECTOR' })).not.toThrow();
+  });
+});
