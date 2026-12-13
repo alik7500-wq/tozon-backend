@@ -12,6 +12,8 @@ export const DEFAULT_FIELD_ALIASES = Object.freeze({
   preferredLanguage: ['preferred_language', 'language', 'язык', 'забон', 'забони_муошират'],
   interestedProject: ['interested_project', 'project', 'жилой_комплекс', 'жк', 'маҷмааи_истиқоматӣ'],
   rooms: ['rooms', 'room_count', 'количество_комнат', 'комнат', 'шумораи_ҳуҷра', 'ҳуҷра'],
+  budget: ['budget', 'price_range', 'бюджет', 'бюджет_покупателя', 'буҷа', 'маблағ', 'нарх'],
+  paymentMethod: ['payment_method', 'payment_type', 'способ_оплаты', 'форма_оплаты', 'тарзи_пардохт', 'усули_пардохт'],
   downPayment: ['down_payment', 'initial_payment', 'первоначальный_взнос', 'пв', 'пешпардохт'],
   paymentTerm: ['payment_term', 'installment_term', 'срок_рассрочки', 'срок_оплаты', 'муҳлат', 'муҳлати_пардохти_қисм_ба_қисм'],
 });

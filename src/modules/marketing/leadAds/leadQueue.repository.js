@@ -1,4 +1,5 @@
 import { scrubSecretsAndPii } from './leadAds.config.js';
+import { MarketingApiError } from '../errors/marketingErrors.js';
 
 /**
  * PostgreSQL / PGlite Repository for M04.1 Lead Channel Bindings,
@@ -353,7 +354,7 @@ export class LeadQueueRepository {
   }
 
   /**
-   * Inserts or updates a verified Page/Form -> Project binding (M04.3).
+   * Inserts or updates a verified Page/Form -> Project binding (M04.3 / M04.4A) with conflict protection and audit log.
    */
   async upsertChannelBinding({
     projectId,
@@ -362,26 +363,187 @@ export class LeadQueueRepository {
     metaAdAccountId = null,
     metaFormId = null,
     authConfigRef = null,
+    slaFirstContactMinutes = 15,
     isActive = true,
+    actorId = null,
   }) {
+    if (!projectId || !Number.isInteger(Number(projectId)) || Number(projectId) <= 0) {
+      throw new MarketingApiError('Некорректный projectId для привязки рекламного канала', {
+        code: 'MARKETING_BINDING_INVALID_PROJECT',
+        statusCode: 400,
+      });
+    }
+    if (!metaPageId || !String(metaPageId).trim()) {
+      throw new MarketingApiError('Обязателен metaPageId для привязки рекламного канала', {
+        code: 'MARKETING_BINDING_INVALID_PAGE',
+        statusCode: 400,
+      });
+    }
+    const sla = Math.max(1, Math.min(1440, Number(slaFirstContactMinutes || 15)));
+    try {
+      const res = await this._pg.query(
+        `INSERT INTO public.mkt_lead_channel_bindings (
+           project_id, channel_type, meta_page_id, meta_ad_account_id,
+           meta_form_id, auth_config_ref, sla_first_contact_minutes, is_active, created_by
+         )
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, organization_id, project_id, channel_type, meta_page_id, meta_ad_account_id,
+                   meta_form_id, auth_config_ref, sla_first_contact_minutes, is_active, created_by, created_at, updated_at`,
+        [
+          Number(projectId),
+          String(channelType),
+          String(metaPageId).trim(),
+          metaAdAccountId ? String(metaAdAccountId).trim() : null,
+          metaFormId ? String(metaFormId).trim() : null,
+          authConfigRef ? String(authConfigRef).trim() : null,
+          sla,
+          Boolean(isActive),
+          actorId ?? null,
+        ],
+      );
+      const created = res.rows[0] || null;
+      if (created) {
+        await this._recordBindingAudit({
+          bindingId: created.id,
+          projectId: Number(created.project_id),
+          action: 'CREATED',
+          actorId,
+          changes: { meta_page_id: created.meta_page_id, meta_form_id: created.meta_form_id, is_active: created.is_active },
+        });
+      }
+      return created;
+    } catch (err) {
+      if (err?.code === '23505') {
+        throw new MarketingApiError(
+          'Конфликт привязки: активная привязка для указанной страницы/формы уже существует',
+          { code: 'MARKETING_BINDING_CONFLICT', statusCode: 409 },
+        );
+      }
+      throw err;
+    }
+  }
+
+  async listBindings({ projectIds = null, isActive = null, limit = 100 } = {}) {
+    const conditions = [];
+    const params = [];
+    if (Array.isArray(projectIds)) {
+      if (projectIds.length === 0) return [];
+      params.push(projectIds.map(Number));
+      conditions.push(`project_id = ANY($${params.length}::bigint[])`);
+    }
+    if (typeof isActive === 'boolean') {
+      params.push(isActive);
+      conditions.push(`is_active = $${params.length}`);
+    }
+    params.push(Math.max(1, Math.min(200, Number(limit || 100))));
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const res = await this._pg.query(
-      `INSERT INTO public.mkt_lead_channel_bindings (
-         project_id, channel_type, meta_page_id, meta_ad_account_id,
-         meta_form_id, auth_config_ref, is_active
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       RETURNING *`,
-      [
-        Number(projectId),
-        String(channelType),
-        String(metaPageId),
-        metaAdAccountId ? String(metaAdAccountId) : null,
-        metaFormId ? String(metaFormId) : null,
-        authConfigRef ? String(authConfigRef) : null,
-        Boolean(isActive),
-      ],
+      `SELECT id, organization_id, project_id, channel_type, meta_page_id, meta_ad_account_id,
+              meta_form_id, auth_config_ref, sla_first_contact_minutes, is_active, created_by, created_at, updated_at
+       FROM public.mkt_lead_channel_bindings
+       ${where}
+       ORDER BY created_at DESC
+       LIMIT $${params.length}`,
+      params,
+    );
+    return res.rows || [];
+  }
+
+  async getBindingById(bindingId) {
+    const res = await this._pg.query(
+      `SELECT id, organization_id, project_id, channel_type, meta_page_id, meta_ad_account_id,
+              meta_form_id, auth_config_ref, sla_first_contact_minutes, is_active, created_by, created_at, updated_at
+       FROM public.mkt_lead_channel_bindings
+       WHERE id = $1`,
+      [bindingId],
     );
     return res.rows[0] || null;
+  }
+
+  async updateBinding(bindingId, { isActive = undefined, slaFirstContactMinutes = undefined, metaAdAccountId = undefined, authConfigRef = undefined, actorId = null } = {}) {
+    const existing = await this.getBindingById(bindingId);
+    if (!existing) {
+      throw new MarketingApiError('Привязка рекламного канала не найдена', {
+        code: 'MARKETING_BINDING_NOT_FOUND',
+        statusCode: 404,
+      });
+    }
+    const nextActive = typeof isActive === 'boolean' ? isActive : existing.is_active;
+    const nextSla = slaFirstContactMinutes !== undefined
+      ? Math.max(1, Math.min(1440, Number(slaFirstContactMinutes)))
+      : existing.sla_first_contact_minutes;
+    const nextAdAccount = metaAdAccountId !== undefined
+      ? (metaAdAccountId ? String(metaAdAccountId).trim() : null)
+      : existing.meta_ad_account_id;
+    const nextAuthRef = authConfigRef !== undefined
+      ? (authConfigRef ? String(authConfigRef).trim() : null)
+      : existing.auth_config_ref;
+
+    try {
+      const res = await this._pg.query(
+        `UPDATE public.mkt_lead_channel_bindings
+         SET is_active = $2,
+             sla_first_contact_minutes = $3,
+             meta_ad_account_id = $4,
+             auth_config_ref = $5,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING id, organization_id, project_id, channel_type, meta_page_id, meta_ad_account_id,
+                   meta_form_id, auth_config_ref, sla_first_contact_minutes, is_active, created_by, created_at, updated_at`,
+        [bindingId, nextActive, nextSla, nextAdAccount, nextAuthRef],
+      );
+      const updated = res.rows[0];
+      const action = existing.is_active !== nextActive
+        ? (nextActive ? 'ACTIVATED' : 'DEACTIVATED')
+        : 'UPDATED';
+      await this._recordBindingAudit({
+        bindingId: updated.id,
+        projectId: Number(updated.project_id),
+        action,
+        actorId,
+        changes: {
+          previous_is_active: existing.is_active,
+          is_active: updated.is_active,
+          sla_first_contact_minutes: updated.sla_first_contact_minutes,
+        },
+      });
+      return updated;
+    } catch (err) {
+      if (err?.code === '23505') {
+        throw new MarketingApiError(
+          'Конфликт привязки: нельзя активировать дублирующую привязку для этой же страницы/формы',
+          { code: 'MARKETING_BINDING_CONFLICT', statusCode: 409 },
+        );
+      }
+      throw err;
+    }
+  }
+
+  async _recordBindingAudit({ bindingId, projectId, action, actorId = null, changes = {} }) {
+    try {
+      await this._pg.query(
+        `INSERT INTO public.mkt_lead_binding_audit_log (binding_id, project_id, action, actor_id, changes_json)
+         VALUES ($1, $2, $3, $4, $5::jsonb)`,
+        [bindingId, Number(projectId), String(action), actorId ?? null, JSON.stringify(changes || {})],
+      );
+    } catch (err) {
+      if (err?.code === '42P01' || /mkt_lead_binding_audit_log/i.test(String(err?.message || ''))) {
+        return;
+      }
+      throw err;
+    }
+  }
+
+  async listBindingAuditLog(bindingId, { limit = 50 } = {}) {
+    const res = await this._pg.query(
+      `SELECT id, binding_id, project_id, action, actor_id, changes_json, created_at
+       FROM public.mkt_lead_binding_audit_log
+       WHERE binding_id = $1
+       ORDER BY created_at DESC
+       LIMIT $2`,
+      [bindingId, Math.max(1, Math.min(200, Number(limit || 50)))],
+    );
+    return res.rows || [];
   }
 
   /**

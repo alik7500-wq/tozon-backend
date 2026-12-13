@@ -83,6 +83,8 @@ export function normalizeMetaLead(rawLead, { formMappingRegistry = new FormMappi
     preferredLanguage: null,
     interestedProject: null,
     rooms: null,
+    budget: null,
+    paymentMethod: null,
     downPayment: null,
     paymentTerm: null,
   };
@@ -119,6 +121,8 @@ export function normalizeMetaLead(rawLead, { formMappingRegistry = new FormMappi
       case 'preferredLanguage': extracted.preferredLanguage = normalizeLanguage(rawVal); break;
       case 'interestedProject': extracted.interestedProject = rawVal.slice(0, 120); break;
       case 'rooms': extracted.rooms = rawVal.slice(0, 40); break;
+      case 'budget': extracted.budget = rawVal.slice(0, 80); break;
+      case 'paymentMethod': extracted.paymentMethod = rawVal.slice(0, 80); break;
       case 'downPayment': extracted.downPayment = rawVal.slice(0, 60); break;
       case 'paymentTerm': extracted.paymentTerm = rawVal.slice(0, 60); break;
       default:
@@ -185,6 +189,8 @@ export function normalizeMetaLead(rawLead, { formMappingRegistry = new FormMappi
     intent: {
       interestedProject: extracted.interestedProject,
       rooms: extracted.rooms,
+      budget: extracted.budget,
+      paymentMethod: extracted.paymentMethod,
       downPayment: extracted.downPayment,
       paymentTerm: extracted.paymentTerm,
       extraAnswers,

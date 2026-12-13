@@ -1,22 +1,10 @@
 import { MarketingApiError } from '../errors/marketingErrors.js';
 import {
   assertLiveLeadAdsAllowed,
-  maskEmail,
-  maskFullName,
-  maskPhone,
   resolveLeadAdsConfig,
 } from './leadAds.config.js';
-
-function extractField(fieldData, names) {
-  const list = Array.isArray(fieldData) ? fieldData : [];
-  for (const name of names) {
-    const found = list.find(f => String(f?.name || '').toLowerCase() === name);
-    if (found && Array.isArray(found.values) && found.values[0]) {
-      return String(found.values[0]).trim();
-    }
-  }
-  return null;
-}
+import { normalizeMetaLead } from './leadNormalizer.service.js';
+import { FormMappingRegistry } from './formMapping.service.js';
 
 /**
  * Asynchronous Lead Ingest Queue Worker (M04.1 §6–§7).
@@ -34,6 +22,7 @@ export class LeadQueueWorkerService {
     config = null,
     workerId = 'lead-worker-1',
     crmIntakeAdapter = null,
+    formMappingRegistry = null,
   } = {}) {
     if (!queueRepo) throw new Error('LeadQueueWorkerService requires queueRepo');
     if (!provider) throw new Error('LeadQueueWorkerService requires provider');
@@ -41,7 +30,8 @@ export class LeadQueueWorkerService {
     this._provider = provider;
     this._config = config || resolveLeadAdsConfig();
     this._workerId = workerId;
-    this._crmIntakeAdapter = crmIntakeAdapter; // optional stub; M04.1 does not create real CRM leads
+    this._crmIntakeAdapter = crmIntakeAdapter;
+    this._formMappingRegistry = formMappingRegistry || new FormMappingRegistry();
   }
 
   _assertExecutionAllowed() {
@@ -92,30 +82,49 @@ export class LeadQueueWorkerService {
         }
       }
 
-      const rawName = extractField(lead.fieldData, ['full_name', 'name']);
-      const rawPhone = extractField(lead.fieldData, ['phone_number', 'phone']);
-      const rawEmail = extractField(lead.fieldData, ['email']);
-      const maskedPreview = [
-        rawName ? maskFullName(rawName) : null,
-        rawPhone ? maskPhone(rawPhone) : null,
-        rawEmail ? maskEmail(rawEmail) : null,
-      ].filter(Boolean).join(' · ') || null;
-
+      const normalizedLead = normalizeMetaLead(
+        {
+          ...lead,
+          formId: job.meta_form_id || lead.formId || null,
+        },
+        { formMappingRegistry: this._formMappingRegistry },
+      );
+      const maskedPreview = normalizedLead.maskedPreview;
       const sourceCode = lead.platform === 'ig' ? 'INSTAGRAM_LEAD_ADS' : 'FACEBOOK_LEAD_ADS';
+
+      let slaFirstContactMinutes = 15;
+      if (job.binding_id && typeof this._repo.getBindingById === 'function') {
+        const binding = await this._repo.getBindingById(job.binding_id);
+        if (binding?.sla_first_contact_minutes) {
+          slaFirstContactMinutes = Number(binding.sla_first_contact_minutes);
+        }
+      }
 
       let crmLeadId = null;
       let contactId = null;
+      let intakeResult = null;
       if (this._crmIntakeAdapter && typeof this._crmIntakeAdapter.dryRunOrIntake === 'function') {
-        const intakeRes = await this._crmIntakeAdapter.dryRunOrIntake({
+        intakeResult = await this._crmIntakeAdapter.dryRunOrIntake({
           projectId: Number(job.project_id),
           externalLeadId: job.external_lead_id,
           sourceCode,
           maskedPreview,
+          normalizedLead,
+          attribution: {
+            pageId: job.meta_page_id || lead.pageId || null,
+            formId: job.meta_form_id || lead.formId || null,
+            campaignId,
+            adsetId,
+            adId,
+          },
+          slaFirstContactMinutes,
+          receivedAt: lead.createdTime || job.received_at || new Date().toISOString(),
         });
-        crmLeadId = intakeRes?.crmLeadId ?? null;
-        contactId = intakeRes?.contactId ?? null;
+        crmLeadId = intakeResult?.crmLeadId ?? null;
+        contactId = intakeResult?.contactId ?? null;
       }
 
+      const isFirstTouch = intakeResult?.action !== 'APPEND_REPEAT_TOUCHPOINT';
       const touchpoint = await this._repo.recordTouchpoint({
         projectId: Number(job.project_id),
         crmLeadId,
@@ -132,7 +141,7 @@ export class LeadQueueWorkerService {
         adId,
         formId: job.meta_form_id || lead.formId || null,
         leadgenId: job.external_lead_id,
-        isFirstTouch: true,
+        isFirstTouch,
         maskedContactPreview: maskedPreview,
         externalCreatedAt: lead.createdTime || null,
       });
@@ -160,7 +169,7 @@ export class LeadQueueWorkerService {
         });
       }
 
-      return { outcome: 'COMPLETED', job: completed, touchpoint };
+      return { outcome: 'COMPLETED', job: completed, touchpoint, normalizedLead, intakeResult };
     } catch (err) {
       const retryable = err instanceof MarketingApiError ? Boolean(err.retryable) : true;
       const errorCode = err?.code || 'LEAD_WORKER_ERROR';

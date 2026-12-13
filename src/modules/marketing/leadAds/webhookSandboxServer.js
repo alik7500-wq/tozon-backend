@@ -8,6 +8,8 @@ import { LeadQueueRepository } from './leadQueue.repository.js';
 import { createPostgresSandboxClient, classifySandboxDbError } from './postgresSandboxClient.js';
 import { MetaLeadWebhookService } from './leadWebhook.service.js';
 import { LeadQueueWorkerService } from './leadQueueWorker.service.js';
+import { LeadRecoverySyncService } from './recoverySync.service.js';
+import { SandboxCrmIntakeService } from './sandboxCrmIntake.service.js';
 import { MockMetaLeadAdsProvider } from './mockMetaLeadAds.provider.js';
 import { LiveMetaLeadAdsProvider } from './liveMetaLeadAds.provider.js';
 import { createLeadAdsRouter } from './leadAds.router.js';
@@ -30,6 +32,8 @@ export async function createLeadAdsWebhookSandboxApp({
   config = null,
   provider = null,
   pilotBinding = null,
+  enableSandboxCrmIntake = false,
+  triggerMinIntervalMs = 500,
   logger = null,
 } = {}) {
   const cfg = config || resolveLeadAdsConfig();
@@ -86,12 +90,22 @@ export async function createLeadAdsWebhookSandboxApp({
       : new MockMetaLeadAdsProvider()
   );
 
+  const sandboxIntakeService = activePgClient && enableSandboxCrmIntake
+    ? new SandboxCrmIntakeService({ pgClient: activePgClient })
+    : null;
+
   const workerService = new LeadQueueWorkerService({
     queueRepo,
     provider: activeProvider,
     config: cfg,
     workerId: 'sandbox-webhook-worker',
-    crmIntakeAdapter: createDryRunCrmIntakeAdapter(),
+    crmIntakeAdapter: sandboxIntakeService || createDryRunCrmIntakeAdapter(),
+  });
+
+  const recoveryService = new LeadRecoverySyncService({
+    queueRepo,
+    provider: activeProvider,
+    config: cfg,
   });
 
   const app = express();
@@ -158,7 +172,10 @@ export async function createLeadAdsWebhookSandboxApp({
     webhookService,
     workerService,
     queueRepo,
+    recoveryService,
+    sandboxIntakeService,
     maxBodyBytes: cfg.maxBodyBytes,
+    triggerMinIntervalMs,
     logger: logger || undefined,
   }));
 
@@ -168,7 +185,17 @@ export async function createLeadAdsWebhookSandboxApp({
     }
   };
 
-  return { app, db: activePgClient || queueRepo, queueRepo, webhookService, workerService, provider: activeProvider, close };
+  return {
+    app,
+    db: activePgClient || queueRepo,
+    queueRepo,
+    webhookService,
+    workerService,
+    recoveryService,
+    sandboxIntakeService,
+    provider: activeProvider,
+    close,
+  };
 }
 
 // Standalone entrypoint when invoked directly on Render Free Tier (binds 0.0.0.0:$PORT)
