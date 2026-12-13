@@ -14,7 +14,7 @@ import { LeadRecoverySyncService } from '../leadAds/recoverySync.service.js';
 import { MockMetaLeadAdsProvider } from '../leadAds/mockMetaLeadAds.provider.js';
 import { createLeadAdsRouter } from '../leadAds/leadAds.router.js';
 import { MetaLeadWebhookService } from '../leadAds/leadWebhook.service.js';
-import { assertSafeMarketingSandboxDbUrl } from '../leadAds/postgresSandboxClient.js';
+import { assertSafeMarketingSandboxDbUrl, classifySandboxDbError } from '../leadAds/postgresSandboxClient.js';
 import { MarketingApiError } from '../errors/marketingErrors.js';
 
 const MIGRATIONS_DIR = resolve(process.cwd(), 'src/db/migrations');
@@ -476,10 +476,26 @@ describe('M04.3 — Persistent Lead Storage, Recovery & Database Security', () =
     ).toThrow(/sslmode=disable/);
 
     const valid = assertSafeMarketingSandboxDbUrl(
-      'postgresql://postgres.tozonmktsandbox:pass@aws-0-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require',
+      'postgresql://postgres.tozonmktsandbox:pass@aws-1-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require',
     );
-    expect(valid.host).toBe('aws-0-eu-central-1.pooler.supabase.com');
+    expect(valid.host).toBe('aws-1-eu-central-1.pooler.supabase.com');
     expect(valid.port).toBe(6543);
     expect(valid.isLocalHost).toBe(false);
+
+    // M04.3.1: Verify safe zero-secret DB diagnostic classification
+    expect(classifySandboxDbError(
+      { code: 'XX000', message: '(ENOTFOUND) tenant/user postgres.sxhbruwgjaeoritzpmkh not found' },
+      { host: 'aws-0-eu-central-1.pooler.supabase.com', port: 6543 },
+    )).toEqual({ errorCode: 'XX000', diagnosticCode: 'POOLER_TENANT_OR_SHARD_MISMATCH' });
+
+    expect(classifySandboxDbError(
+      { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND db.sxhbruwgjaeoritzpmkh.supabase.co' },
+      { host: 'db.sxhbruwgjaeoritzpmkh.supabase.co', port: 5432 },
+    )).toEqual({ errorCode: 'ENOTFOUND', diagnosticCode: 'DIRECT_HOST_IPV6_ONLY_USE_POOLER' });
+
+    expect(classifySandboxDbError(
+      { code: '28P01', message: 'password authentication failed for user "postgres"' },
+      { host: 'aws-1-eu-central-1.pooler.supabase.com', port: 6543 },
+    )).toEqual({ errorCode: '28P01', diagnosticCode: 'AUTH_FAILED_CHECK_PASSWORD_OR_URL_ENCODING' });
   });
 });

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveLeadAdsConfig } from './leadAds.config.js';
 import { InMemoryLeadQueueRepository } from './inMemoryLeadQueue.repository.js';
 import { LeadQueueRepository } from './leadQueue.repository.js';
-import { createPostgresSandboxClient } from './postgresSandboxClient.js';
+import { createPostgresSandboxClient, classifySandboxDbError } from './postgresSandboxClient.js';
 import { MetaLeadWebhookService } from './leadWebhook.service.js';
 import { LeadQueueWorkerService } from './leadQueueWorker.service.js';
 import { MockMetaLeadAdsProvider } from './mockMetaLeadAds.provider.js';
@@ -96,19 +96,42 @@ export async function createLeadAdsWebhookSandboxApp({
   app.disable('x-powered-by');
   app.use(helmet());
 
-  // Health check (never exposes secrets, tokens, or connection URIs)
+  // Health check (never exposes secrets, passwords, usernames, or connection URIs)
+  const logFn = typeof logger === 'function' ? logger : (entry) => console.log(JSON.stringify(entry));
   app.get('/health', async (_req, res) => {
     let dbReachable = true;
+    let dbErrorCode = null;
+    let dbDiagnosticCode = null;
     if (activePgClient) {
-      try {
-        if (typeof activePgClient.healthCheck === 'function') {
-          dbReachable = await activePgClient.healthCheck();
-        } else {
-          await activePgClient.query('SELECT 1');
-          dbReachable = true;
+      if (typeof activePgClient.healthCheckDetails === 'function') {
+        const details = await activePgClient.healthCheckDetails();
+        dbReachable = details.ok;
+        dbErrorCode = details.errorCode;
+        dbDiagnosticCode = details.diagnosticCode;
+      } else {
+        try {
+          if (typeof activePgClient.healthCheck === 'function') {
+            dbReachable = await activePgClient.healthCheck();
+          } else {
+            await activePgClient.query('SELECT 1');
+            dbReachable = true;
+          }
+        } catch (err) {
+          dbReachable = false;
+          const classified = classifySandboxDbError(err, activePgClient.meta || null);
+          dbErrorCode = classified.errorCode;
+          dbDiagnosticCode = classified.diagnosticCode;
         }
-      } catch {
-        dbReachable = false;
+      }
+      if (!dbReachable) {
+        logFn({
+          ts: new Date().toISOString(),
+          event: 'SANDBOX_DB_HEALTH_FAILED',
+          db_host: activePgClient.meta?.host || null,
+          db_port: activePgClient.meta?.port || null,
+          error_code: dbErrorCode,
+          diagnostic_code: dbDiagnosticCode,
+        });
       }
     }
     const statusCode = dbReachable ? 200 : 503;
@@ -123,6 +146,8 @@ export async function createLeadAdsWebhookSandboxApp({
       dbMode: isEphemeralInMemory ? 'EPHEMERAL_IN_MEMORY_SANDBOX' : 'PERSISTENT_POSTGRES_SANDBOX',
       ephemeralStorage: isEphemeralInMemory,
       dbReachable,
+      ...(activePgClient?.meta ? { dbHost: activePgClient.meta.host, dbPort: activePgClient.meta.port } : {}),
+      ...(!dbReachable && dbErrorCode ? { dbErrorCode, dbDiagnosticCode } : {}),
     });
   });
 
@@ -157,8 +182,19 @@ if (process.argv[1] && resolve(process.argv[1]) === __filename) {
     }
     : null;
 
-  createLeadAdsWebhookSandboxApp({ pilotBinding }).then(({ app, db, close }) => {
+  createLeadAdsWebhookSandboxApp({ pilotBinding }).then(async ({ app, db, close }) => {
     const modeLabel = db && typeof db.query === 'function' ? 'persistent postgres sandbox' : 'ephemeral in-memory sandbox';
+    if (db && typeof db.healthCheckDetails === 'function') {
+      const bootCheck = await db.healthCheckDetails();
+      console.log(JSON.stringify({
+        ts: new Date().toISOString(),
+        event: bootCheck.ok ? 'SANDBOX_DB_CONNECTED' : 'SANDBOX_DB_CONNECT_FAILED',
+        db_host: db.meta?.host || null,
+        db_port: db.meta?.port || null,
+        error_code: bootCheck.errorCode,
+        diagnostic_code: bootCheck.diagnosticCode,
+      }));
+    }
     const server = app.listen(port, host, () => {
       const rssMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);
       console.log(`[tozon-marketing-webhook-sandbox] listening on http://${host}:${port} (${modeLabel}, RSS=${rssMb} MiB)`);

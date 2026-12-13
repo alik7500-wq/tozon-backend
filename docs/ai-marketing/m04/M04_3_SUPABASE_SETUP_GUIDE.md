@@ -48,10 +48,10 @@
 
 ## 4. Connect Render (`tozon-marketing-webhook-sandbox`) to Supabase Sandbox
 
-1. In **`tozon-marketing-sandbox`**, click **Connect** (top bar) → **Transaction pooler** (port **`6543`**, IPv4-compatible with Render Free Tier).
-2. Copy the URI and replace `[YOUR-PASSWORD]` with the database password you created in Step 2. Ensure it ends with `?sslmode=require`:
+1. In **`tozon-marketing-sandbox`**, click **Connect** (top bar) → **Transaction pooler** (port **`6543`**, IPv4-compatible with Render Free Tier) or **Session pooler** (port **`5432`**, also IPv4-compatible).
+2. Copy the URI **verbatim** from Supabase Connect (for project `sxhbruwgjaeoritzpmkh`, the verified shard is **`aws-1-eu-central-1.pooler.supabase.com`**, NOT `aws-0` and NOT `db.<ref>.supabase.co` which is IPv6-only). Replace `[YOUR-PASSWORD]` (URL-encode special characters like `@`, `#`, `?`, `%`, `/` if present) and ensure `?sslmode=require`:
    ```text
-   postgresql://postgres.<NEW_SANDBOX_REF>:<PASSWORD>@aws-0-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require
+   postgresql://postgres.sxhbruwgjaeoritzpmkh:<URL_ENCODED_PASSWORD>@aws-1-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require
    ```
 3. Open **Render Dashboard → `tozon-marketing-webhook-sandbox` → Environment** and add/update ONLY these 2 variables:
    - `MARKETING_LEAD_ADS_STORAGE_MODE` = `postgres`

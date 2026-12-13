@@ -78,7 +78,36 @@ export function assertSafeMarketingSandboxDbUrl(connectionString, { env = proces
     port: Number(parsed.port || 5432),
     database: parsed.pathname.replace(/^\//, '') || 'postgres',
     isLocalHost,
+    hasPassword: Boolean(parsed.password),
   });
+}
+
+/**
+ * Classifies PostgreSQL connection errors into safe, zero-secret diagnostic codes
+ * so Render Application Logs and /health clearly show why a Sandbox DB is unreachable
+ * without ever exposing passwords, usernames, or connection URIs.
+ */
+export function classifySandboxDbError(err, meta = null) {
+  const code = String(err?.code || err?.errno || 'DB_CONNECT_ERROR');
+  const msg = String(err?.message || '');
+  const host = String(meta?.host || '');
+
+  if (code === 'XX000' && /tenant|user.*not found/i.test(msg)) {
+    return { errorCode: code, diagnosticCode: 'POOLER_TENANT_OR_SHARD_MISMATCH' };
+  }
+  if (code === '28P01' || /password authentication failed/i.test(msg)) {
+    return { errorCode: '28P01', diagnosticCode: 'AUTH_FAILED_CHECK_PASSWORD_OR_URL_ENCODING' };
+  }
+  if ((code === 'ENOTFOUND' || code === 'ENETUNREACH' || code === 'EAI_AGAIN') && /^db\.[a-z0-9]+\.supabase\.co$/i.test(host)) {
+    return { errorCode: code, diagnosticCode: 'DIRECT_HOST_IPV6_ONLY_USE_POOLER' };
+  }
+  if (code === 'CONNECT_TIMEOUT' || code === 'ETIMEDOUT') {
+    return { errorCode: code, diagnosticCode: 'DB_CONNECT_TIMEOUT' };
+  }
+  if (/cert|ssl|tls/i.test(code) || /self[- ]signed|certificate|tls/i.test(msg)) {
+    return { errorCode: code, diagnosticCode: 'TLS_HANDSHAKE_ERROR' };
+  }
+  return { errorCode: code, diagnosticCode: 'DB_CONNECTION_FAILED' };
 }
 
 /**
@@ -87,12 +116,18 @@ export function assertSafeMarketingSandboxDbUrl(connectionString, { env = proces
  */
 export function createPostgresSandboxClient(connectionString, { env = process.env, maxConnections = 5, connectTimeoutSeconds = 10 } = {}) {
   const safeMeta = assertSafeMarketingSandboxDbUrl(connectionString, { env });
+  const parsedForScrub = new URL(connectionString);
+  const secretsToScrub = [
+    connectionString,
+    parsedForScrub.password ? decodeURIComponent(parsedForScrub.password) : '',
+    parsedForScrub.password || '',
+  ].filter(Boolean);
 
   const sql = postgres(connectionString, {
     max: Math.max(1, Math.min(10, Number(maxConnections || 5))),
     idle_timeout: 20,
     connect_timeout: Math.max(2, Math.min(30, Number(connectTimeoutSeconds || 10))),
-    prepare: false, // Required for Supabase Transaction Pooler (port 6543)
+    prepare: false, // Required for Supabase Transaction Pooler (port 6543) & compatible with Session Pooler (5432)
     ssl: safeMeta.isLocalHost ? false : 'require',
     onnotice: () => {},
   });
@@ -105,15 +140,27 @@ export function createPostgresSandboxClient(connectionString, { env = process.en
         const rows = await sql.unsafe(text, params);
         return { rows: Array.from(rows) };
       } catch (err) {
-        const safeErr = new Error(scrubSecretsAndPii(err?.message || 'POSTGRES_QUERY_ERROR', [connectionString]));
-        safeErr.code = err?.code || 'POSTGRES_QUERY_ERROR';
+        const safeErr = new Error(scrubSecretsAndPii(err?.message || 'POSTGRES_QUERY_ERROR', secretsToScrub));
+        safeErr.code = err?.code || err?.errno || 'POSTGRES_QUERY_ERROR';
         throw safeErr;
       }
     },
 
     async healthCheck() {
       const res = await this.query('SELECT 1 AS ok');
-      return Boolean(res?.rows?.[0]?.ok === 1);
+      return Number(res?.rows?.[0]?.ok) === 1;
+    },
+
+    async healthCheckDetails() {
+      try {
+        const ok = await this.healthCheck();
+        return ok
+          ? { ok: true, errorCode: null, diagnosticCode: null }
+          : { ok: false, errorCode: 'SELECT_1_FAILED', diagnosticCode: 'UNEXPECTED_HEALTH_RESULT' };
+      } catch (err) {
+        const classified = classifySandboxDbError(err, safeMeta);
+        return { ok: false, ...classified };
+      }
     },
 
     async close() {
