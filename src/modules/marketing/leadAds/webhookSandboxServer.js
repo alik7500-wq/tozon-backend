@@ -38,7 +38,9 @@ export async function createLeadAdsWebhookSandboxApp({
 
   if (!activePgClient && cfg.storageMode === 'postgres') {
     // Fail-closed: validates URI against Production DB guard before opening any connection
-    activePgClient = createPostgresSandboxClient(cfg.sandboxDatabaseUrl);
+    activePgClient = createPostgresSandboxClient(cfg.sandboxDatabaseUrl, {
+      passwordOverride: process.env.MARKETING_SANDBOX_DB_PASSWORD || '',
+    });
     ownsPgClient = true;
   }
 

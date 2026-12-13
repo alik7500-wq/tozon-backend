@@ -73,13 +73,30 @@ export function assertSafeMarketingSandboxDbUrl(connectionString, { env = proces
     );
   }
 
+  const decodedUsername = safeDecodeUriComponent(parsed.username);
+  const rawPassword = parsed.password || '';
+  const decodedPassword = safeDecodeUriComponent(rawPassword);
+
   return Object.freeze({
     host: hostLower,
     port: Number(parsed.port || 5432),
     database: parsed.pathname.replace(/^\//, '') || 'postgres',
     isLocalHost,
-    hasPassword: Boolean(parsed.password),
+    hasPassword: Boolean(rawPassword),
+    usernameHasProjectRef: decodedUsername.includes('.'),
+    hasTemplateBrackets: /^\[.*\]$/.test(decodedPassword) || /^<.*>$/.test(decodedPassword),
+    hasPlaceholderPassword: /YOUR-PASSWORD|URL_ENCODED_PASSWORD|CHANGE_ME/i.test(decodedPassword),
+    hasPossibleDoubleEncoding: /%25[0-9a-fA-F]{2}/.test(rawPassword) || /%[0-9a-fA-F]{2}/.test(decodedPassword),
+    hasSurroundingQuotesOrSpaces: decodedPassword !== decodedPassword.trim() || /^["'].*["']$/.test(decodedPassword),
   });
+}
+
+function safeDecodeUriComponent(value) {
+  try {
+    return decodeURIComponent(String(value || ''));
+  } catch {
+    return String(value || '');
+  }
 }
 
 /**
@@ -96,6 +113,18 @@ export function classifySandboxDbError(err, meta = null) {
     return { errorCode: code, diagnosticCode: 'POOLER_TENANT_OR_SHARD_MISMATCH' };
   }
   if (code === '28P01' || /password authentication failed/i.test(msg)) {
+    if (meta?.hasTemplateBrackets) {
+      return { errorCode: '28P01', diagnosticCode: 'PASSWORD_CONTAINS_TEMPLATE_BRACKETS' };
+    }
+    if (meta?.hasPlaceholderPassword) {
+      return { errorCode: '28P01', diagnosticCode: 'PASSWORD_IS_PLACEHOLDER' };
+    }
+    if (meta?.hasPossibleDoubleEncoding) {
+      return { errorCode: '28P01', diagnosticCode: 'PASSWORD_DOUBLE_URL_ENCODED' };
+    }
+    if (meta?.hasSurroundingQuotesOrSpaces) {
+      return { errorCode: '28P01', diagnosticCode: 'PASSWORD_HAS_QUOTES_OR_WHITESPACE' };
+    }
     return { errorCode: '28P01', diagnosticCode: 'AUTH_FAILED_CHECK_PASSWORD_OR_URL_ENCODING' };
   }
   if ((code === 'ENOTFOUND' || code === 'ENETUNREACH' || code === 'EAI_AGAIN') && /^db\.[a-z0-9]+\.supabase\.co$/i.test(host)) {
@@ -113,17 +142,51 @@ export function classifySandboxDbError(err, meta = null) {
 /**
  * Creates a lightweight (~3 MiB RSS) PostgreSQL client compatible with LeadQueueRepository's
  * `.query(text, params)` contract and Supabase Transaction/Session Pooler (PgBouncer).
+ *
+ * Passes explicit parsed { host, port, database, username, password } to postgres.js,
+ * bypassing postgres.js's internal parseUrl() string-slicing edge cases and supporting an
+ * optional unencoded `passwordOverride` (MARKETING_SANDBOX_DB_PASSWORD) to avoid URL-encoding errors.
  */
-export function createPostgresSandboxClient(connectionString, { env = process.env, maxConnections = 5, connectTimeoutSeconds = 10 } = {}) {
+export function createPostgresSandboxClient(
+  connectionString,
+  { env = process.env, passwordOverride = '', maxConnections = 5, connectTimeoutSeconds = 10 } = {},
+) {
   const safeMeta = assertSafeMarketingSandboxDbUrl(connectionString, { env });
-  const parsedForScrub = new URL(connectionString);
+  const parsed = new URL(connectionString);
+  const username = safeDecodeUriComponent(parsed.username);
+  const uriPassword = safeDecodeUriComponent(parsed.password || '');
+  const overrideRaw = String(passwordOverride || '');
+  const effectivePassword = overrideRaw.length > 0 ? overrideRaw : uriPassword;
+
+  const effectiveMeta = Object.freeze({
+    ...safeMeta,
+    usingPasswordOverride: overrideRaw.length > 0,
+    hasPassword: Boolean(effectivePassword),
+    hasTemplateBrackets: overrideRaw.length > 0
+      ? (/^\[.*\]$/.test(overrideRaw) || /^<.*>$/.test(overrideRaw))
+      : safeMeta.hasTemplateBrackets,
+    hasPlaceholderPassword: overrideRaw.length > 0
+      ? /YOUR-PASSWORD|URL_ENCODED_PASSWORD|CHANGE_ME/i.test(overrideRaw)
+      : safeMeta.hasPlaceholderPassword,
+    hasPossibleDoubleEncoding: overrideRaw.length > 0 ? false : safeMeta.hasPossibleDoubleEncoding,
+    hasSurroundingQuotesOrSpaces: overrideRaw.length > 0
+      ? (overrideRaw !== overrideRaw.trim() || /^["'].*["']$/.test(overrideRaw))
+      : safeMeta.hasSurroundingQuotesOrSpaces,
+  });
+
   const secretsToScrub = [
     connectionString,
-    parsedForScrub.password ? decodeURIComponent(parsedForScrub.password) : '',
-    parsedForScrub.password || '',
+    effectivePassword,
+    uriPassword,
+    parsed.password || '',
   ].filter(Boolean);
 
-  const sql = postgres(connectionString, {
+  const sql = postgres({
+    host: safeMeta.host,
+    port: safeMeta.port,
+    database: safeMeta.database,
+    username,
+    password: effectivePassword,
     max: Math.max(1, Math.min(10, Number(maxConnections || 5))),
     idle_timeout: 20,
     connect_timeout: Math.max(2, Math.min(30, Number(connectTimeoutSeconds || 10))),
@@ -133,7 +196,7 @@ export function createPostgresSandboxClient(connectionString, { env = process.en
   });
 
   return {
-    meta: safeMeta,
+    meta: effectiveMeta,
 
     async query(text, params = []) {
       try {
@@ -158,7 +221,7 @@ export function createPostgresSandboxClient(connectionString, { env = process.en
           ? { ok: true, errorCode: null, diagnosticCode: null }
           : { ok: false, errorCode: 'SELECT_1_FAILED', diagnosticCode: 'UNEXPECTED_HEALTH_RESULT' };
       } catch (err) {
-        const classified = classifySandboxDbError(err, safeMeta);
+        const classified = classifySandboxDbError(err, effectiveMeta);
         return { ok: false, ...classified };
       }
     },

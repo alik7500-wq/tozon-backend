@@ -497,5 +497,20 @@ describe('M04.3 — Persistent Lead Storage, Recovery & Database Security', () =
       { code: '28P01', message: 'password authentication failed for user "postgres"' },
       { host: 'aws-1-eu-central-1.pooler.supabase.com', port: 6543 },
     )).toEqual({ errorCode: '28P01', diagnosticCode: 'AUTH_FAILED_CHECK_PASSWORD_OR_URL_ENCODING' });
+
+    // M04.3.2: Detect template brackets, double-encoding, and placeholder passwords without exposing secrets
+    const bracketMeta = assertSafeMarketingSandboxDbUrl(
+      'postgresql://postgres.sxhbruwgjaeoritzpmkh:[MySecret]@aws-1-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require',
+    );
+    expect(bracketMeta.hasTemplateBrackets).toBe(true);
+    expect(classifySandboxDbError({ code: '28P01', message: 'password authentication failed' }, bracketMeta))
+      .toEqual({ errorCode: '28P01', diagnosticCode: 'PASSWORD_CONTAINS_TEMPLATE_BRACKETS' });
+
+    const doubleEncodedMeta = assertSafeMarketingSandboxDbUrl(
+      'postgresql://postgres.sxhbruwgjaeoritzpmkh:Abc%2540123@aws-1-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require',
+    );
+    expect(doubleEncodedMeta.hasPossibleDoubleEncoding).toBe(true);
+    expect(classifySandboxDbError({ code: '28P01', message: 'password authentication failed' }, doubleEncodedMeta))
+      .toEqual({ errorCode: '28P01', diagnosticCode: 'PASSWORD_DOUBLE_URL_ENCODED' });
   });
 });
