@@ -1,17 +1,14 @@
 #!/usr/bin/env node
 /**
- * M04.4C Phase C1 — Read-Only Meta Lead Ads Preflight Verifier
+ * M04.4C Phase C1 — Read-Only Meta Lead Ads Preflight Verifier (Per-Endpoint Diagnostics)
  *
  * - Strictly GET-only: NEVER mutates subscriptions, campaigns, or ads, and NEVER fetches buyer PII.
- * - Zero-echo prompts for META_LEAD_ADS_PAGE_TOKEN and META_LEAD_ADS_APP_SECRET.
- * - Verifies:
- *   1. Token validity, type, expiry & scopes (mandatory vs forbidden ads_management/business_management).
- *   2. TOZON PLAZA Page ownership (GET /{page_id}?fields=id,name).
- *   3. Lead Forms visibility (GET /{page_id}/leadgen_forms — confirms leads_retrieval & Leads Access).
- *   4. App 1693612795557994 `leadgen` webhook subscription (GET /{page_id}/subscribed_apps).
+ * - Supports BOTH SYSTEM_USER Token (auto-exchanges to Page Access Token in memory via GET) and PAGE Token.
+ * - Zero-echo prompts for token and META_LEAD_ADS_APP_SECRET (never printed or saved).
+ * - Reports per-endpoint status & safe Meta diagnostics (httpStatus, metaCode, metaSubcode, fbtraceId, responseKeys).
  *
  * Usage:
- *   node scripts/runM044cPreflight.mjs --page-id=<TOZON_PLAZA_PAGE_ID>
+ *   node scripts/runM044cPreflight.mjs --page-id=2641662619923473
  */
 import { LiveMetaLeadAdsProvider } from '../src/modules/marketing/leadAds/liveMetaLeadAds.provider.js';
 import { resolveLeadAdsConfig } from '../src/modules/marketing/leadAds/leadAds.config.js';
@@ -62,36 +59,65 @@ function readSecretSilently(promptText) {
   });
 }
 
+function formatSafeError(err) {
+  return {
+    ok: false,
+    code: err?.code || 'UNKNOWN_ERROR',
+    message: err?.message || 'Error',
+    metaDiagnostics: err?.metaDiagnostics || null,
+  };
+}
+
+async function runStep(label, fn) {
+  try {
+    const data = await fn();
+    console.log(`${label} [PASS]:`, data);
+    return { ok: true, data };
+  } catch (err) {
+    const diag = formatSafeError(err);
+    console.error(`${label} [FAIL]:`, diag);
+    return { ok: false, error: diag };
+  }
+}
+
 async function main() {
-  console.log(`=== M04.4C Phase C1 Read-Only Meta Preflight (App=${APP_ID}, Page=${pageId}) ===`);
-  const pageToken = await readSecretSilently('Enter META_LEAD_ADS_PAGE_TOKEN (hidden): ');
+  console.log(`=== M04.4C Phase C1 Read-Only Meta Preflight (App=${APP_ID}, Page=${pageId}, Graph=v27.0) ===`);
+  const inputToken = await readSecretSilently('Enter SYSTEM_USER or PAGE Access Token (hidden): ');
   const appSecret = await readSecretSilently('Enter META_LEAD_ADS_APP_SECRET (hidden): ');
-  if (!pageToken || !appSecret) throw new Error('Missing required secret input');
+  if (!inputToken || !appSecret) throw new Error('Missing required secret input');
 
   const cfg = resolveLeadAdsConfig({
     MARKETING_LEAD_ADS_ENABLED: 'true',
     MARKETING_LEAD_ADS_PROVIDER: 'live',
     META_API_VERSION: 'v27.0',
   });
-  const provider = new LiveMetaLeadAdsProvider({ config: cfg, pageAccessToken: pageToken });
+  const provider = new LiveMetaLeadAdsProvider({ config: cfg, pageAccessToken: inputToken });
 
-  const tokenInfo = await provider.inspectTokenScopes({ appId: APP_ID, appSecret });
-  console.log('[1] Token & Permission Audit:', tokenInfo);
+  const s1 = await runStep('[1/5] debug_token', () => provider.inspectTokenScopes({ appId: APP_ID, appSecret }));
+  const s2 = await runStep('[2/5] Page Info', () => provider.validateConnection({ pageId }));
 
-  const pageInfo = await provider.validateConnection({ pageId });
-  console.log('[2] Page Ownership:', pageInfo);
+  let s3 = { ok: true, data: { skipped: true, reason: 'DIRECT_PAGE_TOKEN' } };
+  if (s1.ok && s1.data?.type && s1.data.type !== 'PAGE') {
+    s3 = await runStep('[3/5] Page Access Token Exchange (GET-only)', () => provider.resolvePageAccessToken({ pageId }));
+  } else {
+    console.log('[3/5] Page Access Token Exchange [SKIP]:', s3.data);
+  }
 
-  const forms = await provider.listPageLeadForms({ pageId, limit: 10 });
-  console.log('[3] Leadgen Forms Accessible:', forms);
+  const s4 = await runStep('[4/5] leadgen_forms', () => provider.listPageLeadForms({ pageId, limit: 10 }));
+  const s5 = await runStep('[5/5] subscribed_apps', () => provider.checkLeadgenSubscription({ pageId, appId: APP_ID }));
 
-  const sub = await provider.checkLeadgenSubscription({ pageId, appId: APP_ID });
-  console.log('[4] Page leadgen Subscription:', sub);
-
-  const ready = tokenInfo.isValid && tokenInfo.policyEval.ready && pageInfo.connected && sub.leadgenSubscribed;
+  const ready = Boolean(
+    s1.ok && s1.data?.isValid && s1.data?.policyEval?.ready
+    && s2.ok && s2.data?.connected
+    && s3.ok && (s3.data?.skipped || s3.data?.resolved)
+    && s4.ok
+    && s5.ok && s5.data?.leadgenSubscribed,
+  );
   console.log('\nC1 PREFLIGHT RESULT:', ready ? 'C1_READY_FOR_C2_C3' : 'C1_BLOCKED');
+  process.exit(ready ? 0 : 1);
 }
 
 main().catch((err) => {
-  console.error('[C1 PREFLIGHT ERROR]', err.code || 'ERROR', err.message);
+  console.error('[C1 PREFLIGHT FATAL]', formatSafeError(err));
   process.exit(1);
 });

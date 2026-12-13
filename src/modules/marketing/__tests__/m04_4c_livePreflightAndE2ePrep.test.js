@@ -96,6 +96,53 @@ beforeAll(async () => {
       return;
     }
 
+    if (url.pathname.endsWith('/page_sysuser_direct') && url.searchParams.get('fields')?.includes('access_token')) {
+      res.end(JSON.stringify({ id: 'page_sysuser_direct', name: 'TOZON PLAZA', access_token: 'EAA_RESOLVED_PAGE_TOKEN_XYZ999' }));
+      return;
+    }
+    if (url.pathname.endsWith('/page_sysuser_direct/leadgen_forms')) {
+      if (req.headers.authorization !== 'Bearer EAA_RESOLVED_PAGE_TOKEN_XYZ999') {
+        res.statusCode = 400;
+        res.end(JSON.stringify({
+          error: {
+            message: '(#210) A page access token is required to request this resource.',
+            type: 'OAuthException',
+            code: 210,
+            error_subcode: 1234,
+            fbtrace_id: 'AbCdEfTrace210',
+          },
+        }));
+        return;
+      }
+      res.end(JSON.stringify({ data: [] })); // empty data array handled cleanly
+      return;
+    }
+    if (url.pathname.endsWith('/page_sysuser_fallback') && url.searchParams.get('fields')?.includes('access_token')) {
+      res.end(JSON.stringify({ id: 'page_sysuser_fallback', name: 'TOZON PLAZA Fallback' })); // no access_token -> triggers /me/accounts fallback
+      return;
+    }
+    if (url.pathname.endsWith('/me/accounts')) {
+      res.end(JSON.stringify({
+        data: [{ id: 'page_sysuser_fallback', name: 'TOZON PLAZA Fallback', access_token: 'EAA_FALLBACK_PAGE_TOKEN_888' }],
+      }));
+      return;
+    }
+    if (url.pathname.endsWith('/page_sysuser_fallback/subscribed_apps')) {
+      if (req.headers.authorization !== 'Bearer EAA_FALLBACK_PAGE_TOKEN_888') {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: { code: 210, message: 'A page access token is required', fbtrace_id: 'TraceFallback' } }));
+        return;
+      }
+      res.end(JSON.stringify({ data: [] })); // empty subscribed_apps handled cleanly
+      return;
+    }
+    if (url.pathname.endsWith('/page_unexpected_html')) {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'text/html');
+      res.end('<html>Bad Gateway</html>');
+      return;
+    }
+
     res.statusCode = 404;
     res.end(JSON.stringify({ error: { code: 100, message: 'Not found' } }));
   });
@@ -224,5 +271,67 @@ describe('M04.4C — C1 Preflight, Permission Policy & Controlled Live E2E / Rec
     expect(syncRes.checkpointIso).toBeTruthy();
 
     await pg.close();
+  });
+
+  it('4. exchanges SYSTEM_USER token -> Page Access Token (direct + /me/accounts fallback), handles empty arrays & emits zero-secret metaDiagnostics', async () => {
+    const cfg = resolveLeadAdsConfig({
+      MARKETING_LEAD_ADS_ENABLED: 'true',
+      MARKETING_LEAD_ADS_PROVIDER: 'live',
+      META_API_VERSION: 'v27.0',
+    });
+
+    // A) Calling page-only endpoint directly with SYSTEM_USER token -> PAGE_TOKEN_REQUIRED (210) with fbtraceId & subcode
+    const rawSysProvider = new LiveMetaLeadAdsProvider({
+      config: cfg,
+      pageAccessToken: 'EAA_SYSTEM_USER_SECRET_TOKEN_111',
+      baseUrl,
+    });
+    try {
+      await rawSysProvider.listPageLeadForms({ pageId: 'page_sysuser_direct' });
+      expect.unreachable('Should have thrown PAGE_TOKEN_REQUIRED');
+    } catch (err) {
+      expect(err.code).toBe('PAGE_TOKEN_REQUIRED');
+      expect(err.metaDiagnostics.httpStatus).toBe(400);
+      expect(err.metaDiagnostics.metaCode).toBe(210);
+      expect(err.metaDiagnostics.metaSubcode).toBe(1234);
+      expect(err.metaDiagnostics.fbtraceId).toBe('AbCdEfTrace210');
+      expect(JSON.stringify(err.metaDiagnostics)).not.toContain('EAA_SYSTEM_USER_SECRET_TOKEN_111');
+    }
+
+    // B) Exchanging SYSTEM_USER token via /{page_id}?fields=id,name,access_token -> succeeds and handles empty data: []
+    const exch = await rawSysProvider.resolvePageAccessToken({ pageId: 'page_sysuser_direct' });
+    expect(exch).toEqual({
+      resolved: true,
+      tokenSource: 'PAGE_NODE_EXCHANGE',
+      pageId: 'page_sysuser_direct',
+      pageName: 'TOZON PLAZA',
+    });
+    expect(JSON.stringify(exch)).not.toContain('EAA_RESOLVED_PAGE_TOKEN_XYZ999');
+    const emptyForms = await rawSysProvider.listPageLeadForms({ pageId: 'page_sysuser_direct' });
+    expect(emptyForms).toEqual([]);
+
+    // C) Fallback exchange via /me/accounts + empty subscribed_apps
+    const fallbackProvider = new LiveMetaLeadAdsProvider({
+      config: cfg,
+      pageAccessToken: 'EAA_SYSTEM_USER_SECRET_TOKEN_222',
+      baseUrl,
+    });
+    const exchFb = await fallbackProvider.resolvePageAccessToken({ pageId: 'page_sysuser_fallback' });
+    expect(exchFb.resolved).toBe(true);
+    expect(exchFb.tokenSource).toBe('ME_ACCOUNTS_EXCHANGE');
+    const emptySub = await fallbackProvider.checkLeadgenSubscription({ pageId: 'page_sysuser_fallback', appId: '1693612795557994' });
+    expect(emptySub.appSubscribed).toBe(false);
+    expect(emptySub.leadgenSubscribed).toBe(false);
+
+    // D) Non-JSON unexpected response emits safe metaDiagnostics
+    try {
+      await fallbackProvider.validateConnection({ pageId: 'page_unexpected_html' });
+      expect.unreachable('Should have thrown INVALID_RESPONSE');
+    } catch (err) {
+      expect(err.code).toBe('INVALID_RESPONSE');
+      expect(err.metaDiagnostics.metaType).toBe('NON_JSON_BODY');
+    }
+
+    expect(capturedMethods.every(m => m === 'GET')).toBe(true);
   });
 });

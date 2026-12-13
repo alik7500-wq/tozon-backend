@@ -10,7 +10,7 @@ import {
  * Classifies Meta Graph API errors into canonical M04.2A §11 error codes,
  * strictly separating retryable transient errors from permanent auth/permission errors.
  */
-export function classifyMetaLeadError({ status = 500, body = null, rawMessage = '', retryAfterHeader = null }) {
+export function classifyMetaLeadError({ status = 500, body = null, rawMessage = '', retryAfterHeader = null, knownSecrets = [] }) {
   const errObj = body?.error || {};
   const code = Number(errObj.code || 0);
   const subcode = Number(errObj.error_subcode || 0);
@@ -20,33 +20,58 @@ export function classifyMetaLeadError({ status = 500, body = null, rawMessage = 
     ? Number(retryAfterHeader)
     : null;
 
+  const metaDiagnostics = Object.freeze({
+    httpStatus: Number(status || 500),
+    metaCode: code || null,
+    metaSubcode: subcode || null,
+    metaType: errObj.type ? String(errObj.type) : null,
+    fbtraceId: errObj.fbtrace_id ? String(errObj.fbtrace_id) : null,
+    responseKeys: body && typeof body === 'object' ? Object.keys(body).slice(0, 10) : [],
+    safeErrorSummary: msg ? scrubSecretsAndPii(msg, knownSecrets).slice(0, 240) : null,
+  });
+
+  const attachDiag = (apiErr) => {
+    apiErr.metaDiagnostics = metaDiagnostics;
+    return apiErr;
+  };
+
+  // Page Access Token required (code 210 — e.g. SYSTEM_USER token sent directly to page-only endpoint)
+  if (code === 210 || msgLower.includes('page access token is required')) {
+    return attachDiag(new MarketingApiError('Для данного endpoint Meta требуется Page Access Token (PAGE_TOKEN_REQUIRED)', {
+      code: 'PAGE_TOKEN_REQUIRED',
+      statusCode: 403,
+      retryable: false,
+      metaCode: code || 210,
+    }));
+  }
+
   // Token expired vs invalid token (code 190)
   if (code === 190) {
     if (subcode === 463 || subcode === 467 || msgLower.includes('expired')) {
-      return new MarketingApiError('Срок действия токена Meta Lead Ads истёк (TOKEN_EXPIRED)', {
+      return attachDiag(new MarketingApiError('Срок действия токена Meta Lead Ads истёк (TOKEN_EXPIRED)', {
         code: 'TOKEN_EXPIRED',
         statusCode: 401,
         retryable: false,
         metaCode: code,
-      });
+      }));
     }
-    return new MarketingApiError('Недействительный токен Meta Lead Ads (INVALID_TOKEN)', {
+    return attachDiag(new MarketingApiError('Недействительный токен Meta Lead Ads (INVALID_TOKEN)', {
       code: 'INVALID_TOKEN',
       statusCode: 401,
       retryable: false,
       metaCode: code,
-    });
+    }));
   }
 
   // Rate limits (HTTP 429 or Meta codes 4, 17, 32, 613)
   if (status === 429 || [4, 17, 32, 613].includes(code)) {
-    return new MarketingApiError('Превышен лимит запросов Meta Graph API (RATE_LIMIT)', {
+    return attachDiag(new MarketingApiError('Превышен лимит запросов Meta Graph API (RATE_LIMIT)', {
       code: 'RATE_LIMIT',
       statusCode: 429,
       retryable: true,
       metaCode: code || 429,
       retryAfterSeconds: retryAfterSeconds ?? 60,
-    });
+    }));
   }
 
   // Leads Access Manager / leads_retrieval denial
@@ -56,12 +81,12 @@ export function classifyMetaLeadError({ status = 500, body = null, rawMessage = 
     || msgLower.includes('leads_retrieval')
     || msgLower.includes('crm access has been revoked')
   ) {
-    return new MarketingApiError('Доступ к лидам отклонён в Meta Leads Access Manager (LEADS_ACCESS_DENIED)', {
+    return attachDiag(new MarketingApiError('Доступ к лидам отклонён в Meta Leads Access Manager (LEADS_ACCESS_DENIED)', {
       code: 'LEADS_ACCESS_DENIED',
       statusCode: 403,
       retryable: false,
       metaCode: code || 200,
-    });
+    }));
   }
 
   // Page access denied
@@ -69,50 +94,50 @@ export function classifyMetaLeadError({ status = 500, body = null, rawMessage = 
     code === 283
     || ((code === 10 || code === 200) && (msgLower.includes('page') || msgLower.includes('pages_')))
   ) {
-    return new MarketingApiError('Отсутствует доступ к Facebook Page (PAGE_ACCESS_DENIED)', {
+    return attachDiag(new MarketingApiError('Отсутствует доступ к Facebook Page (PAGE_ACCESS_DENIED)', {
       code: 'PAGE_ACCESS_DENIED',
       statusCode: 403,
       retryable: false,
       metaCode: code,
-    });
+    }));
   }
 
   // General permission denied
   if (status === 403 || [10, 200, 294].includes(code)) {
-    return new MarketingApiError('Недостаточно разрешений Meta API (PERMISSION_DENIED)', {
+    return attachDiag(new MarketingApiError('Недостаточно разрешений Meta API (PERMISSION_DENIED)', {
       code: 'PERMISSION_DENIED',
       statusCode: 403,
       retryable: false,
       metaCode: code || 403,
-    });
+    }));
   }
 
   // Lead not found (code 100 / 803 or HTTP 404)
   if (status === 404 || code === 100 || code === 803) {
-    return new MarketingApiError('Рекламная заявка или объект Meta не найден (LEAD_NOT_FOUND)', {
+    return attachDiag(new MarketingApiError('Рекламная заявка или объект Meta не найден (LEAD_NOT_FOUND)', {
       code: 'LEAD_NOT_FOUND',
       statusCode: 404,
       retryable: false,
       metaCode: code || 404,
-    });
+    }));
   }
 
   // Server unavailable (5xx)
   if (status >= 500) {
-    return new MarketingApiError('Meta Graph API временно недоступен (PROVIDER_UNAVAILABLE)', {
+    return attachDiag(new MarketingApiError('Meta Graph API временно недоступен (PROVIDER_UNAVAILABLE)', {
       code: 'PROVIDER_UNAVAILABLE',
       statusCode: 503,
       retryable: true,
       metaCode: code || status,
-    });
+    }));
   }
 
-  return new MarketingApiError('Некорректный ответ Meta Graph API (INVALID_RESPONSE)', {
+  return attachDiag(new MarketingApiError('Некорректный ответ Meta Graph API (INVALID_RESPONSE)', {
     code: 'INVALID_RESPONSE',
     statusCode: 502,
     retryable: false,
     metaCode: code || status,
-  });
+  }));
 }
 
 /**
@@ -135,6 +160,7 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
     super();
     this._config = config || resolveLeadAdsConfig();
     this._pageAccessToken = String(pageAccessToken || '').trim();
+    this._resolvedPageAccessToken = '';
     this._adsReadToken = String(adsReadToken || '').trim();
     this._baseUrl = String(baseUrl || 'https://graph.facebook.com').replace(/\/+$/, '');
     this._apiVersion = String(apiVersion || this._config.apiVersion || 'v21.0').trim();
@@ -151,7 +177,17 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
   }
 
   _knownSecrets() {
-    return [this._pageAccessToken, this._adsReadToken, this._config.appSecret, this._config.verifyToken].filter(Boolean);
+    return [
+      this._pageAccessToken,
+      this._resolvedPageAccessToken,
+      this._adsReadToken,
+      this._config.appSecret,
+      this._config.verifyToken,
+    ].filter(Boolean);
+  }
+
+  _effectivePageToken() {
+    return this._resolvedPageAccessToken || this._pageAccessToken;
   }
 
   async _getJson(pathAndQuery, { token, allowMissingTokenCode = 'INVALID_TOKEN' }) {
@@ -186,13 +222,28 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
         json = text ? JSON.parse(text) : null;
       } catch {
         if (!res.ok) {
-          throw classifyMetaLeadError({ status: res.status, rawMessage: text, retryAfterHeader: retryAfter });
+          throw classifyMetaLeadError({
+            status: res.status,
+            rawMessage: text,
+            retryAfterHeader: retryAfter,
+            knownSecrets: this._knownSecrets(),
+          });
         }
-        throw new MarketingApiError('Meta Graph API вернул некорректный JSON (INVALID_RESPONSE)', {
+        const parseErr = new MarketingApiError('Meta Graph API вернул некорректный JSON (INVALID_RESPONSE)', {
           code: 'INVALID_RESPONSE',
           statusCode: 502,
           retryable: false,
         });
+        parseErr.metaDiagnostics = Object.freeze({
+          httpStatus: Number(res.status || 502),
+          metaCode: null,
+          metaSubcode: null,
+          metaType: 'NON_JSON_BODY',
+          fbtraceId: null,
+          responseKeys: [],
+          safeErrorSummary: `Non-JSON response (${text.length} bytes)`,
+        });
+        throw parseErr;
       }
 
       if (!res.ok || json?.error) {
@@ -200,6 +251,7 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
           status: res.status || 500,
           body: json,
           retryAfterHeader: retryAfter,
+          knownSecrets: this._knownSecrets(),
         });
       }
       return json;
@@ -228,7 +280,7 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
   async getLeadById({ leadgenId, pageId = null }) {
     const fields = 'id,created_time,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,is_organic,platform,field_data';
     const data = await this._getJson(`${encodeURIComponent(leadgenId)}?fields=${encodeURIComponent(fields)}`, {
-      token: this._pageAccessToken,
+      token: this._effectivePageToken(),
     });
     if (!data || !data.id) {
       throw new MarketingApiError('Ответ Meta не содержит обязательного поля id (INVALID_RESPONSE)', {
@@ -326,7 +378,7 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
     }
 
     const res = await this._getJson(`${encodeURIComponent(formId)}/leads?${params.toString()}`, {
-      token: this._pageAccessToken,
+      token: this._effectivePageToken(),
     });
     const rows = Array.isArray(res?.data) ? res.data : [];
     const nextCursor = res?.paging?.cursors?.after && res?.paging?.next ? String(res.paging.cursors.after) : null;
@@ -371,13 +423,76 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
   }
 
   /**
+   * M04.4C C1 (read-only): exchanges a SYSTEM_USER token into a Page Access Token in memory
+   * using supported Meta Graph API GET endpoints:
+   *   1) GET /{page_id}?fields=id,name,access_token
+   *   2) Fallback: GET /me/accounts?fields=id,name,access_token&limit=100
+   * NEVER logs, persists, or returns the raw Page Access Token in diagnostic output.
+   */
+  async resolvePageAccessToken({ pageId }) {
+    const pid = String(pageId || '').trim();
+    if (!pid) {
+      throw new MarketingApiError('Не указан pageId для получения Page Access Token', {
+        code: 'PAGE_ID_REQUIRED',
+        statusCode: 400,
+        retryable: false,
+      });
+    }
+
+    // Attempt 1: direct Page node lookup (standard for System User tokens assigned to the Page)
+    let directError = null;
+    try {
+      const data = await this._getJson(`${encodeURIComponent(pid)}?fields=id,name,access_token`, {
+        token: this._pageAccessToken,
+      });
+      if (data?.access_token) {
+        this._resolvedPageAccessToken = String(data.access_token).trim();
+        return {
+          resolved: true,
+          tokenSource: 'PAGE_NODE_EXCHANGE',
+          pageId: String(data.id || pid),
+          pageName: data.name || null,
+        };
+      }
+    } catch (err) {
+      directError = err;
+    }
+
+    // Attempt 2: /me/accounts lookup (supported fallback for System User & User tokens)
+    const accountsRes = await this._getJson('me/accounts?fields=id,name,access_token&limit=100', {
+      token: this._pageAccessToken,
+    });
+    const pages = Array.isArray(accountsRes?.data) ? accountsRes.data : [];
+    const matched = pages.find(p => String(p?.id) === pid);
+    if (matched?.access_token) {
+      this._resolvedPageAccessToken = String(matched.access_token).trim();
+      return {
+        resolved: true,
+        tokenSource: 'ME_ACCOUNTS_EXCHANGE',
+        pageId: String(matched.id),
+        pageName: matched.name || null,
+      };
+    }
+
+    if (directError) throw directError;
+
+    return {
+      resolved: false,
+      tokenSource: 'NOT_FOUND_IN_ACCOUNTS',
+      pageId: pid,
+      pageName: matched?.name || null,
+      visiblePageCount: pages.length,
+    };
+  }
+
+  /**
    * M04.4C Phase C1 (read-only): lists Lead Ads Instant Forms on a Page without fetching buyer PII.
    */
   async listPageLeadForms({ pageId, limit = 10 }) {
     const safeLimit = Math.max(1, Math.min(50, Number(limit || 10)));
     const res = await this._getJson(
       `${encodeURIComponent(pageId)}/leadgen_forms?fields=id,name,status,locale&limit=${safeLimit}`,
-      { token: this._pageAccessToken },
+      { token: this._effectivePageToken() },
     );
     const rows = Array.isArray(res?.data) ? res.data : [];
     return rows.map(f => ({
@@ -395,7 +510,7 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
   async checkLeadgenSubscription({ pageId, appId = '1693612795557994' }) {
     const res = await this._getJson(
       `${encodeURIComponent(pageId)}/subscribed_apps`,
-      { token: this._pageAccessToken },
+      { token: this._effectivePageToken() },
     );
     const apps = Array.isArray(res?.data) ? res.data : [];
     const target = apps.find(a => String(a?.id) === String(appId));
