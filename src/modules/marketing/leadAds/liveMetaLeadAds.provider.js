@@ -369,4 +369,103 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
       pageName: data.name || null,
     };
   }
+
+  /**
+   * M04.4C Phase C1 (read-only): lists Lead Ads Instant Forms on a Page without fetching buyer PII.
+   */
+  async listPageLeadForms({ pageId, limit = 10 }) {
+    const safeLimit = Math.max(1, Math.min(50, Number(limit || 10)));
+    const res = await this._getJson(
+      `${encodeURIComponent(pageId)}/leadgen_forms?fields=id,name,status,locale&limit=${safeLimit}`,
+      { token: this._pageAccessToken },
+    );
+    const rows = Array.isArray(res?.data) ? res.data : [];
+    return rows.map(f => ({
+      formId: String(f.id),
+      name: f.name || null,
+      status: f.status || null,
+      locale: f.locale || null,
+    }));
+  }
+
+  /**
+   * M04.4C Phase C1 (read-only): checks whether the target Meta App is subscribed to `leadgen` on the Page.
+   * NEVER mutates subscriptions.
+   */
+  async checkLeadgenSubscription({ pageId, appId = '1693612795557994' }) {
+    const res = await this._getJson(
+      `${encodeURIComponent(pageId)}/subscribed_apps`,
+      { token: this._pageAccessToken },
+    );
+    const apps = Array.isArray(res?.data) ? res.data : [];
+    const target = apps.find(a => String(a?.id) === String(appId));
+    const fields = Array.isArray(target?.subscribed_fields) ? target.subscribed_fields : [];
+    return {
+      pageId: String(pageId),
+      appId: String(appId),
+      appSubscribed: Boolean(target),
+      leadgenSubscribed: fields.includes('leadgen'),
+      subscribedFields: fields,
+    };
+  }
+
+  /**
+   * M04.4C Phase C1 (read-only): inspects Page Access Token validity, expiry, type & scopes via /debug_token.
+   * NEVER logs or returns raw tokens or appSecret.
+   */
+  async inspectTokenScopes({ appId, appSecret }) {
+    if (!appId || !appSecret) {
+      throw new MarketingApiError('Для debug_token требуются appId и appSecret', {
+        code: 'META_DEBUG_TOKEN_CONFIG_MISSING',
+        statusCode: 400,
+        retryable: false,
+      });
+    }
+    const appAccessToken = `${String(appId).trim()}|${String(appSecret).trim()}`;
+    const res = await this._getJson(
+      `debug_token?input_token=${encodeURIComponent(this._pageAccessToken)}`,
+      { token: appAccessToken },
+    );
+    const d = res?.data || {};
+    const scopes = Array.isArray(d.scopes) ? d.scopes.map(String) : [];
+    return {
+      isValid: Boolean(d.is_valid),
+      type: d.type || null,
+      appId: d.app_id ? String(d.app_id) : null,
+      expiresAtIso: Number(d.expires_at) > 0 ? new Date(Number(d.expires_at) * 1000).toISOString() : null,
+      neverExpires: Number(d.expires_at) === 0,
+      dataAccessExpiresAtIso: Number(d.data_access_expires_at) > 0
+        ? new Date(Number(d.data_access_expires_at) * 1000).toISOString()
+        : null,
+      scopes,
+      policyEval: evaluateMetaPermissionScopes(scopes),
+    };
+  }
+}
+
+export const META_LEAD_ADS_PERMISSION_POLICY = Object.freeze({
+  mandatory: Object.freeze([
+    'leads_retrieval',
+    'pages_manage_metadata',
+    'pages_read_engagement',
+    'pages_show_list',
+  ]),
+  optionalSeparateToken: Object.freeze(['ads_read']),
+  forbidden: Object.freeze(['ads_management', 'business_management']),
+});
+
+/**
+ * Evaluates granted Meta token scopes against M04.4C least-privilege policy.
+ */
+export function evaluateMetaPermissionScopes(grantedScopes = []) {
+  const grantedSet = new Set((Array.isArray(grantedScopes) ? grantedScopes : []).map(s => String(s).trim().toLowerCase()));
+  const missingMandatory = META_LEAD_ADS_PERMISSION_POLICY.mandatory.filter(s => !grantedSet.has(s));
+  const grantedMandatory = META_LEAD_ADS_PERMISSION_POLICY.mandatory.filter(s => grantedSet.has(s));
+  const presentForbidden = META_LEAD_ADS_PERMISSION_POLICY.forbidden.filter(s => grantedSet.has(s));
+  return {
+    ready: missingMandatory.length === 0 && presentForbidden.length === 0,
+    grantedMandatory,
+    missingMandatory,
+    presentForbidden,
+  };
 }
