@@ -65,10 +65,10 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
 
   const sum = (rows, f) => rows.reduce((s, r) => s + f(r), 0);
 
-  // Sales by month
+  // Sales by month (by contract date deal_date; signed_at is when the deal was entered into the CRM)
   const byMonth = new Map();
   for (const d of signed) {
-    const m = String(d.signed_at || d.deal_date || '').slice(0, 7);
+    const m = String(d.deal_date || d.signed_at || '').slice(0, 7);
     if (!m) continue;
     const area = (unitById.get(d.unit_id)?.area_m2_x100 || 0) / 100;
     const cur = byMonth.get(m) || { month: m, count: 0, amountUsd: 0, areaM2: 0 };
