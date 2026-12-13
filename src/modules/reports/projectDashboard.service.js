@@ -86,20 +86,33 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
       pricePerM2Usd: r.areaM2 ? Math.round(r.amountUsd / r.areaM2) : null,
     }));
 
-  // Units by block and status
+  // Units by block and status: apartments at the top level, parking and commercial separately
+  const unitGroup = (u) => (u.unit_kind === 'PARKING' ? 'parking' : u.unit_kind === 'COMMERCIAL' ? 'commercial' : 'apartments');
+  const emptyStats = () => ({ total: 0, SOLD: 0, RESERVED: 0, AVAILABLE: 0, BLOCKED: 0, soldAreaM2: 0, availableAreaM2: 0, totalAreaM2: 0 });
+  const addUnit = (st, u) => {
+    const area = (u.area_m2_x100 || 0) / 100;
+    st.total += 1;
+    st[u.status] = (st[u.status] || 0) + 1;
+    st.totalAreaM2 += area;
+    if (u.status === 'SOLD') st.soldAreaM2 += area;
+    if (u.status === 'AVAILABLE') st.availableAreaM2 += area;
+  };
+  const roundStats = (st) => ({ ...st, soldAreaM2: round2(st.soldAreaM2), availableAreaM2: round2(st.availableAreaM2), totalAreaM2: round2(st.totalAreaM2) });
   const blocks = new Map();
   for (const u of units) {
     const key = u.blockName || '—';
-    const b = blocks.get(key) || { block: key, total: 0, SOLD: 0, RESERVED: 0, AVAILABLE: 0, BLOCKED: 0, soldAreaM2: 0, availableAreaM2: 0 };
-    b.total += 1;
-    b[u.status] = (b[u.status] || 0) + 1;
-    if (u.status === 'SOLD') b.soldAreaM2 += (u.area_m2_x100 || 0) / 100;
-    if (u.status === 'AVAILABLE') b.availableAreaM2 += (u.area_m2_x100 || 0) / 100;
+    const b = blocks.get(key) || { block: key, apartments: emptyStats(), parking: emptyStats(), commercial: emptyStats() };
+    addUnit(b[unitGroup(u)], u);
     blocks.set(key, b);
   }
   const unitsByBlock = [...blocks.values()]
     .sort((a, b) => a.block.localeCompare(b.block, 'ru'))
-    .map((b) => ({ ...b, soldAreaM2: round2(b.soldAreaM2), availableAreaM2: round2(b.availableAreaM2) }));
+    .map((b) => ({
+      block: b.block,
+      ...roundStats(b.apartments),
+      parking: roundStats(b.parking),
+      commercial: roundStats(b.commercial),
+    }));
 
   const countBy = (rows, f) => {
     const m = {};
@@ -190,13 +203,14 @@ export class ProjectDashboardService {
 
     const rawUnits = await fetchAll(() => db
       .from('units')
-      .select('id, status, area_m2_x100, floors!inner(sections!inner(buildings!inner(id, name, project_id)))')
+      .select('id, status, unit_kind, area_m2_x100, floors!inner(sections!inner(buildings!inner(id, name, project_id)))')
       .is('archived_at', null)
       .eq('floors.sections.buildings.project_id', projectId)
       .order('id'));
     const units = rawUnits.map((u) => ({
       id: u.id,
       status: u.status,
+      unit_kind: u.unit_kind,
       area_m2_x100: u.area_m2_x100,
       blockName: u.floors?.sections?.buildings?.name,
     }));

@@ -6,6 +6,8 @@ const units = [
   { id: 2, status: 'RESERVED', area_m2_x100: 6000, blockName: 'Блок А' },
   { id: 3, status: 'AVAILABLE', area_m2_x100: 7000, blockName: 'Блок Б' },
   { id: 4, status: 'SOLD', area_m2_x100: 4000, blockName: 'Блок Б' },
+  { id: 5, status: 'AVAILABLE', unit_kind: 'PARKING', area_m2_x100: 2000, blockName: 'Блок А' },
+  { id: 6, status: 'AVAILABLE', unit_kind: 'COMMERCIAL', area_m2_x100: 45000, blockName: 'Блок А' },
 ];
 const deals = [
   { id: 10, unit_id: 1, status: 'SIGNED', payment_type: 'INSTALLMENT', sales_source: 'DIRECT', final_price_minor: 3000000, signed_at: '2026-11-05', deal_date: '2026-10-20' },
@@ -54,7 +56,10 @@ describe('buildProjectDashboard', () => {
   it('groups sales and units', () => {
     expect(r.salesByMonth.map((m) => m.month)).toEqual(['2026-10', '2026-12']);
     expect(r.salesByMonth[0].pricePerM2Usd).toBe(600);
-    expect(r.unitsByBlock[0]).toMatchObject({ block: 'Блок А', total: 2, SOLD: 1, RESERVED: 1 });
+    expect(r.unitsByBlock[0]).toMatchObject({ block: 'Блок А', total: 2, SOLD: 1, RESERVED: 1, AVAILABLE: 0 });
+    expect(r.unitsByBlock[0].parking).toMatchObject({ total: 1, AVAILABLE: 1, availableAreaM2: 20 });
+    expect(r.unitsByBlock[0].commercial).toMatchObject({ total: 1, AVAILABLE: 1, totalAreaM2: 450 });
+    expect(r.unitsByBlock[1].parking.total).toBe(0);
     expect(r.salesSources).toEqual({ DIRECT: 1, MARKETER: 1, UNSPECIFIED: 1 });
     expect(r.receivedByMonth).toEqual([
       { month: '2026-11', amountUsd: 5000 },
