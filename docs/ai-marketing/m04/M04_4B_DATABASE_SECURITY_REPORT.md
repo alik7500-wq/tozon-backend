@@ -8,7 +8,7 @@
 
 ## 1. 10-Table RLS, FORCE RLS & Privilege Revocation Audit
 
-Verified via PostgreSQL catalog query in `m04_4b_full18Scenarios.test.js` across all 10 `mkt_*` tables (`085`–`090`):
+Verified BOTH in isolated PostgreSQL (`m04_4b_full18Scenarios.test.js`) AND in **Live Cloud Supabase Sandbox (`sxhbruwgjaeoritzpmkh`)** by owner execution of `runM044bCloudAcceptance.mjs` across all 10 `mkt_*` tables (`085`–`090`):
 
 1. `public.mkt_deal_attributions`
 2. `public.mkt_lead_binding_audit_log`

@@ -4,45 +4,53 @@
 **Scope:** Marketing Sandbox ONLY (`D:\tozon-crm-marketing\server`, branch `feat/ai-marketing`)  
 **Target Supabase Sandbox:** `sxhbruwgjaeoritzpmkh` (`tozon-marketing-sandbox`, `eu-central-1`, org `TOZON AI Marketing`)  
 **Render Sandbox:** `tozon-marketing-webhook-sandbox` (`https://tozon-marketing-webhook-sandbox.onrender.com`)  
-**Previous Control SHAs:** Backend `940f71871c58aa4ece2fb0b88971628b6b569918` / Frontend `2bf28b4982b75ebe3ab75d2e62d814d5376bcd31`
+**Deployed Backend SHA on Render:** `0bf54867db2a691874be3832d0920b26df9808e8`  
+**Frontend SHA:** `2bf28b4982b75ebe3ab75d2e62d814d5376bcd31`
 
 ---
 
-## 1. Live Cloud & Local Verification Summary
+## 1. Confirmed Cloud & Local Verification Results
 
-| Verification Item | Environment | Result | Notes |
+| Item | Environment | Result | Evidence |
 |---|---|---|---|
-| Control SHAs & clean Git (`feat/ai-marketing`) | Local Sandbox | **PASS** | Server `940f7187`, Client `2bf28b49`, clean working trees. |
-| Live Render `/health` | **Live Render Cloud** | **PASS** | `HTTP 200`: `ok: true`, `dbReachable: true`, `dbMode: "PERSISTENT_POSTGRES_SANDBOX"`, `ephemeralStorage: false`, `isMock: true`, `webhookEnabled: true`, `workerEnabled: false`, `dbHost: "aws-1-eu-central-1.pooler.supabase.com"`, `dbPort: 6543`. |
-| All 18 E2E Scenarios + Per-Project SLA + Weekend Calendar | Isolated PostgreSQL (PGlite + file-backed restart) | **PASS (18/18)** | Covered in `m04_4b_full18Scenarios.test.js` & `m04_4_e2eLeadProcessing.test.js` (see `M04_4B_E2E_TEST_REPORT.md`). |
-| 10-Table RLS/FORCE RLS/REVOKE/Views/RPC Audit | Isolated PostgreSQL | **PASS (10/10)** | Verified in `m04_4b_full18Scenarios.test.js` (see `M04_4B_DATABASE_SECURITY_REPORT.md`). |
-| Full Marketing Regression + Sandbox DB Guard | Automated Suite | **PASS (22/22 files, 139/139 tests)** | `0` Production DB connections; `m03_4_sandboxDbGuard.test.js` 4/4 PASS. |
-| Cloud Migration `090` Apply (`sxhbruwgjaeoritzpmkh`) & Render Manual Deploy | **Requires Owner Credentials** | **PENDING OWNER EXECUTION** | Antigravity does NOT hold `MARKETING_SANDBOX_DB_PASSWORD`, `META_LEAD_ADS_APP_SECRET`, or Render deploy tokens locally. Exact 1-command zero-echo runner provided below. |
+| Cloud Migration `090_mkt_sandbox_crm_intake.sql` | **Live Cloud Supabase (`sxhbruwgjaeoritzpmkh`)** | **VERIFIED** | Applied by owner; pre-migration snapshot saved; existing Meta test queue row preserved untouched. |
+| 10-Table RLS, FORCE RLS & Client Privilege Revocation | **Live Cloud Supabase (`sxhbruwgjaeoritzpmkh`)** | **VERIFIED** | All 10 `mkt_*` tables have `RLS = true`, `FORCE RLS = true`, and zero `SELECT`/`INSERT` privileges for `PUBLIC`, `anon`, `authenticated`. |
+| Synthetic Managers Seeded | **Live Cloud Supabase (`sxhbruwgjaeoritzpmkh`)** | **VERIFIED** | 6 synthetic managers created (5 active: 3 in Project 101 + 2 in Project 102; 1 inactive in Project 101). |
+| Render Deploy & Live `/health` | **Live Render Cloud** | **VERIFIED** | `HTTP 200`: `ok: true`, `dbReachable: true`, `isMock: true`, `webhookEnabled: true`, `workerEnabled: false`, `ephemeralStorage: false`, `dbMode: "PERSISTENT_POSTGRES_SANDBOX"`, `dbPort: 6543`. |
+| `MARKETING_SANDBOX_CRM_INTAKE_ENABLED=true` observability on `/health` | **Code Updated (awaiting redeploy)** | **READY** | Added boolean `sandboxCrmIntakeEnabled` field to `/health` in `webhookSandboxServer.js` (no secrets). |
+| All 18 E2E Scenarios + Per-Project SLA + Full Regression | **Isolated PostgreSQL (PGlite)** | **VERIFIED** | `22/22` files, `139/139` tests PASS, `0` Production DB connections. |
+| **Live Cloud E2E Webhook → Controlled Mock Worker → Cloud Sandbox CRM** | **Live Render + Cloud Supabase** | **AWAITING OWNER AUTHORIZATION** | Per M04.4B §2 rule, requires separate owner authorization before running the temporary controlled Mock Worker (`scripts/runM044bCloudE2e.mjs --i-approve-controlled-mock-worker`) and keeping Render `workerEnabled=false`. |
 
 ---
 
-## 2. Exact Owner Cloud Execution Steps (Zero Secrets Exposed)
+## 2. Exact Action List Requesting Owner Authorization (Controlled Mock Worker Test)
 
-1. **Apply `090_mkt_sandbox_crm_intake.sql` + Pre-Check Backup + 10-Table Security Audit + Synthetic Manager Seed in `sxhbruwgjaeoritzpmkh`:**
+Before claiming Cloud E2E `VERIFIED` statuses, the following exact steps are required (zero real Meta API calls, zero permanent worker, zero changes to existing Meta test event):
+
+1. **(Optional, for `/health` check #1):** Click **Manual Deploy → Deploy latest commit** on Render `tozon-marketing-webhook-sandbox` so `/health` exposes `sandboxCrmIntakeEnabled: true` (while keeping `workerEnabled: false`, `isMock: true`, `MARKETING_LEAD_ADS_ENABLED=false`).
+2. **Approve and run the controlled one-shot Mock E2E script** (zero-echo prompts for DB password and Meta App Secret; uses `MockMetaLeadAdsProvider` ONLY):
    ```powershell
    cd D:\tozon-crm-marketing\server
-   node scripts/runM044bCloudAcceptance.mjs --seed-synthetic
+   node scripts/runM044bCloudE2e.mjs --i-approve-controlled-mock-worker
    ```
-   *(Prompts for DB password silently with zero echo, verifies target ref = `sxhbruwgjaeoritzpmkh`, saves pre-migration metadata backup, preserves existing Meta test event, applies `090`, audits all 10 `mkt_*` tables for `RLS=true`, `FORCE RLS=true`, `pub_sel=false`, `anon_sel=false`, `auth_sel=false`, and seeds synthetic managers.)*
-2. **Deploy Latest `feat/ai-marketing` Commit to Render (`tozon-marketing-webhook-sandbox`):**
-   - In Render → Environment, keep `MARKETING_LEAD_ADS_PROVIDER=mock`, `MARKETING_LEAD_ADS_ENABLED=false`, `MARKETING_LEAD_ADS_WORKER_ENABLED=false`, `MARKETING_AI_LIVE_ENABLED=false`.
-   - Set `MARKETING_SANDBOX_CRM_INTAKE_ENABLED=true`.
-   - Click **Manual Deploy → Deploy latest commit**.
-   - Verify `/health` returns `ok: true`, `dbReachable: true`, `dbMode: "PERSISTENT_POSTGRES_SANDBOX"`, `ephemeralStorage: false`, `isMock: true`, `workerEnabled: false`.
+   What this script executes:
+   - Verifies live Render `/health` (`200 ok=true, dbReachable=true, isMock=true`).
+   - Sends 12 HMAC-SHA256 signed synthetic webhooks + 1 duplicate webhook over HTTPS to live Render `/api/marketing/webhooks/meta-leadgen` (9 independent RU/TG leads for Project 101, 1 repeat lead, 1 cross-project lead for Project 102, 1 invalid-phone `NEEDS_REVIEW` lead).
+   - Runs a single controlled in-process Mock Worker batch against `sxhbruwgjaeoritzpmkh` (processing ONLY the newly enqueued synthetic events; leaves existing quarantined Meta test event untouched; Render `workerEnabled` remains `false`).
+   - Prints zero-secret Cloud SQL reconciliation (Round-Robin 3-3-3 across active managers, `0` to inactive manager, `completed_queue`, `sandbox_leads_created`, `needs_review_leads`, `touchpoints_recorded`, `quarantined_preserved`).
 
 ---
 
-## 3. Final Statuses (Strict Evidence Policy)
+## 3. Current Statuses (Strict Evidence Policy — No Unverified Claims)
 
-- `LOCAL_18_SCENARIOS_VERIFIED` — **VERIFIED**
-- `MARKETING_REGRESSION_VERIFIED` — **VERIFIED** (`22/22` files, `139/139` tests PASS)
-- `DATABASE_SECURITY_VERIFIED` — **VERIFIED (Local 10/10 tables; awaits owner cloud `090` apply)**
-- `CLOUD_MIGRATION_090_PENDING_OWNER_RUN`
-- `M04_4B_BLOCKED` *(pending owner execution of `runM044bCloudAcceptance.mjs` + Render Manual Deploy; flips to `M04_4B_COMPLETE` immediately upon confirmation)*
+- `CLOUD_MIGRATION_090_VERIFIED` — **VERIFIED**
+- `CLOUD_DATABASE_SECURITY_VERIFIED` — **VERIFIED** (10/10 tables RLS + FORCE RLS + REVOKE confirmed in `sxhbruwgjaeoritzpmkh`)
+- `LOCAL_E2E_18_SCENARIOS_VERIFIED` — **VERIFIED** (`22/22` files, `139/139` tests PASS)
+- `CLOUD_SANDBOX_CRM_VERIFIED` — **PENDING** *(awaits owner authorization & run of `runM044bCloudE2e.mjs`)*
+- `CLOUD_LEAD_PROCESSING_VERIFIED` — **PENDING** *(awaits controlled Mock Worker run)*
+- `CLOUD_MANAGER_ASSIGNMENT_VERIFIED` — **PENDING** *(awaits controlled Mock Worker run)*
+- `CLOUD_BUSINESS_DEDUPLICATION_VERIFIED` — **PENDING** *(awaits controlled Mock Worker run)*
+- `CLOUD_PROJECT_ISOLATION_VERIFIED` — **PENDING** *(awaits controlled Mock Worker run)*
+- `M04_4B_BLOCKED` *(flips to `M04_4B_COMPLETE` & `M04_4C_HANDOFF_READY` immediately after owner executes `runM044bCloudE2e.mjs`)*
 - `LIVE_META_BLOCKED`
 - `PRODUCTION_BLOCKED`

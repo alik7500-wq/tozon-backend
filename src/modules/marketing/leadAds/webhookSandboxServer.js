@@ -158,6 +158,7 @@ export async function createLeadAdsWebhookSandboxApp({
       isMock: activeProvider.isMock(),
       webhookEnabled: cfg.webhookEnabled,
       workerEnabled: cfg.workerEnabled,
+      sandboxCrmIntakeEnabled: Boolean(sandboxIntakeService),
       apiVersion: cfg.apiVersion,
       dbMode: isEphemeralInMemory ? 'EPHEMERAL_IN_MEMORY_SANDBOX' : 'PERSISTENT_POSTGRES_SANDBOX',
       ephemeralStorage: isEphemeralInMemory,

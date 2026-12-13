@@ -5,6 +5,7 @@
 - `src/modules/marketing/__tests__/m04_4b_full18Scenarios.test.js` (4/4 PASS)
 - `src/modules/marketing/__tests__/m04_4_e2eLeadProcessing.test.js` (4/4 PASS)
 - Full Marketing Regression + Sandbox DB Guard (`src/modules/marketing/__tests__`): **22/22 files, 139/139 tests PASS**
+- **Cloud E2E Runner Prepared:** `scripts/runM044bCloudE2e.mjs` (awaits explicit owner authorization `--i-approve-controlled-mock-worker` to execute against live Render + `sxhbruwgjaeoritzpmkh` in Mock mode).
 
 ---
 

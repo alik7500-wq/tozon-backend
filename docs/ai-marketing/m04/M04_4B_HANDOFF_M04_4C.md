@@ -1,7 +1,7 @@
 # M04.4B → M04.4C Handoff: Controlled Live Meta Lead Ads Readiness
 
 **Date:** 2026-12-14 (Asia/Dushanbe)  
-**Prerequisite:** Owner completion of M04.4B cloud `090` apply (`node scripts/runM044bCloudAcceptance.mjs --seed-synthetic`) and Render Manual Deploy.
+**Prerequisite:** Owner authorization & execution of controlled Mock Cloud E2E (`node scripts/runM044bCloudE2e.mjs --i-approve-controlled-mock-worker`) on `sxhbruwgjaeoritzpmkh` (migration `090`, 10-table RLS, and synthetic managers are already confirmed in cloud).
 
 ---
 

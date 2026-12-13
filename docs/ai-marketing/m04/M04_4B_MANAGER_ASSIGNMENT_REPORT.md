@@ -14,7 +14,7 @@
   - `P1_M3` (active): **3 leads**
   - `P1_OFF` (inactive): **0 leads**
 - **Repeat Touchpoint Retention:** When an existing active lead receives a repeat inquiry in the same project (`APPEND_REPEAT_TOUCHPOINT`), `assigned_manager_id` is strictly preserved (never reassigned away from the owning manager).
-- **Zero-Manager Fallback:** When a project has 0 active managers (Project 103), the lead is safely stored with `assigned_manager_id = NULL` and `intake_status = 'UNASSIGNED_NO_MANAGER'` (zero lead loss).
+- **Cloud Synthetic Seed Confirmed (`sxhbruwgjaeoritzpmkh`):** 6 synthetic managers created (3 active + 1 inactive in Project 101; 2 active in Project 102). Cloud Round-Robin run awaits owner authorization of `scripts/runM044bCloudE2e.mjs`.
 
 ---
 
