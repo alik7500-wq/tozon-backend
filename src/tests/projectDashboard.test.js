@@ -77,3 +77,37 @@ describe('buildProjectDashboard', () => {
     expect(() => ProjectDashboardService.checkAccess({ role: 'DIRECTOR' })).not.toThrow();
   });
 });
+
+describe('paymentsPlanFact', () => {
+  const r = buildProjectDashboard({
+    units: units.map((u) => ({ ...u, unit_number: `${u.id}` })),
+    deals: deals.map((d) => (d.id === 10 ? { ...d, contract_number: 'A-10', leads: { full_name: 'Клиент Десять' } } : d)),
+    payments,
+    schedules,
+    today: '2026-12-13',
+  });
+  const byMonth = Object.fromEntries(r.paymentsPlanFact.map((m) => [m.month, m]));
+
+  it('puts the part not covered by the schedule into the contract month', () => {
+    expect(byMonth['2026-10']).toMatchObject({ planUsd: 26000, factUsd: 0, deviationUsd: -26000, shortfallCount: 1 });
+  });
+
+  it('compares the plan with the money received in the same month', () => {
+    expect(byMonth['2026-11']).toMatchObject({ planUsd: 1000, factUsd: 5000, deviationUsd: 4000, shortfallCount: 0 });
+    expect(byMonth['2026-12']).toMatchObject({ planUsd: 22000, factUsd: 21000, deviationUsd: -1000, isCurrentMonth: true });
+  });
+
+  it('lists customers who paid less than planned, with their debt today', () => {
+    expect(byMonth['2026-12'].shortfall).toEqual([
+      {
+        dealId: 10, contractNumber: 'A-10', clientName: 'Клиент Десять', block: 'Блок А', unitNumber: '1',
+        dueDates: ['2026-12-01', '2026-12-13'], notYetDue: false,
+        planUsd: 2000, factUsd: 1000, shortUsd: 1000, debtNowUsd: 22000,
+      },
+    ]);
+  });
+
+  it('does not return future months', () => {
+    expect(r.paymentsPlanFact.map((m) => m.month)).toEqual(['2026-10', '2026-11', '2026-12']);
+  });
+});
