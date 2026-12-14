@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { createMarketingRouter } from '../marketing.router.js';
@@ -78,15 +78,21 @@ describe('Marketing Router HTTP Security, RBAC & Read-Only Enforcement', () => {
   });
 
   it('returns overview with KPIs and never exposes any token field', async () => {
-    const app = buildTestApp(directorUser);
-    const res = await request(app).get('/api/marketing/overview?period=last_7d');
-    expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
-    expect(res.body.data.account.externalAccountId).toBe('act_9000000001');
-    expect(res.body.data.summary.spendMinor).toBe(11430);
-    expect(res.body.data.summary.cplMinor).toBe(423);
-    expect(JSON.stringify(res.body)).not.toContain('accessToken');
-    expect(JSON.stringify(res.body)).not.toContain('access_token');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T12:00:00+05:00'));
+    try {
+      const app = buildTestApp(directorUser);
+      const res = await request(app).get('/api/marketing/overview?period=last_7d');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.account.externalAccountId).toBe('act_9000000001');
+      expect(res.body.data.summary.spendMinor).toBe(11430);
+      expect(res.body.data.summary.cplMinor).toBe(423);
+      expect(JSON.stringify(res.body)).not.toContain('accessToken');
+      expect(JSON.stringify(res.body)).not.toContain('access_token');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('handles empty campaigns and empty insights cleanly', async () => {
