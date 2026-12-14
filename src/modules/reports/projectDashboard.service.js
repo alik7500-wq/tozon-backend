@@ -357,7 +357,8 @@ export function buildPaymentForecast({ signed, unitById, payments, schedules, to
 /**
  * Pure aggregation, kept separate so it can be tested without a database.
  */
-export function buildProjectDashboard({ units, deals, payments, schedules, today }) {
+export function buildProjectDashboard({ units, deals, payments, schedules, today, compensationDealIds = [] }) {
+  const compensation = new Set(compensationDealIds);
   const unitById = new Map(units.map((u) => [u.id, u]));
   const signed = deals.filter((d) => d.status === ACTIVE_DEAL);
   const reserved = deals.filter((d) => d.status === 'RESERVED');
@@ -372,19 +373,46 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
     const m = String(d.deal_date || d.signed_at || '').slice(0, 7);
     if (!m) continue;
     const area = (unitById.get(d.unit_id)?.area_m2_x100 || 0) / 100;
-    const cur = byMonth.get(m) || { month: m, count: 0, amountUsd: 0, areaM2: 0 };
+    const u = unitById.get(d.unit_id);
+    const isCompensation = compensation.has(d.id);
+    const price = minorToUsd(d.final_price_minor);
+    const cur = byMonth.get(m) || { month: m, count: 0, salesCount: 0, compensationCount: 0, amountUsd: 0, areaM2: 0, salesAmountUsd: 0, salesAreaM2: 0, contracts: [] };
     cur.count += 1;
-    cur.amountUsd += minorToUsd(d.final_price_minor);
+    cur.amountUsd += price;
     cur.areaM2 += area;
+    if (isCompensation) cur.compensationCount += 1;
+    else {
+      cur.salesCount += 1;
+      cur.salesAmountUsd += price;
+      cur.salesAreaM2 += area;
+    }
+    cur.contracts.push({
+      dealId: d.id,
+      contractNumber: d.contract_number || null,
+      dealDate: d.deal_date || String(d.signed_at || '').slice(0, 10) || null,
+      clientName: d.leads?.full_name || null,
+      block: u?.blockName || null,
+      unitNumber: u?.unit_number ?? null,
+      areaM2: round2(area),
+      priceUsd: round2(price),
+      pricePerM2Usd: area ? Math.round(price / area) : null,
+      paymentType: d.payment_type || null,
+      salesSource: d.sales_source || null,
+      isCompensation,
+    });
     byMonth.set(m, cur);
   }
+  // Price per m2 counts sales only: compensation flats to residents of the demolished house are mostly free.
   const salesByMonth = [...byMonth.values()]
     .sort((a, b) => a.month.localeCompare(b.month))
-    .map((r) => ({
+    .map(({ salesAmountUsd, salesAreaM2, ...r }) => ({
       ...r,
       amountUsd: round2(r.amountUsd),
       areaM2: round2(r.areaM2),
-      pricePerM2Usd: r.areaM2 ? Math.round(r.amountUsd / r.areaM2) : null,
+      salesAmountUsd: round2(salesAmountUsd),
+      salesAreaM2: round2(salesAreaM2),
+      pricePerM2Usd: salesAreaM2 ? Math.round(salesAmountUsd / salesAreaM2) : null,
+      contracts: r.contracts.sort((a, b) => String(a.dealDate).localeCompare(String(b.dealDate)) || String(a.contractNumber).localeCompare(String(b.contractNumber))),
     }));
 
   // Units by block and status: apartments at the top level, parking and commercial separately
@@ -548,9 +576,19 @@ export class ProjectDashboardService {
         .order('id')));
     }
 
+    // Contracts given to residents of the demolished old house are linked to a resettlement case.
+    const compensationDealIds = new Set();
+    for (const ids of chunk(dealIds)) {
+      for (const table of ['resettlement_case_units', 'resettlement_deal_signings', 'resettlement_allocation_lines']) {
+        // A failed lookup must not break the dashboard: those contracts then simply count as sales.
+        const rows = await fetchAll(() => db.from(table).select('deal_id').in('deal_id', ids).order('deal_id')).catch(() => []);
+        for (const r of rows) if (r.deal_id != null) compensationDealIds.add(r.deal_id);
+      }
+    }
+
     return {
       project: { id: project.id, name: project.name },
-      ...buildProjectDashboard({ units, deals, payments, schedules, today }),
+      ...buildProjectDashboard({ units, deals, payments, schedules, today, compensationDealIds: [...compensationDealIds] }),
     };
   }
 }

@@ -35,6 +35,7 @@ function addTable(ws, startRow, columns, rows, { total, note } = {}) {
       if (c.fmt === 'usd') cell.numFmt = USD;
       if (c.fmt === 'pct') cell.numFmt = PCT;
       if (c.fmt === 'int') cell.numFmt = '0';
+      if (c.fmt === 'area') cell.numFmt = '0.00';
       cell.font = { name: 'Arial', size: 10, color: { argb: c.red && c.red(row) ? 'B42318' : '25384A' } };
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: i % 2 ? 'F0F5FA' : 'FFFFFF' } };
       cell.alignment = { vertical: 'middle', wrapText: !c.fmt, horizontal: c.fmt ? 'right' : 'left' };
@@ -97,6 +98,39 @@ export async function projectDashboardWorkbook(data) {
   const project = data?.project?.name || 'Проект';
   const asOf = dateRu(data?.asOf);
   const head = `${project} · данные на ${asOf} · суммы в долларах США`;
+
+  // 0. Contracts by month: sales and compensation to residents of the demolished house
+  const sales = data?.salesByMonth || [];
+  if (sales.length) {
+    const PAY = { INSTALLMENT: 'Рассрочка', FULL: 'Полная оплата', PARTIAL_BARTER: 'Частично бартер', BARTER: 'Бартер' };
+    const smCols = [
+      { title: 'Месяц', width: 18, value: (m) => monthName(m.month) },
+      { title: 'Продажи, договоров', key: 's', width: 14, fmt: 'int', value: (m) => m.salesCount ?? m.count },
+      { title: 'Компенсация, договоров', key: 'c', width: 14, fmt: 'int', value: (m) => m.compensationCount || 0 },
+      { title: 'Сумма договоров', key: 'a', width: 18, fmt: 'usd', value: (m) => m.amountUsd },
+      { title: 'Цена за м², продажи', width: 14, fmt: 'usd', value: (m) => m.pricePerM2Usd },
+    ];
+    const t = (k) => sales.reduce((a, m) => a + (m[k] || 0), 0);
+    const ws0 = newSheet(wb, 'Продажи', 'Продажи по месяцам', `${head}. Подписанные договоры по дате договора. Компенсация: квартиры жителям снесённого старого дома, договоры привязаны к делу о переселении. Цена за м² считается только по продажам.`, smCols);
+    addTable(ws0, 4, smCols, sales, { total: { s: t('salesCount'), c: t('compensationCount'), a: t('amountUsd') } });
+
+    const list = sales.flatMap((m) => (m.contracts || []).map((c) => ({ ...c, month: m.month })));
+    const ctCols = [
+      { title: 'Месяц', width: 15, value: (c) => monthName(c.month) },
+      { title: 'Тип', width: 13, value: (c) => (c.isCompensation ? 'Компенсация' : 'Продажа') },
+      { title: 'Договор', width: 10, value: (c) => c.contractNumber || `#${c.dealId}` },
+      { title: 'Дата договора', width: 12, value: (c) => dateRu(c.dealDate) },
+      { title: 'Клиент', width: 34, value: (c) => c.clientName || '' },
+      { title: 'Квартира', width: 16, value: unitText },
+      { title: 'Площадь, м²', width: 10, fmt: 'area', value: (c) => c.areaM2 },
+      { title: 'Сумма договора', key: 'p', width: 14, fmt: 'usd', value: (c) => c.priceUsd },
+      { title: 'Цена за м²', width: 11, fmt: 'usd', value: (c) => c.pricePerM2Usd },
+      { title: 'Оплата', width: 15, value: (c) => PAY[c.paymentType] || '' },
+    ];
+    const wsC = newSheet(wb, 'Договоры', 'Договоры по месяцам', `${head}. Продажи и компенсация жителям снесённого старого дома.`, ctCols, { landscape: true });
+    addTable(wsC, 4, ctCols, list, { total: { p: list.reduce((a, c) => a + (c.priceUsd || 0), 0) } });
+    wsC.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + list.length, column: ctCols.length } };
+  }
 
   // 1. Plan vs actual by month
   const pf = data?.paymentsPlanFact || [];

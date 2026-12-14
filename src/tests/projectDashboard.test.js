@@ -168,3 +168,18 @@ describe('projectDashboardWorkbook', () => {
     expect(wb.getWorksheet('Прогноз').getRow(5).values.slice(1, 5)).toEqual(['Январь 2027', 3000, 1500, 0.5]);
   });
 });
+
+describe('salesByMonth with compensation contracts', () => {
+  it('counts sales and compensation apart and lists the contracts', () => {
+    const units = [{ id: 1, blockName: 'Блок А', unit_number: '5', area_m2_x100: 10000 }, { id: 2, blockName: 'Блок Б', unit_number: '9', area_m2_x100: 5000 }];
+    const deals = [
+      { id: 1, unit_id: 1, status: 'SIGNED', final_price_minor: 5000000, deal_date: '2026-05-09', contract_number: '0016', leads: { full_name: 'Покупатель' } },
+      { id: 2, unit_id: 2, status: 'SIGNED', final_price_minor: 0, deal_date: '2026-05-03', contract_number: '0017', leads: { full_name: 'Житель' } },
+    ];
+    const r = buildProjectDashboard({ units, deals, payments: [], schedules: [], today: '2026-12-15', compensationDealIds: [2] });
+    const may = r.salesByMonth[0];
+    expect(may).toMatchObject({ month: '2026-05', count: 2, salesCount: 1, compensationCount: 1, amountUsd: 50000, pricePerM2Usd: 500 });
+    expect(may.contracts.map((c) => [c.contractNumber, c.isCompensation, c.clientName])).toEqual([['0017', true, 'Житель'], ['0016', false, 'Покупатель']]);
+    expect(may.contracts[1]).toMatchObject({ block: 'Блок А', unitNumber: '5', areaM2: 100, priceUsd: 50000, dealDate: '2026-05-09' });
+  });
+});
