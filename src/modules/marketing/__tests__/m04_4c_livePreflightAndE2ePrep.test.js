@@ -383,4 +383,76 @@ describe('M04.4C — C1 Preflight, Permission Policy & Controlled Live E2E / Rec
 
     await pg.close();
   });
+
+  it('6. verifies C4 readiness: TOZON PLAZA form (1097543083291122) fields, missing phone -> NEEDS_REVIEW & DB outage fail-closed 503', async () => {
+    const pg = new PGlite();
+    for (const f of ALL_MIGRATIONS) {
+      await pg.exec(readFileSync(resolve(MIGRATIONS_DIR, f), 'utf8'));
+    }
+    const repo = new LeadQueueRepository(pg);
+    const intake = new SandboxCrmIntakeService({ pgClient: pg });
+    await intake.addManager({ projectId: 3, managerCode: 'PLAZA_C4_M1', displayName: 'Менеджер C4', isActive: true });
+    await repo.upsertChannelBinding({
+      projectId: 3,
+      metaPageId: '1353508414520413',
+      metaAdAccountId: '1487124836940471',
+      metaFormId: '1097543083291122',
+      slaFirstContactMinutes: 15,
+    });
+
+    const appSecret = 'test_c4_secret';
+    const cfg = resolveLeadAdsConfig({
+      MARKETING_LEAD_ADS_ENABLED: 'true',
+      MARKETING_LEAD_ADS_PROVIDER: 'live',
+      MARKETING_LEAD_ADS_WEBHOOK_ENABLED: 'true',
+      MARKETING_LEAD_ADS_WORKER_ENABLED: 'true',
+      META_LEAD_ADS_APP_SECRET: appSecret,
+      MARKETING_LEAD_ADS_ALLOWED_PAGE_IDS: '1353508414520413',
+      MARKETING_LEAD_ADS_ALLOWED_FORM_IDS: '1097543083291122',
+    });
+
+    // Simulate Meta Lead Ads Testing Tool dummy phone (missing valid phone -> NEEDS_REVIEW, never 500)
+    const dummyProvider = {
+      getProviderId: () => 'MOCK_C4_TEST_TOOL',
+      isMock: () => false,
+      getLeadById: async () => ({
+        externalLeadId: 'lead_dummy_missing_phone',
+        createdTime: '2026-12-15T02:00:00+05:00',
+        pageId: '1353508414520413',
+        formId: '1097543083291122',
+        platform: 'fb',
+        fieldData: [
+          { name: 'full_name', values: ['<test lead: dummy data for full_name>'] },
+          { name: 'email', values: ['test@fb.com'] },
+          { name: 'phone_number', values: ['<test lead: dummy data for phone_number>'] },
+        ],
+      }),
+    };
+
+    const webhook = new MetaLeadWebhookService({ queueRepo: repo, config: cfg, logger: () => {} });
+    const worker = new LeadQueueWorkerService({ queueRepo: repo, provider: dummyProvider, config: cfg, crmIntakeAdapter: intake });
+    const payload = {
+      object: 'page',
+      entry: [{ id: '1353508414520413', changes: [{ field: 'leadgen', value: { leadgen_id: 'lead_dummy_missing_phone', page_id: '1353508414520413', form_id: '1097543083291122' } }] }],
+    };
+    const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+    const enq = await webhook.receiveWebhook({ rawBody: raw, signatureHeader: computeMetaSignature256(raw, appSecret), payload });
+    expect(enq.enqueued).toBe(1);
+
+    const processed = await worker.processNextJob();
+    expect(processed.outcome).toBe('COMPLETED');
+    expect(processed.intakeResult.intakeStatus).toBe('NEEDS_REVIEW');
+
+    // Negative test #7: Sandbox DB outage -> Webhook MUST fail-closed with 503 WEBHOOK_PERSISTENCE_FAILED
+    const brokenRepo = {
+      resolveActiveBinding: async () => ({ status: 'MATCHED', binding: { id: 1, project_id: 3 } }),
+      enqueueEvent: async () => { throw new Error('ECONNREFUSED sandbox db offline'); },
+    };
+    const brokenWebhook = new MetaLeadWebhookService({ queueRepo: brokenRepo, config: cfg, logger: () => {} });
+    await expect(
+      brokenWebhook.receiveWebhook({ rawBody: raw, signatureHeader: computeMetaSignature256(raw, appSecret), payload })
+    ).rejects.toMatchObject({ code: 'WEBHOOK_PERSISTENCE_FAILED', statusCode: 503 });
+
+    await pg.close();
+  });
 });

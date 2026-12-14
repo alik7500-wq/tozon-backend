@@ -279,9 +279,22 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
    */
   async getLeadById({ leadgenId, pageId = null }) {
     const fields = 'id,created_time,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,is_organic,platform,field_data';
-    const data = await this._getJson(`${encodeURIComponent(leadgenId)}?fields=${encodeURIComponent(fields)}`, {
-      token: this._effectivePageToken(),
-    });
+    const path = `${encodeURIComponent(leadgenId)}?fields=${encodeURIComponent(fields)}`;
+    let data;
+    try {
+      data = await this._getJson(path, { token: this._effectivePageToken() });
+    } catch (err) {
+      if (pageId && !this._resolvedPageAccessToken && (err?.code === 'PAGE_TOKEN_REQUIRED' || err?.code === 'AUTH_PERMISSION_MISSING')) {
+        const exch = await this.resolvePageAccessToken({ pageId });
+        if (exch?.resolved) {
+          data = await this._getJson(path, { token: this._effectivePageToken() });
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
     if (!data || !data.id) {
       throw new MarketingApiError('Ответ Meta не содержит обязательного поля id (INVALID_RESPONSE)', {
         code: 'INVALID_RESPONSE',
