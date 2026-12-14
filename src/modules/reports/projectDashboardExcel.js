@@ -282,3 +282,42 @@ export async function projectDashboardWorkbook(data) {
 
   return wb.xlsx.writeBuffer();
 }
+
+const LIST_FMTS = new Set(['usd', 'pct', 'int', 'area']);
+
+/**
+ * One printable sheet for a list the user opened on the dashboard (the window behind a clickable number).
+ * The page sends the columns and the rows it shows; values are written as data, never as formulas.
+ */
+export async function listWorkbook(input) {
+  const columns = Array.isArray(input?.columns) ? input.columns.slice(0, 20) : [];
+  const rows = Array.isArray(input?.rows) ? input.rows.slice(0, 5000) : [];
+  if (!columns.length) throw Object.assign(new Error('Нет столбцов для выгрузки'), { statusCode: 400 });
+  const cols = columns.map((c, i) => ({
+    title: text(c?.title).slice(0, 60) || `Столбец ${i + 1}`,
+    key: String(i),
+    width: Math.min(60, Math.max(6, Number(c?.width) || 14)),
+    fmt: LIST_FMTS.has(c?.fmt) ? c.fmt : undefined,
+    value: (r) => {
+      const v = Array.isArray(r) ? r[i] : null;
+      if (LIST_FMTS.has(c?.fmt)) return v == null || v === '' || Number.isNaN(Number(v)) ? null : Number(v);
+      return v == null ? '' : text(v).slice(0, 500);
+    },
+  }));
+  const title = text(input?.title).slice(0, 120) || 'Список';
+  const subtitle = text(input?.subtitle).slice(0, 600);
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'TOZON CRM';
+  wb.title = title;
+  const ws = newSheet(wb, 'Список', title, subtitle, cols, { landscape: !!input?.landscape });
+  let total;
+  if (Array.isArray(input?.total)) {
+    total = {};
+    input.total.slice(0, cols.length).forEach((v, i) => {
+      if (i > 0 && v != null && v !== '') total[String(i)] = cols[i].fmt ? Number(v) : text(v).slice(0, 200);
+    });
+  }
+  addTable(ws, 4, cols, rows, { total });
+  if (rows.length) ws.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + rows.length, column: cols.length } };
+  return wb.xlsx.writeBuffer();
+}

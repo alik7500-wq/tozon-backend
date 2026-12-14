@@ -184,3 +184,33 @@ describe('salesByMonth with compensation contracts', () => {
     expect(r.buyers.map((b) => [b.contractNumber, b.status, b.isCompensation])).toEqual([['0017', 'SIGNED', true], ['0016', 'SIGNED', false]]);
   });
 });
+
+describe('listWorkbook', () => {
+  it('writes one printable sheet from the columns and rows of a dashboard list', async () => {
+    const { listWorkbook } = await import('../modules/reports/projectDashboardExcel.js');
+    const ExcelJS = (await import('exceljs')).default;
+    const buf = await listWorkbook({
+      title: 'Оплата: Рассрочка',
+      subtitle: 'ЖК TOZON PLAZA',
+      landscape: true,
+      columns: [{ title: 'Клиент', width: 30 }, { title: 'Сумма', fmt: 'usd' }, { title: 'Bad', fmt: 'evil' }],
+      rows: [['=HYPERLINK("x")', 1500, 'ok'], ['Иванов', '2500.5', null]],
+      total: ['Итого', 4000.5, null],
+    });
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    const ws = wb.getWorksheet('Список');
+    expect(ws.getCell(1, 1).value).toBe('Оплата: Рассрочка');
+    expect(ws.getRow(4).values.slice(1)).toEqual(['Клиент', 'Сумма', 'Bad']);
+    expect(ws.getCell(5, 1).value).toBe('\'=HYPERLINK("x")');
+    expect(ws.getCell(6, 2).value).toBe(2500.5);
+    expect(ws.getCell(7, 1).value).toBe('Итого');
+    expect(ws.getCell(7, 2).value).toBe(4000.5);
+    expect(ws.pageSetup.orientation).toBe('landscape');
+  });
+
+  it('refuses a list without columns', async () => {
+    const { listWorkbook } = await import('../modules/reports/projectDashboardExcel.js');
+    await expect(listWorkbook({ rows: [] })).rejects.toThrow();
+  });
+});

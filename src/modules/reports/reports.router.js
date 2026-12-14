@@ -9,7 +9,7 @@ import { BlockPlanFactService } from './blockPlanFact.service.js';
 import { SalesManagementExportService } from './salesManagementExport.service.js';
 import { ApartmentSalesReportService } from './apartmentSalesReport.service.js';
 import { ProjectDashboardService } from './projectDashboard.service.js';
-import { projectDashboardWorkbook } from './projectDashboardExcel.js';
+import { projectDashboardWorkbook, listWorkbook } from './projectDashboardExcel.js';
 import { marketingAttributionService } from './marketingAttribution.service.js';
 import { protect } from '../../middleware/auth.middleware.js';
 
@@ -245,6 +245,18 @@ router.get('/project-dashboard/export.xlsx', async (req, res, next) => {
     const buffer = await projectDashboardWorkbook(data);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="tozon-project-dashboard-${data.asOf || 'report'}.xlsx"`);
+    res.status(200).send(Buffer.from(buffer));
+  } catch (error) {
+    next(error);
+  }
+});
+
+// One list from a dashboard window (clients behind a clickable number), as a printable Excel sheet
+router.post('/project-dashboard/list.xlsx', async (req, res, next) => {
+  try {
+    const buffer = await listWorkbook(req.body);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', 'attachment; filename="tozon-dashboard-list.xlsx"');
     res.status(200).send(Buffer.from(buffer));
   } catch (error) {
     next(error);
