@@ -159,6 +159,201 @@ export function buildPaymentsPlanFact({ signed, unitById, payments, schedules, t
     }));
 }
 
+const monthIndex = (m) => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;
+const monthFromIndex = (i) => `${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`;
+const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
+
+const FULL_HISTORY_ITEMS = 3;
+
+export const FORECAST_SEGMENTS = {
+  onTime: 'Платят вовремя',
+  late: 'Платят с опозданием',
+  partial: 'Платят частично',
+  nonPaying: 'Почти не платят',
+  new: 'График ещё не начался',
+};
+
+/**
+ * Forecast of future receipts from how each customer has actually paid so far.
+ * Per contract: share of the installments due so far that was paid (k), how often payments
+ * come (every 1, 2 or 3+ months) and the average delay. The forecast for a future month is
+ * the open schedule amount times k, released in the months the customer usually pays.
+ * With 3+ installments due k is the customer's own share; with 1-2 it is half own share, half the
+ * project average; contracts whose installments have not started get the project average.
+ * The overdue debt already outstanding is not part of the forecast.
+ */
+export function buildPaymentForecast({ signed, unitById, payments, schedules, today, horizon = 12 }) {
+  const curIdx = monthIndex(today.slice(0, 7));
+  const firstIdx = curIdx + 1;
+  const lastIdx = curIdx + horizon;
+  const dealIds = new Set(signed.map((d) => d.id));
+  const schByDeal = new Map();
+  for (const s of schedules) {
+    if (!dealIds.has(s.deal_id) || s.status === 'CANCELLED') continue;
+    if (!schByDeal.has(s.deal_id)) schByDeal.set(s.deal_id, []);
+    schByDeal.get(s.deal_id).push(s);
+  }
+  const payByDeal = new Map();
+  for (const p of payments) {
+    if (!dealIds.has(p.deal_id) || p.status === 'VOIDED' || !p.payment_date) continue;
+    if (!payByDeal.has(p.deal_id)) payByDeal.set(p.deal_id, []);
+    payByDeal.get(p.deal_id).push({ date: String(p.payment_date).slice(0, 10), usd: paymentUsd(p) });
+  }
+
+  const stats = signed.map((d) => {
+    const items = (schByDeal.get(d.id) || []).map((s) => ({
+      date: String(s.due_date).slice(0, 10),
+      usd: minorToUsd(s.amount_minor),
+      openUsd: Math.max(0, minorToUsd((Number(s.amount_minor) || 0) - (Number(s.paid_amount_minor) || 0))),
+    })).sort((a, b) => a.date.localeCompare(b.date));
+    const scheduledMinor = (schByDeal.get(d.id) || []).reduce((a, s) => a + (Number(s.amount_minor) || 0), 0);
+    const upfrontUsd = Math.max(0, minorToUsd((Number(d.final_price_minor) || 0) - scheduledMinor));
+    const dealDate = String(d.deal_date || d.signed_at || '').slice(0, 10);
+    const pays = (payByDeal.get(d.id) || []).sort((a, b) => a.date.localeCompare(b.date));
+    const paidUsd = pays.reduce((a, p) => a + p.usd, 0);
+
+    // all plan items, for delay (FIFO: payments close the earliest items first)
+    const plan = [...(upfrontUsd > 0 && dealDate ? [{ date: dealDate, usd: upfrontUsd }] : []), ...items]
+      .sort((a, b) => a.date.localeCompare(b.date));
+    const duePlan = plan.filter((it) => it.date < today);
+    let cumDue = 0;
+    let pi = 0;
+    let cumPaid = 0;
+    let delayWeighted = 0;
+    let delayBase = 0;
+    for (const it of duePlan) {
+      cumDue += it.usd;
+      while (cumPaid < cumDue - 0.5 && pi < pays.length) cumPaid += pays[pi++].usd;
+      const closedOn = cumPaid >= cumDue - 0.5 ? pays[pi - 1]?.date || it.date : today;
+      delayWeighted += Math.max(0, daysBetween(it.date, closedOn)) * it.usd;
+      delayBase += it.usd;
+    }
+    const dueToDate = duePlan.reduce((a, it) => a + it.usd, 0);
+    const debtNowUsd = Math.max(0, dueToDate - paidUsd);
+
+    const instDue = items.filter((it) => it.date < today).reduce((a, it) => a + it.usd, 0);
+    const instPaid = Math.max(0, paidUsd - upfrontUsd);
+    const ratio = instDue > 0.5 ? instPaid / instDue : null;
+
+    // how often: months with a payment since the first installment month, up to this month
+    const firstInst = items.find((it) => it.date < today);
+    let intervalMonths = 1;
+    if (firstInst) {
+      const startIdx = monthIndex(firstInst.date.slice(0, 7));
+      const window = curIdx - startIdx + 1;
+      const payMonths = new Set(pays.map((p) => monthIndex(p.date.slice(0, 7))).filter((i) => i >= startIdx));
+      if (window >= 3) {
+        const iv = payMonths.size ? window / payMonths.size : window;
+        intervalMonths = iv <= 1.4 ? 1 : iv <= 2.5 ? 2 : 3;
+      }
+    }
+    const avgDelayDays = delayBase ? Math.round(delayWeighted / delayBase) : 0;
+    let segment;
+    if (ratio == null) segment = 'new';
+    else if (ratio >= 0.95 && avgDelayDays <= 10) segment = 'onTime';
+    else if (ratio >= 0.8) segment = 'late';
+    else if (ratio >= 0.3) segment = 'partial';
+    else segment = 'nonPaying';
+
+    const lastPay = pays.length ? pays[pays.length - 1].date : null;
+    const instDueCount = items.filter((it) => it.date < today).length;
+    return { d, items, ratio, instDue, instDueCount, instPaid, intervalMonths, avgDelayDays, segment, debtNowUsd, lastPay };
+  });
+
+  // average share for contracts without installment history
+  const withHist = stats.filter((s) => s.ratio != null);
+  const sumDue = withHist.reduce((a, s) => a + s.instDue, 0);
+  const sumPaid = withHist.reduce((a, s) => a + Math.min(s.instPaid, s.instDue), 0);
+  const portfolioRatio = sumDue ? sumPaid / sumDue : 1;
+
+  const months = new Map();
+  for (let i = firstIdx; i <= lastIdx; i++) months.set(i, { schedule: 0, forecast: 0 });
+  const seg = new Map(Object.keys(FORECAST_SEGMENTS).map((k) => [k, { count: 0, debt: 0, schedule: 0, forecast: 0, due: 0, paid: 0 }]));
+  const clients = [];
+
+  for (const st of stats) {
+    // 3+ installments due: the customer's own record; 1-2: half own record, half project average; none: project average
+    const ownRatio = st.ratio == null ? null : Math.min(st.ratio, 1);
+    const blended = ownRatio == null ? portfolioRatio
+      : st.instDueCount >= FULL_HISTORY_ITEMS ? ownRatio
+        : (ownRatio + portfolioRatio) / 2;
+    const k = Math.max(0, Math.min(1, blended));
+    const perMonth = new Map();
+    for (const it of st.items) {
+      const idx = monthIndex(it.date.slice(0, 7));
+      if (idx < firstIdx || idx > lastIdx || it.openUsd <= 0) continue;
+      perMonth.set(idx, (perMonth.get(idx) || 0) + it.openUsd);
+    }
+    // release months: every N months counted from the last payment
+    const N = st.intervalMonths;
+    const anchor = st.lastPay ? monthIndex(st.lastPay.slice(0, 7)) : curIdx;
+    let schedule12 = 0;
+    let forecast12 = 0;
+    let carry = 0;
+    for (let i = firstIdx; i <= lastIdx; i++) {
+      const sch = perMonth.get(i) || 0;
+      schedule12 += sch;
+      months.get(i).schedule += sch;
+      carry += sch * k;
+      if (N === 1 || (i - anchor) % N === 0) {
+        months.get(i).forecast += carry;
+        forecast12 += carry;
+        carry = 0;
+      }
+    }
+    const sg = seg.get(st.segment);
+    sg.count += 1;
+    sg.debt += st.debtNowUsd;
+    sg.schedule += schedule12;
+    sg.forecast += forecast12;
+    sg.due += st.instDue;
+    sg.paid += Math.min(st.instPaid, st.instDue);
+    const u = unitById.get(st.d.unit_id);
+    clients.push({
+      dealId: st.d.id,
+      contractNumber: st.d.contract_number || null,
+      clientName: st.d.leads?.full_name || null,
+      block: u?.blockName || null,
+      unitNumber: u?.unit_number ?? null,
+      segment: st.segment,
+      paidPercent: st.ratio == null ? null : Math.round(st.ratio * 100),
+      intervalMonths: st.ratio == null ? null : N,
+      avgDelayDays: st.ratio == null ? null : st.avgDelayDays,
+      lastPaymentDate: st.lastPay,
+      debtNowUsd: round2(st.debtNowUsd),
+      forecastPercent: Math.round(k * 100),
+      scheduleUsd: round2(schedule12),
+      forecastUsd: round2(forecast12),
+    });
+  }
+
+  const monthsOut = [...months.entries()].map(([i, m]) => ({
+    month: monthFromIndex(i),
+    scheduleUsd: round2(m.schedule),
+    forecastUsd: round2(m.forecast),
+    diffUsd: round2(m.forecast - m.schedule),
+  }));
+  return {
+    horizonMonths: horizon,
+    portfolioPaidPercent: Math.round(portfolioRatio * 100),
+    months: monthsOut,
+    totals: {
+      scheduleUsd: round2(monthsOut.reduce((a, m) => a + m.scheduleUsd, 0)),
+      forecastUsd: round2(monthsOut.reduce((a, m) => a + m.forecastUsd, 0)),
+      debtNowUsd: round2(stats.reduce((a, s) => a + s.debtNowUsd, 0)),
+    },
+    segments: Object.entries(FORECAST_SEGMENTS).map(([key, label]) => {
+      const sg = seg.get(key);
+      return {
+        key, label, count: sg.count,
+        paidPercent: sg.due ? Math.round((sg.paid / sg.due) * 100) : null,
+        debtNowUsd: round2(sg.debt), scheduleUsd: round2(sg.schedule), forecastUsd: round2(sg.forecast),
+      };
+    }).filter((x) => x.count > 0),
+    clients: clients.sort((a, b) => (a.forecastUsd - a.scheduleUsd) - (b.forecastUsd - b.scheduleUsd)),
+  };
+}
+
 /**
  * Pure aggregation, kept separate so it can be tested without a database.
  */
@@ -244,6 +439,7 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
   const receivedUsd = sum(activePayments, paymentUsd);
 
   const paymentsPlanFact = buildPaymentsPlanFact({ signed, unitById, payments: activePayments, schedules, today });
+  const paymentForecast = buildPaymentForecast({ signed, unitById, payments: activePayments, schedules, today });
   const contractsUsd = sum(signed, (d) => minorToUsd(d.final_price_minor));
 
   // Schedules
@@ -285,6 +481,7 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
     salesSources: countBy(openDeals, (d) => d.sales_source),
     receivedByMonth,
     paymentsPlanFact,
+    paymentForecast,
     futureByQuarter: [...futQ.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([quarter, usd]) => ({ quarter, amountUsd: round2(usd) })),

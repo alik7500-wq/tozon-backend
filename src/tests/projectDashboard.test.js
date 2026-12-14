@@ -111,3 +111,34 @@ describe('paymentsPlanFact', () => {
     expect(r.paymentsPlanFact.map((m) => m.month)).toEqual(['2026-10', '2026-11', '2026-12']);
   });
 });
+
+describe('paymentForecast', () => {
+  const mk = (id, n, from = '2026-09') => Array.from({ length: n }, (_, i) => {
+    const m = Number(from.slice(5)) - 1 + i;
+    const due = `${Number(from.slice(0, 4)) + Math.floor(m / 12)}-${String((m % 12) + 1).padStart(2, '0')}-10`;
+    return { deal_id: id, due_date: due, amount_minor: 100000, paid_amount_minor: 0, status: 'UPCOMING' };
+  });
+  const u = [{ id: 1, blockName: 'А' }, { id: 2, blockName: 'А' }, { id: 3, blockName: 'Б' }];
+  const d = [
+    { id: 1, unit_id: 1, status: 'SIGNED', final_price_minor: 1200000, deal_date: '2026-08-10' },
+    { id: 2, unit_id: 2, status: 'SIGNED', final_price_minor: 1200000, deal_date: '2026-08-10' },
+    { id: 3, unit_id: 3, status: 'SIGNED', final_price_minor: 1200000, deal_date: '2026-12-01' },
+  ];
+  const sch = [...mk(1, 12), ...mk(2, 12), ...mk(3, 12, '2027-01')];
+  // deal 1 pays every installment on time (Sep..Dec = 4), deal 2 pays nothing
+  const pay = ['2026-09-10', '2026-10-10', '2026-11-10', '2026-12-10'].map((date) => ({ deal_id: 1, amount_minor: 100000, currency: 'USD', payment_date: date, status: 'ACTIVE' }));
+  const f = buildProjectDashboard({ units: u, deals: d, payments: pay, schedules: sch, today: '2026-12-15' }).paymentForecast;
+  const c = Object.fromEntries(f.clients.map((x) => [x.dealId, x]));
+
+  it('sorts customers by how they paid', () => {
+    expect(c[1]).toMatchObject({ segment: 'onTime', paidPercent: 100, intervalMonths: 1, forecastPercent: 100 });
+    expect(c[2]).toMatchObject({ segment: 'nonPaying', paidPercent: 0, forecastPercent: 0 });
+    expect(c[3]).toMatchObject({ segment: 'new', paidPercent: null, forecastPercent: 50 });
+  });
+
+  it('forecasts the open schedule times the customer share', () => {
+    expect(f.portfolioPaidPercent).toBe(50);
+    expect(f.months[0]).toMatchObject({ month: '2027-01', scheduleUsd: 3000, forecastUsd: 1500 });
+    expect(f.months).toHaveLength(12);
+  });
+});
