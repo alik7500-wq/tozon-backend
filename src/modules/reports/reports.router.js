@@ -9,6 +9,7 @@ import { BlockPlanFactService } from './blockPlanFact.service.js';
 import { SalesManagementExportService } from './salesManagementExport.service.js';
 import { ApartmentSalesReportService } from './apartmentSalesReport.service.js';
 import { ProjectDashboardService } from './projectDashboard.service.js';
+import { projectDashboardWorkbook } from './projectDashboardExcel.js';
 import { marketingAttributionService } from './marketingAttribution.service.js';
 import { protect } from '../../middleware/auth.middleware.js';
 
@@ -233,6 +234,18 @@ router.get('/project-dashboard', async (req, res, next) => {
   try {
     const data = await ProjectDashboardService.getProjectDashboard(req.query, req.user);
     res.status(200).json({ status: 'success', data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get('/project-dashboard/export.xlsx', async (req, res, next) => {
+  try {
+    const data = await ProjectDashboardService.getProjectDashboard(req.query, req.user);
+    const buffer = await projectDashboardWorkbook(data);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="tozon-project-dashboard-${data.asOf || 'report'}.xlsx"`);
+    res.status(200).send(Buffer.from(buffer));
   } catch (error) {
     next(error);
   }

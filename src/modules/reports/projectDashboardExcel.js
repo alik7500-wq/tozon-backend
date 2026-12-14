@@ -1,0 +1,193 @@
+import ExcelJS from 'exceljs';
+
+const MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+const INTERVAL = { 1: 'каждый месяц', 2: 'раз в 2 месяца', 3: 'раз в 3 мес. и реже' };
+const NAVY = '173C55';
+const USD = '#,##0 "$";-#,##0 "$";0 "$"';
+const PCT = '0%';
+
+const text = (v) => (v == null ? '' : String(v));
+// Text that starts like a formula is kept as plain text, so a client name can never run as a formula.
+const safe = (v) => (/^[=+@-]/.test(text(v)) ? `'${text(v)}` : text(v));
+const monthName = (m) => (m ? `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}` : '');
+const dateRu = (iso) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : '');
+const num = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const share = (a, b) => (b > 0 ? a / b : null);
+const unitText = (r) => [r.block, r.unitNumber != null ? `кв. ${r.unitNumber}` : null].filter(Boolean).join(', ');
+
+function addTable(ws, startRow, columns, rows, { total, note } = {}) {
+  const head = ws.getRow(startRow);
+  head.values = columns.map((c) => c.title);
+  head.height = 30;
+  head.eachCell((c) => {
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } };
+    c.font = { name: 'Arial', bold: true, size: 10, color: { argb: 'FFFFFF' } };
+    c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+  });
+  let r = startRow;
+  rows.forEach((row, i) => {
+    r += 1;
+    const xr = ws.getRow(r);
+    columns.forEach((c, j) => {
+      const cell = xr.getCell(j + 1);
+      const v = c.value(row);
+      cell.value = c.fmt ? (v == null ? null : num(v)) : safe(v);
+      if (c.fmt === 'usd') cell.numFmt = USD;
+      if (c.fmt === 'pct') cell.numFmt = PCT;
+      if (c.fmt === 'int') cell.numFmt = '0';
+      cell.font = { name: 'Arial', size: 10, color: { argb: c.red && c.red(row) ? 'B42318' : '25384A' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: i % 2 ? 'F0F5FA' : 'FFFFFF' } };
+      cell.alignment = { vertical: 'middle', wrapText: !c.fmt, horizontal: c.fmt ? 'right' : 'left' };
+      cell.border = { bottom: { style: 'hair', color: { argb: 'DBE4EC' } } };
+    });
+  });
+  if (total) {
+    r += 1;
+    const xr = ws.getRow(r);
+    columns.forEach((c, j) => {
+      const cell = xr.getCell(j + 1);
+      const v = total[c.key];
+      if (j === 0) cell.value = 'Итого';
+      else if (v != null) {
+        cell.value = c.fmt ? num(v) : safe(v);
+        if (c.fmt === 'usd') cell.numFmt = USD;
+        if (c.fmt === 'pct') cell.numFmt = PCT;
+      }
+      cell.font = { name: 'Arial', size: 10, bold: true, color: { argb: '0F1F2E' } };
+      cell.alignment = { vertical: 'middle', horizontal: c.fmt ? 'right' : 'left' };
+      cell.border = { top: { style: 'thin', color: { argb: NAVY } } };
+    });
+  }
+  if (note) {
+    r += 1;
+    ws.mergeCells(r, 1, r, columns.length);
+    ws.getCell(r, 1).value = note;
+    ws.getCell(r, 1).font = { name: 'Arial', size: 9, italic: true, color: { argb: '5B6B7A' } };
+    ws.getCell(r, 1).alignment = { wrapText: true, vertical: 'top' };
+    ws.getRow(r).height = 30;
+  }
+  return r;
+}
+
+function newSheet(wb, name, title, subtitle, columns, { landscape = false } = {}) {
+  const ws = wb.addWorksheet(name);
+  ws.columns = columns.map((c) => ({ width: c.width }));
+  ws.mergeCells(1, 1, 1, columns.length);
+  ws.getCell(1, 1).value = title;
+  ws.getCell(1, 1).font = { name: 'Arial', bold: true, size: 14, color: { argb: NAVY } };
+  ws.getRow(1).height = 24;
+  ws.mergeCells(2, 1, 2, columns.length);
+  ws.getCell(2, 1).value = subtitle;
+  ws.getCell(2, 1).font = { name: 'Arial', size: 9, color: { argb: '5B6B7A' } };
+  ws.getCell(2, 1).alignment = { wrapText: true, vertical: 'top' };
+  ws.getRow(2).height = 42;
+  ws.views = [{ state: 'frozen', ySplit: 4, showGridLines: false }];
+  ws.pageSetup = {
+    paperSize: 9, orientation: landscape ? 'landscape' : 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0,
+    printTitlesRow: '4:4', margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.2, footer: 0.2 },
+  };
+  ws.headerFooter.oddFooter = `&LTOZON CRM · ${name}&RСтраница &P из &N`;
+  return ws;
+}
+
+export async function projectDashboardWorkbook(data) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'TOZON CRM';
+  wb.title = 'Дашборд проекта';
+  const project = data?.project?.name || 'Проект';
+  const asOf = dateRu(data?.asOf);
+  const head = `${project} · данные на ${asOf} · суммы в долларах США`;
+
+  // 1. Plan vs actual by month
+  const pf = data?.paymentsPlanFact || [];
+  const pfCols = [
+    { title: 'Месяц', width: 18, value: (m) => monthName(m.month) },
+    { title: 'По плану', key: 'plan', width: 16, fmt: 'usd', value: (m) => m.planUsd },
+    { title: 'Фактически', key: 'fact', width: 16, fmt: 'usd', value: (m) => m.factUsd },
+    { title: 'Выполнение', key: 'pct', width: 13, fmt: 'pct', value: (m) => share(m.factUsd, m.planUsd) },
+    { title: 'Отклонение', key: 'dev', width: 16, fmt: 'usd', value: (m) => m.deviationUsd, red: (m) => m.deviationUsd < -0.5 },
+    { title: 'Не оплатили по плану, клиентов', key: 'cnt', width: 16, fmt: 'int', value: (m) => m.shortfallCount },
+  ];
+  const plan = pf.reduce((a, m) => a + (m.planUsd || 0), 0);
+  const fact = pf.reduce((a, m) => a + (m.factUsd || 0), 0);
+  const ws1 = newSheet(wb, 'Поступления', 'Поступления от покупателей по месяцам', `${head}. План: платежи по графикам и первый взнос в месяце договора. Факт: активные платежи по подписанным договорам, без аннулированных.`, pfCols);
+  addTable(ws1, 4, pfCols, pf, { total: { plan, fact, pct: share(fact, plan), dev: fact - plan } });
+
+  // 2. Who did not pay according to plan
+  const sf = pf.flatMap((m) => (m.shortfall || []).map((r) => ({ ...r, month: m.month })));
+  const sfCols = [
+    { title: 'Месяц', width: 15, value: (r) => monthName(r.month) },
+    { title: 'Клиент', width: 36, value: (r) => r.clientName || '' },
+    { title: 'Договор', width: 11, value: (r) => r.contractNumber || `#${r.dealId}` },
+    { title: 'Квартира', width: 17, value: unitText },
+    { title: 'Срок', width: 14, value: (r) => (r.dueDates || []).map(dateRu).join(', ') + (r.notYetDue ? ' (срок ещё не наступил)' : '') },
+    { title: 'План', key: 'plan', width: 13, fmt: 'usd', value: (r) => r.planUsd },
+    { title: 'Оплачено', key: 'fact', width: 13, fmt: 'usd', value: (r) => r.factUsd },
+    { title: 'Недоплата', key: 'short', width: 13, fmt: 'usd', value: (r) => r.shortUsd, red: () => true },
+    { title: 'Долг сегодня', width: 13, fmt: 'usd', value: (r) => r.debtNowUsd, red: (r) => r.debtNowUsd > 0.5 },
+  ];
+  const ws2 = newSheet(wb, 'Не оплатили по плану', 'Клиенты, которые не оплатили по плану', `${head}. Оплачено: деньги, полученные в том же месяце. Долг сегодня: всё, что должно было поступить до ${asOf}, минус всё оплаченное.`, sfCols, { landscape: true });
+  addTable(ws2, 4, sfCols, sf, { total: { plan: sf.reduce((a, r) => a + (r.planUsd || 0), 0), fact: sf.reduce((a, r) => a + (r.factUsd || 0), 0), short: sf.reduce((a, r) => a + (r.shortUsd || 0), 0) } });
+  ws2.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + sf.length, column: sfCols.length } };
+
+  const fc = data?.paymentForecast;
+  if (fc) {
+    // 3. Forecast by month and by payment behaviour
+    const fcCols = [
+      { title: 'Месяц', width: 22, value: (m) => monthName(m.month) },
+      { title: 'По графику', key: 's', width: 16, fmt: 'usd', value: (m) => m.scheduleUsd },
+      { title: 'Прогноз', key: 'f', width: 16, fmt: 'usd', value: (m) => m.forecastUsd },
+      { title: 'Доля', key: 'p', width: 11, fmt: 'pct', value: (m) => share(m.forecastUsd, m.scheduleUsd) },
+      { title: 'Разница', key: 'd', width: 16, fmt: 'usd', value: (m) => (m.forecastUsd || 0) - (m.scheduleUsd || 0), red: () => true },
+    ];
+    const months = fc.months || [];
+    const s = months.reduce((a, m) => a + (m.scheduleUsd || 0), 0);
+    const f = months.reduce((a, m) => a + (m.forecastUsd || 0), 0);
+    const portfolio = fc.portfolioPaidPercent == null ? '' : `${Math.round(fc.portfolioPaidPercent)}%`;
+    const ws3 = newSheet(wb, 'Прогноз', 'Прогноз поступлений на 12 месяцев', `${head}. Сколько реально придёт по графикам, если каждый клиент будет платить так же, как платил до сих пор. Клиент с 3 и более наступившими платежами: его собственная доля оплаты; с 1–2: среднее между его долей и долей по всем клиентам (${portfolio}); без истории: доля по всем клиентам. Накопленный долг ${Math.round(fc.totals?.debtNowUsd || 0).toLocaleString('ru-RU')} $ в прогноз не входит.`, fcCols);
+    let r = addTable(ws3, 4, fcCols, months, { total: { s, f, p: share(f, s), d: f - s } });
+    r += 3;
+    ws3.getCell(r - 1, 1).value = 'Клиенты по тому, как они платят';
+    ws3.getCell(r - 1, 1).font = { name: 'Arial', bold: true, size: 12, color: { argb: NAVY } };
+    const segCols = [
+      { title: 'Как платят', width: 22, value: (x) => x.label },
+      { title: 'Клиентов', key: 'c', width: 16, fmt: 'int', value: (x) => x.count },
+      { title: 'Оплатили от графика', width: 16, fmt: 'pct', value: (x) => (x.paidPercent == null ? null : x.paidPercent / 100) },
+      { title: 'Долг сегодня', key: 'debt', width: 11, fmt: 'usd', value: (x) => x.debtNowUsd },
+      { title: 'По графику, 12 мес.', key: 's', width: 16, fmt: 'usd', value: (x) => x.scheduleUsd },
+      { title: 'Прогноз', key: 'f', width: 16, fmt: 'usd', value: (x) => x.forecastUsd },
+    ];
+    [22, 16, 16, 14, 16, 16].forEach((w, i) => { ws3.getColumn(i + 1).width = w; });
+    const segs = fc.segments || [];
+    const sum = (k) => segs.reduce((a, x) => a + (x[k] || 0), 0);
+    addTable(ws3, r, segCols, segs, {
+      total: { c: sum('count'), debt: sum('debtNowUsd'), s: sum('scheduleUsd'), f: sum('forecastUsd') },
+      note: 'Прогноз верен, только если все полученные деньги внесены в CRM.',
+    });
+
+    // 4. Forecast by client
+    const labels = Object.fromEntries(segs.map((x) => [x.key, x.label]));
+    const order = Object.fromEntries(segs.map((x, i) => [x.key, i]));
+    const clients = [...(fc.clients || [])].sort((a, b) => (order[a.segment] ?? 9) - (order[b.segment] ?? 9) || (b.scheduleUsd || 0) - (a.scheduleUsd || 0));
+    const clCols = [
+      { title: 'Как платят', width: 20, value: (c) => labels[c.segment] || c.segment },
+      { title: 'Клиент', width: 34, value: (c) => c.clientName || '' },
+      { title: 'Договор', width: 10, value: (c) => c.contractNumber || `#${c.dealId}` },
+      { title: 'Квартира', width: 16, value: unitText },
+      { title: 'Оплатили', width: 10, fmt: 'pct', value: (c) => (c.paidPercent == null ? null : c.paidPercent / 100) },
+      { title: 'Как часто', width: 16, value: (c) => INTERVAL[c.intervalMonths] || '' },
+      { title: 'Опоздание, дн.', width: 10, fmt: 'int', value: (c) => (c.avgDelayDays > 0 ? Math.round(c.avgDelayDays) : null) },
+      { title: 'Последний платёж', width: 12, value: (c) => (c.lastPaymentDate ? dateRu(c.lastPaymentDate) : 'не было') },
+      { title: 'Долг сегодня', key: 'debt', width: 13, fmt: 'usd', value: (c) => c.debtNowUsd, red: (c) => c.debtNowUsd > 0.5 },
+      { title: 'По графику, 12 мес.', key: 's', width: 14, fmt: 'usd', value: (c) => c.scheduleUsd },
+      { title: 'Прогноз', key: 'f', width: 13, fmt: 'usd', value: (c) => c.forecastUsd },
+      { title: 'Прогноз, доля', width: 10, fmt: 'pct', value: (c) => (c.forecastPercent == null ? null : c.forecastPercent / 100) },
+    ];
+    const csum = (k) => clients.reduce((a, c) => a + (c[k] || 0), 0);
+    const ws4 = newSheet(wb, 'Прогноз по клиентам', 'Прогноз поступлений по каждому клиенту', `${head}. Оплатили: доля наступивших платежей рассрочки, которую клиент уже внёс. Как часто: обычный промежуток между месяцами с оплатой. Опоздание: на сколько дней в среднем позже срока.`, clCols, { landscape: true });
+    addTable(ws4, 4, clCols, clients, { total: { debt: csum('debtNowUsd'), s: csum('scheduleUsd'), f: csum('forecastUsd') } });
+    ws4.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + clients.length, column: clCols.length } };
+  }
+
+  return wb.xlsx.writeBuffer();
+}

@@ -142,3 +142,29 @@ describe('paymentForecast', () => {
     expect(f.months).toHaveLength(12);
   });
 });
+
+describe('projectDashboardWorkbook', () => {
+  it('writes receipts, shortfall and forecast sheets ready for printing', async () => {
+    const { projectDashboardWorkbook } = await import('../modules/reports/projectDashboardExcel.js');
+    const ExcelJS = (await import('exceljs')).default;
+    const data = {
+      project: { name: 'ЖК TOZON PLAZA' }, asOf: '2026-12-15',
+      paymentsPlanFact: [{ month: '2026-11', planUsd: 2000, factUsd: 1200, deviationUsd: -800, shortfallCount: 1, shortfallUsd: 800,
+        shortfall: [{ dealId: 7, contractNumber: '0103', clientName: '=HYPERLINK("x")', block: 'Блок А', unitNumber: '38', dueDates: ['2026-11-26'], planUsd: 2000, factUsd: 1200, shortUsd: 800, debtNowUsd: 0 }] }],
+      paymentForecast: { portfolioPaidPercent: 50, totals: { debtNowUsd: 0 }, months: [{ month: '2027-01', scheduleUsd: 3000, forecastUsd: 1500 }],
+        segments: [{ key: 'onTime', label: 'Платят вовремя', count: 1, paidPercent: 100, debtNowUsd: 0, scheduleUsd: 3000, forecastUsd: 1500 }],
+        clients: [{ dealId: 7, segment: 'onTime', clientName: 'Иван', paidPercent: 100, intervalMonths: 1, scheduleUsd: 3000, forecastUsd: 1500, forecastPercent: 50 }] },
+    };
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(await projectDashboardWorkbook(data));
+    expect(wb.worksheets.map((w) => w.name)).toEqual(['Поступления', 'Не оплатили по плану', 'Прогноз', 'Прогноз по клиентам']);
+    const pf = wb.getWorksheet('Поступления');
+    expect(pf.getRow(5).values.slice(1, 6)).toEqual(['Ноябрь 2026', 2000, 1200, 0.6, -800]);
+    expect(pf.getCell('A6').value).toBe('Итого');
+    const sf = wb.getWorksheet('Не оплатили по плану');
+    expect(sf.getCell('B5').value).toBe('\'=HYPERLINK("x")');
+    expect(sf.pageSetup.orientation).toBe('landscape');
+    expect(sf.pageSetup.fitToWidth).toBe(1);
+    expect(wb.getWorksheet('Прогноз').getRow(5).values.slice(1, 5)).toEqual(['Январь 2027', 3000, 1500, 0.5]);
+  });
+});
