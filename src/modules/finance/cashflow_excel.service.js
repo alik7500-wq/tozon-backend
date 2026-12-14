@@ -117,6 +117,26 @@ export class CashflowExcelService {
       resultSheet.columns.forEach(c=>{c.width=24});
     }
     const transactions = cashflowData.transactions || [];
+    // Итого в USD для каждой строки: USD как есть, иначе сохранённый USD-эквивалент,
+    // для прихода от конвертации — сумма USD парного списания, иначе по курсу ордера.
+    const convUsdById = new Map();
+    transactions.forEach(t => {
+      if (t.type === 'EXPENSE' && t.conversion_id && String(t.currency || '').toUpperCase() === 'USD' &&
+        (t.category === 'Конвертация валюты' || /^(КОНВ|ОБМЕН)-/.test(t.reference || ''))) {
+        convUsdById.set(String(t.conversion_id), Number(t.amount) || 0);
+      }
+    });
+    const usdTotalOf = (t) => {
+      const cur = String(t.currency || 'USD').toUpperCase();
+      if (cur === 'USD') return { usd: Number(t.amount) || 0, rate: t.exchange_rate || null };
+      if (t.amount_usd) return { usd: Number(t.amount_usd), rate: t.exchange_rate || (t.amount_usd ? Number((t.amount / t.amount_usd).toFixed(4)) : null) };
+      if (t.type === 'INCOME' && t.conversion_id && convUsdById.has(String(t.conversion_id))) {
+        const usd = convUsdById.get(String(t.conversion_id));
+        return { usd, rate: t.exchange_rate || (usd ? Number((t.amount / usd).toFixed(4)) : null) };
+      }
+      const rate = t.exchange_rate || 9.27;
+      return { usd: Number((t.amount / rate).toFixed(2)), rate };
+    };
 
     let startRowS1 = 9;
     let endRowS1 = startRowS1 + desksSummary.length - 1;
@@ -278,7 +298,7 @@ export class CashflowExcelService {
       'Сумма USD',
       'Сумма TJS',
       'Курс',
-      'USD-эквивалент',
+      'Итого в USD',
       'Способ оплаты',
       'Статус',
       'Примечание',
@@ -297,7 +317,8 @@ export class CashflowExcelService {
 
     incomeTransactions.forEach((t, idx) => {
       const cur = (t.currency || 'USD').toUpperCase();
-      const amountUsd = cur === 'USD' ? t.amount : (t.amount_usd || (t.exchange_rate ? Number((t.amount / t.exchange_rate).toFixed(2)) : Number((t.amount / 9.27).toFixed(2))));
+      const usdTotal = usdTotalOf(t);
+      const amountUsd = usdTotal.usd;
       const amountTjs = cur === 'TJS' ? t.amount : (t.amount_tjs || null);
 
       const row = sheet2.addRow([
@@ -313,7 +334,7 @@ export class CashflowExcelService {
         cur,
         cur === 'USD' ? t.amount : 0,
         cur === 'TJS' ? t.amount : (amountTjs || 0),
-        t.exchange_rate || null,
+        usdTotal.rate || null,
         amountUsd,
         sanitizeCellString(t.method || 'CASH'),
         sanitizeCellString(t.status || 'ACTIVE'),
@@ -356,6 +377,7 @@ export class CashflowExcelService {
     sheet2.getColumn(1).width = 6;
     sheet2.getColumn(5).width = 28;
     sheet2.getColumn(9).width = 32;
+    sheet2.getColumn(14).eachCell((cell, rowNumber) => { if (rowNumber > 1) cell.font = { ...(cell.font || {}), bold: true }; });
 
     // -------------------------------------------------------------
     // SHEET 3: «Расходы РКО»
@@ -378,7 +400,7 @@ export class CashflowExcelService {
       'Сумма USD',
       'Сумма TJS',
       'Курс',
-      'USD-эквивалент',
+      'Итого в USD',
       'Способ оплаты',
       'Статус',
       'Примечание',
@@ -397,7 +419,8 @@ export class CashflowExcelService {
 
     expenseTransactions.forEach((t, idx) => {
       const cur = (t.currency || 'USD').toUpperCase();
-      const amountUsd = cur === 'USD' ? t.amount : (t.amount_usd || (t.exchange_rate ? Number((t.amount / t.exchange_rate).toFixed(2)) : Number((t.amount / 9.27).toFixed(2))));
+      const usdTotal = usdTotalOf(t);
+      const amountUsd = usdTotal.usd;
       const amountTjs = cur === 'TJS' ? t.amount : (t.amount_tjs || null);
 
       const row = sheet3.addRow([
@@ -413,7 +436,7 @@ export class CashflowExcelService {
         cur,
         cur === 'USD' ? t.amount : 0,
         cur === 'TJS' ? t.amount : (amountTjs || 0),
-        t.exchange_rate || null,
+        usdTotal.rate || null,
         amountUsd,
         sanitizeCellString(t.method || 'CASH'),
         sanitizeCellString(t.status || 'ACTIVE'),
@@ -455,6 +478,7 @@ export class CashflowExcelService {
     sheet3.getColumn(1).width = 6;
     sheet3.getColumn(5).width = 28;
     sheet3.getColumn(8).width = 32;
+    sheet3.getColumn(14).eachCell((cell, rowNumber) => { if (rowNumber > 1) cell.font = { ...(cell.font || {}), bold: true }; });
 
     // -------------------------------------------------------------
     // SHEET 4: «Сверка»
