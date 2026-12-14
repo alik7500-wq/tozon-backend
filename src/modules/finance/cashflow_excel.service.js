@@ -309,7 +309,7 @@ export class CashflowExcelService {
         sanitizeCellString(t.projectName || 'TOZON PLAZA'),
         sanitizeCellString(t.contract || t.contract_number || ''),
         sanitizeCellString(t.category || 'Приход'),
-        sanitizeCellString(t.title || t.purpose || ''),
+        sanitizeCellString(t.conversion_main_title || t.title || t.purpose || ''),
         cur,
         cur === 'USD' ? t.amount : 0,
         cur === 'TJS' ? t.amount : (amountTjs || 0),
@@ -317,7 +317,7 @@ export class CashflowExcelService {
         amountUsd,
         sanitizeCellString(t.method || 'CASH'),
         sanitizeCellString(t.status || 'ACTIVE'),
-        sanitizeCellString(t.comment || ''),
+        sanitizeCellString(t.conversion_purpose || t.comment || ''),
         t.rawId || t.id
       ]);
 
@@ -408,8 +408,8 @@ export class CashflowExcelService {
         sanitizeCellString(t.recipient || t.counterparty || ''),
         sanitizeCellString(t.projectName || 'TOZON PLAZA'),
         sanitizeCellString(t.category || 'Прочее'),
-        sanitizeCellString(t.title || ''),
-        sanitizeCellString(t.reference || ''),
+        sanitizeCellString(t.conversion_main_title || t.title || ''),
+        sanitizeCellString(t.conversion_main_reference || t.reference || ''),
         cur,
         cur === 'USD' ? t.amount : 0,
         cur === 'TJS' ? t.amount : (amountTjs || 0),
@@ -417,7 +417,7 @@ export class CashflowExcelService {
         amountUsd,
         sanitizeCellString(t.method || 'CASH'),
         sanitizeCellString(t.status || 'ACTIVE'),
-        sanitizeCellString(t.description || t.comment || ''),
+        sanitizeCellString(t.conversion_purpose || t.description || t.comment || ''),
         t.rawId || t.id
       ]);
 
@@ -608,10 +608,10 @@ export class CashflowExcelService {
           idx + 1, t.date || '', sanitizeCellString(t.reference || t.document_number || ''),
           income ? 'ПКО' : 'РКО',
           sanitizeCellString(t.payer_name || t.recipient || t.counterparty || ''),
-          sanitizeCellString(t.category || ''), sanitizeCellString(t.title || t.purpose || ''),
+          sanitizeCellString(t.category || ''), sanitizeCellString(t.conversion_main_title || t.title || t.purpose || ''),
           incUsd, expUsd, { formula: `J${rowIndex - 1}+H${rowIndex}-I${rowIndex}`, result: usdBalance },
           incTjs, expTjs, { formula: `M${rowIndex - 1}+K${rowIndex}-L${rowIndex}`, result: tjsBalance },
-          cur, amount, sanitizeCellString(t.comment || t.description || ''), t.rawId || t.id
+          cur, amount, sanitizeCellString(t.conversion_purpose || t.comment || t.description || ''), t.rawId || t.id
         ]);
       });
       const end = sheet.rowCount;

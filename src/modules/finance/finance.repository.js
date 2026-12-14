@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { isCustomerPko, isVoidedPko } from './customerPko.js';
 import { filterCustomerBook } from './customerPkoBook.js';
 import { expenseSettlement } from './expenseSettlement.js';
+import { attachConversionPurpose } from './conversionPurpose.js';
 import { getDB, getServiceDB } from '../../db/connection.js';
 import { parseOptionalBigInt, parseRequiredBigInt } from '../../utils/idNormalizer.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
@@ -385,6 +386,7 @@ export class FinanceRepository {
           voidReason: p.void_reason || null,
           voidedAt: p.voided_at || null,
           transferId: p.transfer_id || null,
+          conversion_id: p.conversion_id || null,
           cashDeskId: p.cash_desk_id || null,
           operationType: p.operation_type || 'STANDARD',
           amountTjs: p.amount_tjs ? Number(p.amount_tjs) : null,
@@ -600,6 +602,7 @@ export class FinanceRepository {
       finalIncList.push(...g.items);
     });
     filteredList = finalIncList;
+    await attachConversionPurpose(db, filteredList, { kindOf: () => 'INCOME' });
 
     if (customerBook) {
       Object.keys(totalsByCurrency).forEach(c => { totalsByCurrency[c]=0; });
@@ -1363,6 +1366,7 @@ export class FinanceRepository {
       finalExpList.push(...g.items);
     });
     filteredList = finalExpList;
+    await attachConversionPurpose(db, filteredList, { kindOf: () => 'EXPENSE' });
 
     return {
       list: filteredList,
@@ -2623,6 +2627,7 @@ export class FinanceRepository {
 
     transactions.length = 0;
     transactions.push(...sortedTransactions);
+    await attachConversionPurpose(db, transactions, { idOf: t => t.rawId, kindOf: t => t.type });
 
     let filteredTransactions = transactions;
     if (selectedCurrency) {
