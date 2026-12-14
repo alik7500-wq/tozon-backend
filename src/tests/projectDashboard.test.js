@@ -181,5 +181,6 @@ describe('salesByMonth with compensation contracts', () => {
     expect(may).toMatchObject({ month: '2026-05', count: 2, salesCount: 1, compensationCount: 1, amountUsd: 50000, salesAmountUsd: 50000, compensationAmountUsd: 0, pricePerM2Usd: 500 });
     expect(may.contracts.map((c) => [c.contractNumber, c.isCompensation, c.clientName])).toEqual([['0017', true, 'Житель'], ['0016', false, 'Покупатель']]);
     expect(may.contracts[1]).toMatchObject({ block: 'Блок А', unitNumber: '5', areaM2: 100, priceUsd: 50000, dealDate: '2026-05-09' });
+    expect(r.buyers.map((b) => [b.contractNumber, b.status, b.isCompensation])).toEqual([['0017', 'SIGNED', true], ['0016', 'SIGNED', false]]);
   });
 });

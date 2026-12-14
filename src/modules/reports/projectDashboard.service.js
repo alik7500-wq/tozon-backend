@@ -364,6 +364,26 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
   const reserved = deals.filter((d) => d.status === 'RESERVED');
   const cancelled = deals.filter((d) => d.status === 'CANCELLED');
   const signedIds = new Set(signed.map((d) => d.id));
+  const contractRow = (d) => {
+    const u = unitById.get(d.unit_id);
+    const area = (u?.area_m2_x100 || 0) / 100;
+    const price = minorToUsd(d.final_price_minor);
+    return {
+      dealId: d.id,
+      status: d.status,
+      contractNumber: d.contract_number || null,
+      dealDate: d.deal_date || String(d.signed_at || d.created_at || '').slice(0, 10) || null,
+      clientName: d.leads?.full_name || null,
+      block: u?.blockName || null,
+      unitNumber: u?.unit_number ?? null,
+      areaM2: round2(area),
+      priceUsd: round2(price),
+      pricePerM2Usd: area ? Math.round(price / area) : null,
+      paymentType: d.payment_type || null,
+      salesSource: d.sales_source || null,
+      isCompensation: compensation.has(d.id),
+    };
+  };
 
   const sum = (rows, f) => rows.reduce((s, r) => s + f(r), 0);
 
@@ -373,7 +393,6 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
     const m = String(d.deal_date || d.signed_at || '').slice(0, 7);
     if (!m) continue;
     const area = (unitById.get(d.unit_id)?.area_m2_x100 || 0) / 100;
-    const u = unitById.get(d.unit_id);
     const isCompensation = compensation.has(d.id);
     const price = minorToUsd(d.final_price_minor);
     const cur = byMonth.get(m) || { month: m, count: 0, salesCount: 0, compensationCount: 0, compensationAmountUsd: 0, amountUsd: 0, areaM2: 0, salesAmountUsd: 0, salesAreaM2: 0, contracts: [] };
@@ -388,20 +407,7 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
       cur.salesAmountUsd += price;
       cur.salesAreaM2 += area;
     }
-    cur.contracts.push({
-      dealId: d.id,
-      contractNumber: d.contract_number || null,
-      dealDate: d.deal_date || String(d.signed_at || '').slice(0, 10) || null,
-      clientName: d.leads?.full_name || null,
-      block: u?.blockName || null,
-      unitNumber: u?.unit_number ?? null,
-      areaM2: round2(area),
-      priceUsd: round2(price),
-      pricePerM2Usd: area ? Math.round(price / area) : null,
-      paymentType: d.payment_type || null,
-      salesSource: d.sales_source || null,
-      isCompensation,
-    });
+    cur.contracts.push(contractRow(d));
     byMonth.set(m, cur);
   }
   // Price per m2 counts sales only: compensation flats to residents of the demolished house are mostly free.
@@ -510,6 +516,10 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
     unitsByBlock,
     paymentTypes: countBy(openDeals, (d) => d.payment_type),
     salesSources: countBy(openDeals, (d) => d.sales_source),
+    // Who stands behind the payment-type and sales-channel counts: signed contracts and reservations
+    buyers: openDeals
+      .map(contractRow)
+      .sort((a, b) => String(a.dealDate || '').localeCompare(String(b.dealDate || '')) || String(a.contractNumber || '').localeCompare(String(b.contractNumber || ''))),
     receivedByMonth,
     paymentsPlanFact,
     paymentForecast,

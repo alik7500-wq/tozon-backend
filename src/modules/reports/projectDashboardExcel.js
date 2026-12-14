@@ -134,6 +134,61 @@ export async function projectDashboardWorkbook(data) {
     wsC.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + list.length, column: ctCols.length } };
   }
 
+  // 0b. How people buy: payment type and sales channel, with the people behind each number
+  const buyers = data?.buyers || [];
+  if (buyers.length) {
+    const PAY = { INSTALLMENT: 'Рассрочка', FULL: 'Полная оплата', PARTIAL_BARTER: 'Частично бартер', BARTER: 'Бартер', UNSPECIFIED: 'Не указан' };
+    const SRC = { DIRECT: 'Напрямую', MARKETER: 'Через маркетолога', UNSPECIFIED: 'Не указан' };
+    const group = (f, labels) => {
+      const m = new Map();
+      for (const b of buyers) {
+        const k = f(b) || 'UNSPECIFIED';
+        const g = m.get(k) || { name: labels[k] || k, n: 0, signed: 0, reserved: 0, residents: 0, usd: 0 };
+        g.n += 1;
+        if (b.status === 'RESERVED') g.reserved += 1; else g.signed += 1;
+        if (b.isCompensation) g.residents += 1;
+        g.usd += b.priceUsd || 0;
+        m.set(k, g);
+      }
+      return [...m.values()].sort((a, b) => b.n - a.n);
+    };
+    const gCols = (title) => [
+      { title, width: 22, value: (g) => g.name },
+      { title: 'Всего', key: 'n', width: 10, fmt: 'int', value: (g) => g.n },
+      { title: 'Договоров', key: 'signed', width: 11, fmt: 'int', value: (g) => g.signed },
+      { title: 'Броней', key: 'reserved', width: 10, fmt: 'int', value: (g) => g.reserved },
+      { title: 'Из них жители', key: 'residents', width: 11, fmt: 'int', value: (g) => g.residents },
+      { title: 'Сумма', key: 'usd', width: 16, fmt: 'usd', value: (g) => g.usd },
+    ];
+    const tot = (rows) => ['n', 'signed', 'reserved', 'residents', 'usd'].reduce((a, k) => ({ ...a, [k]: rows.reduce((s, r) => s + r[k], 0) }), {});
+    const byPay = group((b) => b.paymentType, PAY);
+    const bySrc = group((b) => b.salesSource, SRC);
+    const wsH = newSheet(wb, 'Как покупают', 'Как покупают', `${head}. Подписанные договоры и брони. Список людей за каждым числом на листе «Покупатели».`, gCols('Оплата'));
+    let r = addTable(wsH, 4, gCols('Оплата'), byPay, { total: tot(byPay) });
+    addTable(wsH, r + 2, gCols('Канал продажи'), bySrc, { total: tot(bySrc) });
+
+    const STATUS = { SIGNED: 'Договор', RESERVED: 'Бронь' };
+    const bCols = [
+      { title: 'Оплата', width: 15, value: (b) => PAY[b.paymentType || 'UNSPECIFIED'] || b.paymentType },
+      { title: 'Канал продажи', width: 15, value: (b) => SRC[b.salesSource || 'UNSPECIFIED'] || b.salesSource },
+      { title: 'Клиент', width: 32, value: (b) => b.clientName || '' },
+      { title: 'Тип', width: 10, value: (b) => (b.isCompensation ? 'Жители' : 'Продажа') },
+      { title: 'Статус', width: 9, value: (b) => STATUS[b.status] || b.status || '' },
+      { title: 'Договор', width: 9, value: (b) => b.contractNumber || `#${b.dealId}` },
+      { title: 'Дата', width: 11, value: (b) => dateRu(b.dealDate) },
+      { title: 'Квартира', width: 15, value: unitText },
+      { title: 'Площадь, м²', width: 10, fmt: 'area', value: (b) => b.areaM2 },
+      { title: 'Сумма', key: 'p', width: 13, fmt: 'usd', value: (b) => b.priceUsd },
+    ];
+    const order = (k, labels) => Object.keys(labels).indexOf(k || 'UNSPECIFIED');
+    const list = [...buyers].sort((a, b) => order(a.paymentType, PAY) - order(b.paymentType, PAY)
+      || order(a.salesSource, SRC) - order(b.salesSource, SRC)
+      || String(a.dealDate || '').localeCompare(String(b.dealDate || '')));
+    const wsB = newSheet(wb, 'Покупатели', 'Покупатели: оплата и канал продажи', `${head}. Подписанные договоры и брони. Отфильтруйте по столбцу «Оплата» или «Канал продажи», чтобы увидеть, кто стоит за каждым числом.`, bCols, { landscape: true });
+    addTable(wsB, 4, bCols, list, { total: { p: list.reduce((a, b) => a + (b.priceUsd || 0), 0) } });
+    wsB.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + list.length, column: bCols.length } };
+  }
+
   // 1. Plan vs actual by month
   const pf = data?.paymentsPlanFact || [];
   const pfCols = [
