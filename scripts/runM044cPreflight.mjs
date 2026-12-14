@@ -71,11 +71,11 @@ function formatSafeError(err) {
 async function runStep(label, fn) {
   try {
     const data = await fn();
-    console.log(`${label} [PASS]:`, data);
+    console.log(`${label} [PASS]:`, JSON.stringify(data, null, 2));
     return { ok: true, data };
   } catch (err) {
     const diag = formatSafeError(err);
-    console.error(`${label} [FAIL]:`, diag);
+    console.error(`${label} [FAIL]:`, JSON.stringify(diag, null, 2));
     return { ok: false, error: diag };
   }
 }

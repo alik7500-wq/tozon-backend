@@ -490,8 +490,9 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
    */
   async listPageLeadForms({ pageId, limit = 10 }) {
     const safeLimit = Math.max(1, Math.min(50, Number(limit || 10)));
+    const fields = 'id,name,status,locale,created_time,privacy_policy_url,questions';
     const res = await this._getJson(
-      `${encodeURIComponent(pageId)}/leadgen_forms?fields=id,name,status,locale&limit=${safeLimit}`,
+      `${encodeURIComponent(pageId)}/leadgen_forms?fields=${encodeURIComponent(fields)}&limit=${safeLimit}`,
       { token: this._effectivePageToken() },
     );
     const rows = Array.isArray(res?.data) ? res.data : [];
@@ -500,6 +501,15 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
       name: f.name || null,
       status: f.status || null,
       locale: f.locale || null,
+      createdTime: f.created_time || null,
+      privacyPolicyUrl: f.privacy_policy_url || null,
+      questions: Array.isArray(f.questions)
+        ? f.questions.map(q => ({
+          key: q?.key || null,
+          type: q?.type || null,
+          label: q?.label || null,
+        }))
+        : [],
     }));
   }
 

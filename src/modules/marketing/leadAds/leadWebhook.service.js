@@ -195,17 +195,28 @@ export class MetaLeadWebhookService {
         summary.received += 1;
 
         try {
+          const allowedPages = Array.isArray(this._config.allowedPageIds) ? this._config.allowedPageIds : [];
+          const allowedForms = Array.isArray(this._config.allowedFormIds) ? this._config.allowedFormIds : [];
+          const pageBlockedByAllowlist = allowedPages.length > 0 && !allowedPages.includes(pageId);
+          const formBlockedByAllowlist = allowedForms.length > 0 && (!formId || !allowedForms.includes(formId));
+
           // NEVER trust external project_id — resolve strictly from verified active channel binding
-          const bindingRes = await this._repo.resolveActiveBinding({
-            channelType: 'META_LEAD_ADS',
-            metaPageId: pageId,
-            metaFormId: formId,
-          });
+          const bindingRes = (pageBlockedByAllowlist || formBlockedByAllowlist)
+            ? { status: 'ALLOWLIST_DENIED', binding: null }
+            : await this._repo.resolveActiveBinding({
+              channelType: 'META_LEAD_ADS',
+              metaPageId: pageId,
+              metaFormId: formId,
+            });
 
           const isQuarantined = bindingRes.status !== 'MATCHED';
-          const quarantineReason = bindingRes.status === 'NOT_FOUND'
-            ? `UNKNOWN_OR_INACTIVE_PAGE:${pageId}`
-            : (bindingRes.status === 'AMBIGUOUS' ? `AMBIGUOUS_BINDING:${pageId}` : null);
+          const quarantineReason = pageBlockedByAllowlist
+            ? `ALLOWLIST_PAGE_DENIED:${pageId}`
+            : (formBlockedByAllowlist
+              ? `ALLOWLIST_FORM_DENIED:${formId || 'MISSING'}`
+              : (bindingRes.status === 'NOT_FOUND'
+                ? `UNKNOWN_OR_INACTIVE_PAGE:${pageId}`
+                : (bindingRes.status === 'AMBIGUOUS' ? `AMBIGUOUS_BINDING:${pageId}` : null)));
 
           // Sanitized metadata only (never store secrets or raw PII)
           const sanitizedPayload = {

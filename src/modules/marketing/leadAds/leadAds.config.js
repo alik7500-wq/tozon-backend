@@ -27,6 +27,15 @@ export function resolveLeadAdsConfig(env = process.env) {
     ? (storageModeRaw === 'postgres' ? 'postgres' : 'memory')
     : (sandboxDatabaseUrl ? 'postgres' : 'memory');
 
+  const parseCsvIds = (raw) => Object.freeze(
+    String(raw || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean),
+  );
+  const allowedPageIds = parseCsvIds(env.MARKETING_LEAD_ADS_ALLOWED_PAGE_IDS);
+  const allowedFormIds = parseCsvIds(env.MARKETING_LEAD_ADS_ALLOWED_FORM_IDS);
+
   return Object.freeze({
     enabled,
     provider,
@@ -44,6 +53,8 @@ export function resolveLeadAdsConfig(env = process.env) {
     maxAttempts,
     leaseSeconds,
     maxBodyBytes,
+    allowedPageIds,
+    allowedFormIds,
   });
 }
 

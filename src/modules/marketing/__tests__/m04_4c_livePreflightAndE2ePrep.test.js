@@ -334,4 +334,53 @@ describe('M04.4C — C1 Preflight, Permission Policy & Controlled Live E2E / Rec
 
     expect(capturedMethods.every(m => m === 'GET')).toBe(true);
   });
+
+  it('5. enforces MARKETING_LEAD_ADS_ALLOWED_PAGE_IDS and MARKETING_LEAD_ADS_ALLOWED_FORM_IDS defense-in-depth allowlist', async () => {
+    const pg = new PGlite();
+    for (const f of ALL_MIGRATIONS) {
+      await pg.exec(readFileSync(resolve(MIGRATIONS_DIR, f), 'utf8'));
+    }
+    const repo = new LeadQueueRepository(pg);
+    await repo.upsertChannelBinding({
+      projectId: 101,
+      metaPageId: '1353508414520413',
+      metaAdAccountId: '1487124836940471',
+      metaFormId: null,
+      slaFirstContactMinutes: 15,
+    });
+
+    const appSecret = 'test_c3_allowlist_secret';
+    const cfg = resolveLeadAdsConfig({
+      MARKETING_LEAD_ADS_WEBHOOK_ENABLED: 'true',
+      META_LEAD_ADS_APP_SECRET: appSecret,
+      MARKETING_LEAD_ADS_ALLOWED_PAGE_IDS: '1353508414520413',
+      MARKETING_LEAD_ADS_ALLOWED_FORM_IDS: 'form_allowed_001',
+    });
+    const webhook = new MetaLeadWebhookService({ queueRepo: repo, config: cfg, logger: () => {} });
+
+    const send = async (leadgenId, pageId, formId) => {
+      const payload = {
+        object: 'page',
+        entry: [{ id: pageId, changes: [{ field: 'leadgen', value: { leadgen_id: leadgenId, page_id: pageId, form_id: formId } }] }],
+      };
+      const raw = Buffer.from(JSON.stringify(payload), 'utf8');
+      return webhook.receiveWebhook({ rawBody: raw, signatureHeader: computeMetaSignature256(raw, appSecret), payload });
+    };
+
+    const allowed = await send('lead_allow_1', '1353508414520413', 'form_allowed_001');
+    expect(allowed.enqueued).toBe(1);
+    expect(allowed.quarantined).toBe(0);
+
+    const wrongForm = await send('lead_deny_form_1', '1353508414520413', 'form_unknown_999');
+    expect(wrongForm.enqueued).toBe(0);
+    expect(wrongForm.quarantined).toBe(1);
+    expect(wrongForm.events[0].quarantineReason).toBe('ALLOWLIST_FORM_DENIED:form_unknown_999');
+
+    const wrongPage = await send('lead_deny_page_1', '9999999999999999', 'form_allowed_001');
+    expect(wrongPage.enqueued).toBe(0);
+    expect(wrongPage.quarantined).toBe(1);
+    expect(wrongPage.events[0].quarantineReason).toBe('ALLOWLIST_PAGE_DENIED:9999999999999999');
+
+    await pg.close();
+  });
 });
