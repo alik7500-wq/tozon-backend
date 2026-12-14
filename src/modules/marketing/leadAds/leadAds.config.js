@@ -20,6 +20,7 @@ export function resolveLeadAdsConfig(env = process.env) {
   const maxAttempts = Math.max(1, Math.min(20, Number(env.MARKETING_LEAD_ADS_MAX_ATTEMPTS || 5)));
   const leaseSeconds = Math.max(10, Math.min(600, Number(env.MARKETING_LEAD_ADS_LEASE_SECONDS || 60)));
   const maxBodyBytes = Math.max(1024, Math.min(1024 * 1024, Number(env.MARKETING_LEAD_ADS_MAX_BODY_BYTES || 262144)));
+  const liveWindowMinutes = Math.max(1, Math.min(30, Number(env.MARKETING_LEAD_ADS_LIVE_WINDOW_MINUTES || 30)));
 
   const sandboxDatabaseUrl = String(env.MARKETING_SANDBOX_DATABASE_URL || '').trim();
   const storageModeRaw = String(env.MARKETING_LEAD_ADS_STORAGE_MODE || '').trim().toLowerCase();
@@ -53,6 +54,7 @@ export function resolveLeadAdsConfig(env = process.env) {
     maxAttempts,
     leaseSeconds,
     maxBodyBytes,
+    liveWindowMinutes,
     allowedPageIds,
     allowedFormIds,
   });

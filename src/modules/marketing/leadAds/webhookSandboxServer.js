@@ -94,12 +94,18 @@ export async function createLeadAdsWebhookSandboxApp({
     ? new SandboxCrmIntakeService({ pgClient: activePgClient })
     : null;
 
+  const isLiveWorkerArmed = Boolean(cfg.workerEnabled && cfg.provider === 'live' && cfg.enabled);
+  const liveWindowExpiresAtMs = isLiveWorkerArmed
+    ? Date.now() + cfg.liveWindowMinutes * 60_000
+    : null;
+
   const workerService = new LeadQueueWorkerService({
     queueRepo,
     provider: activeProvider,
     config: cfg,
     workerId: 'sandbox-webhook-worker',
     crmIntakeAdapter: sandboxIntakeService || createDryRunCrmIntakeAdapter(),
+    liveWindowExpiresAtMs,
   });
 
   const recoveryService = new LeadRecoverySyncService({
@@ -158,6 +164,10 @@ export async function createLeadAdsWebhookSandboxApp({
       isMock: activeProvider.isMock(),
       webhookEnabled: cfg.webhookEnabled,
       workerEnabled: cfg.workerEnabled,
+      workerActive: Boolean(cfg.workerEnabled && (!liveWindowExpiresAtMs || Date.now() < liveWindowExpiresAtMs)),
+      liveWindowMinutes: cfg.liveWindowMinutes,
+      liveWindowExpiresAt: liveWindowExpiresAtMs ? new Date(liveWindowExpiresAtMs).toISOString() : null,
+      liveWindowExpired: liveWindowExpiresAtMs ? Date.now() >= liveWindowExpiresAtMs : false,
       sandboxCrmIntakeEnabled: Boolean(sandboxIntakeService),
       hasPageToken: Boolean(process.env.META_LEAD_ADS_PAGE_TOKEN),
       allowedPageIds: cfg.allowedPageIds,
@@ -183,7 +193,66 @@ export async function createLeadAdsWebhookSandboxApp({
     logger: logger || undefined,
   }));
 
+  // Guaranteed server-side background worker loop with 30-minute auto-stop (even if agent session drops)
+  let workerPollTimer = null;
+  let workerLoopInFlight = false;
+  if (isLiveWorkerArmed && activePgClient) {
+    logFn({
+      ts: new Date().toISOString(),
+      event: 'LIVE_WORKER_ARMED',
+      live_window_minutes: cfg.liveWindowMinutes,
+      live_window_expires_at: new Date(liveWindowExpiresAtMs).toISOString(),
+      allowed_page_ids: cfg.allowedPageIds,
+      allowed_form_ids: cfg.allowedFormIds,
+    });
+    workerPollTimer = setInterval(async () => {
+      if (Date.now() >= liveWindowExpiresAtMs) {
+        clearInterval(workerPollTimer);
+        workerPollTimer = null;
+        logFn({
+          ts: new Date().toISOString(),
+          event: 'LIVE_WORKER_AUTO_STOPPED_WINDOW_EXPIRED',
+          live_window_expires_at: new Date(liveWindowExpiresAtMs).toISOString(),
+        });
+        return;
+      }
+      if (workerLoopInFlight) return;
+      workerLoopInFlight = true;
+      try {
+        const res = await workerService.processNextJob();
+        if (res) {
+          logFn({
+            ts: new Date().toISOString(),
+            event: 'WORKER_JOB_PROCESSED',
+            queue_id: res.jobId || null,
+            leadgen_id: res.externalLeadId || null,
+            outcome: res.outcome || null,
+            project_id: res.projectId || null,
+            intake_action: res.intakeResult?.action || null,
+            intake_status: res.intakeResult?.intakeStatus || null,
+            lead_id: res.intakeResult?.leadId || null,
+            contact_id: res.intakeResult?.contactId || null,
+            error_code: res.errorCode || null,
+          });
+        }
+      } catch (err) {
+        logFn({
+          ts: new Date().toISOString(),
+          event: 'WORKER_LOOP_ERROR',
+          error_code: err?.code || 'WORKER_ERROR',
+        });
+      } finally {
+        workerLoopInFlight = false;
+      }
+    }, 3000);
+    if (typeof workerPollTimer.unref === 'function') workerPollTimer.unref();
+  }
+
   const close = async () => {
+    if (workerPollTimer) {
+      clearInterval(workerPollTimer);
+      workerPollTimer = null;
+    }
     if (ownsPgClient && activePgClient && typeof activePgClient.close === 'function') {
       await activePgClient.close();
     }

@@ -23,6 +23,7 @@ export class LeadQueueWorkerService {
     workerId = 'lead-worker-1',
     crmIntakeAdapter = null,
     formMappingRegistry = null,
+    liveWindowExpiresAtMs = null,
   } = {}) {
     if (!queueRepo) throw new Error('LeadQueueWorkerService requires queueRepo');
     if (!provider) throw new Error('LeadQueueWorkerService requires provider');
@@ -32,12 +33,20 @@ export class LeadQueueWorkerService {
     this._workerId = workerId;
     this._crmIntakeAdapter = crmIntakeAdapter;
     this._formMappingRegistry = formMappingRegistry || new FormMappingRegistry();
+    this._liveWindowExpiresAtMs = typeof liveWindowExpiresAtMs === 'number' ? liveWindowExpiresAtMs : null;
   }
 
   _assertExecutionAllowed() {
     if (!this._config.workerEnabled) {
       throw new MarketingApiError('Обработчик очереди рекламных лидов отключён (MARKETING_LEAD_ADS_WORKER_ENABLED=false)', {
         code: 'MARKETING_LEAD_ADS_WORKER_DISABLED',
+        statusCode: 503,
+        retryable: false,
+      });
+    }
+    if (this._liveWindowExpiresAtMs !== null && Date.now() >= this._liveWindowExpiresAtMs) {
+      throw new MarketingApiError('Окно контролируемого Live-тестирования истекло (серверная автоостановка Live Worker)', {
+        code: 'MARKETING_LEAD_ADS_LIVE_WINDOW_EXPIRED',
         statusCode: 503,
         retryable: false,
       });

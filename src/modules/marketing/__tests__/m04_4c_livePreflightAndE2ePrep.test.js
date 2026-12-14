@@ -453,6 +453,19 @@ describe('M04.4C — C1 Preflight, Permission Policy & Controlled Live E2E / Rec
       brokenWebhook.receiveWebhook({ rawBody: raw, signatureHeader: computeMetaSignature256(raw, appSecret), payload })
     ).rejects.toMatchObject({ code: 'WEBHOOK_PERSISTENCE_FAILED', statusCode: 503 });
 
+    // Server-side 30-min Live Window Auto-Stop (even if agent session is lost)
+    const expiredWorker = new LeadQueueWorkerService({
+      queueRepo: repo,
+      provider: dummyProvider,
+      config: cfg,
+      crmIntakeAdapter: intake,
+      liveWindowExpiresAtMs: Date.now() - 1000,
+    });
+    await expect(expiredWorker.processNextJob()).rejects.toMatchObject({
+      code: 'MARKETING_LEAD_ADS_LIVE_WINDOW_EXPIRED',
+      statusCode: 503,
+    });
+
     await pg.close();
   });
 });
