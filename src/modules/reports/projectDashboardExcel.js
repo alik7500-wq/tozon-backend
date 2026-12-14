@@ -99,25 +99,27 @@ export async function projectDashboardWorkbook(data) {
   const asOf = dateRu(data?.asOf);
   const head = `${project} · данные на ${asOf} · суммы в долларах США`;
 
-  // 0. Contracts by month: sales and compensation to residents of the demolished house
+  // 0. Contracts by month: sales and residents of the demolished house (compensation)
   const sales = data?.salesByMonth || [];
   if (sales.length) {
     const PAY = { INSTALLMENT: 'Рассрочка', FULL: 'Полная оплата', PARTIAL_BARTER: 'Частично бартер', BARTER: 'Бартер' };
     const smCols = [
-      { title: 'Месяц', width: 18, value: (m) => monthName(m.month) },
-      { title: 'Продажи, договоров', key: 's', width: 14, fmt: 'int', value: (m) => m.salesCount ?? m.count },
-      { title: 'Компенсация, договоров', key: 'c', width: 14, fmt: 'int', value: (m) => m.compensationCount || 0 },
-      { title: 'Сумма договоров', key: 'a', width: 18, fmt: 'usd', value: (m) => m.amountUsd },
-      { title: 'Цена за м², продажи', width: 14, fmt: 'usd', value: (m) => m.pricePerM2Usd },
+      { title: 'Месяц', width: 16, value: (m) => monthName(m.month) },
+      { title: 'Продажи, сумма', key: 'sa', width: 16, fmt: 'usd', value: (m) => m.salesAmountUsd ?? m.amountUsd },
+      { title: 'Продажи, договоров', key: 's', width: 12, fmt: 'int', value: (m) => m.salesCount ?? m.count },
+      { title: 'Жители, сумма', key: 'ca', width: 14, fmt: 'usd', value: (m) => m.compensationAmountUsd || 0 },
+      { title: 'Жители, договоров', key: 'c', width: 12, fmt: 'int', value: (m) => m.compensationCount || 0 },
+      { title: 'Всего, сумма', key: 'a', width: 16, fmt: 'usd', value: (m) => m.amountUsd },
+      { title: 'Цена за м², продажи', width: 13, fmt: 'usd', value: (m) => m.pricePerM2Usd },
     ];
     const t = (k) => sales.reduce((a, m) => a + (m[k] || 0), 0);
-    const ws0 = newSheet(wb, 'Продажи', 'Продажи по месяцам', `${head}. Подписанные договоры по дате договора. Компенсация: квартиры жителям снесённого старого дома, договоры привязаны к делу о переселении. Цена за м² считается только по продажам.`, smCols);
-    addTable(ws0, 4, smCols, sales, { total: { s: t('salesCount'), c: t('compensationCount'), a: t('amountUsd') } });
+    const ws0 = newSheet(wb, 'Продажи', 'Продажи по месяцам', `${head}. Подписанные договоры по дате договора. Жители: квартиры жителям снесённого старого дома по договорам компенсации. Цена за м² считается только по продажам.`, smCols);
+    addTable(ws0, 4, smCols, sales, { total: { sa: t('salesAmountUsd'), s: t('salesCount'), ca: t('compensationAmountUsd'), c: t('compensationCount'), a: t('amountUsd') } });
 
     const list = sales.flatMap((m) => (m.contracts || []).map((c) => ({ ...c, month: m.month })));
     const ctCols = [
       { title: 'Месяц', width: 15, value: (c) => monthName(c.month) },
-      { title: 'Тип', width: 13, value: (c) => (c.isCompensation ? 'Компенсация' : 'Продажа') },
+      { title: 'Тип', width: 13, value: (c) => (c.isCompensation ? 'Жители' : 'Продажа') },
       { title: 'Договор', width: 10, value: (c) => c.contractNumber || `#${c.dealId}` },
       { title: 'Дата договора', width: 12, value: (c) => dateRu(c.dealDate) },
       { title: 'Клиент', width: 34, value: (c) => c.clientName || '' },
@@ -127,7 +129,7 @@ export async function projectDashboardWorkbook(data) {
       { title: 'Цена за м²', width: 11, fmt: 'usd', value: (c) => c.pricePerM2Usd },
       { title: 'Оплата', width: 15, value: (c) => PAY[c.paymentType] || '' },
     ];
-    const wsC = newSheet(wb, 'Договоры', 'Договоры по месяцам', `${head}. Продажи и компенсация жителям снесённого старого дома.`, ctCols, { landscape: true });
+    const wsC = newSheet(wb, 'Договоры', 'Договоры по месяцам', `${head}. Продажи и договоры с жителями снесённого старого дома (компенсация).`, ctCols, { landscape: true });
     addTable(wsC, 4, ctCols, list, { total: { p: list.reduce((a, c) => a + (c.priceUsd || 0), 0) } });
     wsC.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + list.length, column: ctCols.length } };
   }

@@ -376,12 +376,14 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
     const u = unitById.get(d.unit_id);
     const isCompensation = compensation.has(d.id);
     const price = minorToUsd(d.final_price_minor);
-    const cur = byMonth.get(m) || { month: m, count: 0, salesCount: 0, compensationCount: 0, amountUsd: 0, areaM2: 0, salesAmountUsd: 0, salesAreaM2: 0, contracts: [] };
+    const cur = byMonth.get(m) || { month: m, count: 0, salesCount: 0, compensationCount: 0, compensationAmountUsd: 0, amountUsd: 0, areaM2: 0, salesAmountUsd: 0, salesAreaM2: 0, contracts: [] };
     cur.count += 1;
     cur.amountUsd += price;
     cur.areaM2 += area;
-    if (isCompensation) cur.compensationCount += 1;
-    else {
+    if (isCompensation) {
+      cur.compensationCount += 1;
+      cur.compensationAmountUsd += price;
+    } else {
       cur.salesCount += 1;
       cur.salesAmountUsd += price;
       cur.salesAreaM2 += area;
@@ -408,6 +410,7 @@ export function buildProjectDashboard({ units, deals, payments, schedules, today
     .map(({ salesAmountUsd, salesAreaM2, ...r }) => ({
       ...r,
       amountUsd: round2(r.amountUsd),
+      compensationAmountUsd: round2(r.compensationAmountUsd),
       areaM2: round2(r.areaM2),
       salesAmountUsd: round2(salesAmountUsd),
       salesAreaM2: round2(salesAreaM2),
