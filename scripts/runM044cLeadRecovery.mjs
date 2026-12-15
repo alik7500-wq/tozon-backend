@@ -27,10 +27,12 @@ import { LeadQueueRepository } from '../src/modules/marketing/leadAds/leadQueue.
 import { LeadQueueWorkerService } from '../src/modules/marketing/leadAds/leadQueueWorker.service.js';
 import { SandboxCrmIntakeService } from '../src/modules/marketing/leadAds/sandboxCrmIntake.service.js';
 import { LiveMetaLeadAdsProvider } from '../src/modules/marketing/leadAds/liveMetaLeadAds.provider.js';
+import { resolveOrCreateRecoveryBinding } from '../src/modules/marketing/leadAds/recoveryBinding.helper.js';
 
 const ALLOWED_PAGE_ID = '1353508414520413';
 const ALLOWED_FORM_ID = '1097543083291122';
 const DEFAULT_PROJECT_ID = 101;
+const DEFAULT_ORG_ID = 1;
 const ALLOWED_SANDBOX_REF = 'sxhbruwgjaeoritzpmkh';
 const DEFAULT_SANDBOX_URI = `postgresql://postgres.${ALLOWED_SANDBOX_REF}@aws-1-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require`;
 
@@ -95,6 +97,7 @@ async function main() {
   const pageId = getArg('page-id', ALLOWED_PAGE_ID);
   const formId = getArg('form-id', ALLOWED_FORM_ID);
   const projectId = Number(getArg('project-id', String(DEFAULT_PROJECT_ID)));
+  const organizationId = Number(getArg('org-id', String(DEFAULT_ORG_ID)));
   const expiresAt = getArg('expires-at', '');
   const execute = hasFlag('execute');
   const confirmed = hasFlag('confirm-sandbox-only');
@@ -182,30 +185,27 @@ async function main() {
     const intake = new SandboxCrmIntakeService({ pgClient });
     const provider = new LiveMetaLeadAdsProvider({ config: cfg, pageAccessToken: metaToken });
 
-    await queueRepo.upsertChannelBinding({
+    // Safe, idempotent, fail-closed binding resolution (reuses exact matching active binding)
+    const bindingResolution = await resolveOrCreateRecoveryBinding({
+      queueRepo,
+      organizationId,
       projectId,
+      channelType: 'META_LEAD_ADS',
       metaPageId: pageId,
       metaAdAccountId: 'act_1487124836940471',
       metaFormId: formId,
       slaFirstContactMinutes: 15,
     });
-    const bindingRes = await queueRepo.resolveActiveBinding({
-      channelType: 'META_LEAD_ADS',
-      metaPageId: pageId,
-      metaFormId: formId,
-    });
-    if (bindingRes.status !== 'MATCHED') {
-      throw new Error(`Channel binding not matched: ${bindingRes.status}`);
-    }
+    const activeBinding = bindingResolution.binding;
 
     // 2. First enqueue + normal worker processing
     const enq1 = await queueRepo.enqueueEvent({
-      bindingId: bindingRes.binding.id,
-      projectId: Number(bindingRes.binding.project_id),
+      bindingId: activeBinding.id,
+      projectId: Number(activeBinding.project_id),
       externalSource: 'META_LEAD_ADS',
       externalLeadId: leadId,
       metaPageId: pageId,
-      metaAdAccountId: bindingRes.binding.meta_ad_account_id,
+      metaAdAccountId: activeBinding.meta_ad_account_id,
       metaFormId: formId,
       status: 'RECEIVED',
       maxAttempts: 3,
@@ -231,12 +231,12 @@ async function main() {
 
     // 3. Repeat enqueue of the SAME Lead ID -> deduplication proof
     const enq2 = await queueRepo.enqueueEvent({
-      bindingId: bindingRes.binding.id,
-      projectId: Number(bindingRes.binding.project_id),
+      bindingId: activeBinding.id,
+      projectId: Number(activeBinding.project_id),
       externalSource: 'META_LEAD_ADS',
       externalLeadId: leadId,
       metaPageId: pageId,
-      metaAdAccountId: bindingRes.binding.meta_ad_account_id,
+      metaAdAccountId: activeBinding.meta_ad_account_id,
       metaFormId: formId,
       status: 'RECEIVED',
       maxAttempts: 3,
@@ -273,6 +273,14 @@ async function main() {
       executedAtUtc: new Date().toISOString(),
       sandboxRef: ALLOWED_SANDBOX_REF,
       leadId,
+      bindingResolution: {
+        action: bindingResolution.action,
+        bindingId: activeBinding.id,
+        organizationId: Number(activeBinding.organization_id),
+        projectId: Number(activeBinding.project_id),
+        metaPageId: activeBinding.meta_page_id,
+        metaFormId: activeBinding.meta_form_id,
+      },
       preCheckSql: {
         queueRowsForLead: preQueue.rows[0]?.cnt ?? null,
         sandboxLeadsForLead: preLead.rows[0]?.cnt ?? null,
