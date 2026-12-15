@@ -180,6 +180,7 @@ describe('M04.2A — Live Meta Lead Ads Read-Only Adapter, Normalizer & Recovery
       MARKETING_LEAD_ADS_ENABLED: 'true',
       MARKETING_LEAD_ADS_PROVIDER: 'live',
       MARKETING_LEAD_ADS_RECOVERY_ENABLED: 'true',
+      MARKETING_LEAD_ADS_LIVE_EXPIRES_AT: '2099-01-01T00:00:00Z',
     });
     const provider = new LiveMetaLeadAdsProvider({
       config: liveConfig,
@@ -308,6 +309,7 @@ describe('M04.2A — Live Meta Lead Ads Read-Only Adapter, Normalizer & Recovery
       MARKETING_LEAD_ADS_ENABLED: 'true',
       MARKETING_LEAD_ADS_PROVIDER: 'live',
       MARKETING_LEAD_ADS_RECOVERY_ENABLED: 'true',
+      MARKETING_LEAD_ADS_LIVE_EXPIRES_AT: '2099-01-01T00:00:00Z',
     });
     const provider = new LiveMetaLeadAdsProvider({
       config: liveConfig,

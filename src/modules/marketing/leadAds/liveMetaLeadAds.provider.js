@@ -2,6 +2,7 @@ import { LeadAdsProvider } from './leadAdsProvider.interface.js';
 import { MarketingApiError } from '../errors/marketingErrors.js';
 import {
   assertLiveLeadAdsAllowed,
+  assertLiveWindowActive,
   resolveLeadAdsConfig,
   scrubSecretsAndPii,
 } from './leadAds.config.js';
@@ -278,6 +279,7 @@ export class LiveMetaLeadAdsProvider extends LeadAdsProvider {
    * GET /{leadgen_id} — never invents missing platform, campaign, or organic flags (§5).
    */
   async getLeadById({ leadgenId, pageId = null }) {
+    assertLiveWindowActive(this._config);
     const fields = 'id,created_time,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,is_organic,platform,field_data';
     const path = `${encodeURIComponent(leadgenId)}?fields=${encodeURIComponent(fields)}`;
     let data;

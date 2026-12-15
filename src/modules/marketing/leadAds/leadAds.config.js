@@ -20,7 +20,7 @@ export function resolveLeadAdsConfig(env = process.env) {
   const maxAttempts = Math.max(1, Math.min(20, Number(env.MARKETING_LEAD_ADS_MAX_ATTEMPTS || 5)));
   const leaseSeconds = Math.max(10, Math.min(600, Number(env.MARKETING_LEAD_ADS_LEASE_SECONDS || 60)));
   const maxBodyBytes = Math.max(1024, Math.min(1024 * 1024, Number(env.MARKETING_LEAD_ADS_MAX_BODY_BYTES || 262144)));
-  const liveWindowMinutes = Math.max(1, Math.min(30, Number(env.MARKETING_LEAD_ADS_LIVE_WINDOW_MINUTES || 30)));
+  const liveExpiresAtRaw = String(env.MARKETING_LEAD_ADS_LIVE_EXPIRES_AT || '').trim();
 
   const sandboxDatabaseUrl = String(env.MARKETING_SANDBOX_DATABASE_URL || '').trim();
   const storageModeRaw = String(env.MARKETING_LEAD_ADS_STORAGE_MODE || '').trim().toLowerCase();
@@ -54,10 +54,97 @@ export function resolveLeadAdsConfig(env = process.env) {
     maxAttempts,
     leaseSeconds,
     maxBodyBytes,
-    liveWindowMinutes,
+    liveExpiresAtRaw,
     allowedPageIds,
     allowedFormIds,
   });
+}
+
+const ISO_UTC_REGEX = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/**
+ * Evaluates absolute UTC MARKETING_LEAD_ADS_LIVE_EXPIRES_AT (M04.4C-C4.2).
+ * NEVER extends deadline on restart, cold start, or /health requests.
+ * Fail-closed when missing, invalid, or expired in live mode.
+ */
+export function evaluateLiveWindow(config, nowMs = Date.now()) {
+  const isLiveMode = Boolean(config?.enabled && config?.provider === 'live');
+  if (!isLiveMode) {
+    return Object.freeze({
+      applicable: false,
+      status: 'NOT_APPLICABLE',
+      allowed: true,
+      expiresAtIso: null,
+      expiresAtMs: null,
+      expired: false,
+    });
+  }
+  const raw = String(config?.liveExpiresAtRaw || '').trim();
+  if (!raw) {
+    return Object.freeze({
+      applicable: true,
+      status: 'MISSING',
+      allowed: false,
+      expiresAtIso: null,
+      expiresAtMs: null,
+      expired: true,
+    });
+  }
+  if (!ISO_UTC_REGEX.test(raw)) {
+    return Object.freeze({
+      applicable: true,
+      status: 'INVALID',
+      allowed: false,
+      expiresAtIso: null,
+      expiresAtMs: null,
+      expired: true,
+    });
+  }
+  const parsedMs = Date.parse(raw);
+  if (!Number.isFinite(parsedMs)) {
+    return Object.freeze({
+      applicable: true,
+      status: 'INVALID',
+      allowed: false,
+      expiresAtIso: null,
+      expiresAtMs: null,
+      expired: true,
+    });
+  }
+  const expiresAtIso = new Date(parsedMs).toISOString();
+  const expired = nowMs >= parsedMs;
+  return Object.freeze({
+    applicable: true,
+    status: expired ? 'EXPIRED' : 'ACTIVE',
+    allowed: !expired,
+    expiresAtIso,
+    expiresAtMs: parsedMs,
+    expired,
+  });
+}
+
+/**
+ * Fail-closed guard for Live Lead Ads execution window (blocks missing, invalid, or expired UTC deadline).
+ */
+export function assertLiveWindowActive(config, nowMs = Date.now()) {
+  const state = evaluateLiveWindow(config, nowMs);
+  if (!state.applicable || state.allowed) return state;
+  if (state.status === 'MISSING') {
+    throw new MarketingApiError(
+      'Не задан абсолютный срок Live-режима (MARKETING_LEAD_ADS_LIVE_EXPIRES_AT обязателен для live-обработки).',
+      { code: 'MARKETING_LEAD_ADS_LIVE_EXPIRES_AT_MISSING', statusCode: 503, retryable: false },
+    );
+  }
+  if (state.status === 'INVALID') {
+    throw new MarketingApiError(
+      'Некорректный формат MARKETING_LEAD_ADS_LIVE_EXPIRES_AT (требуется абсолютная дата UTC в ISO 8601, например 2026-12-15T12:00:00Z).',
+      { code: 'MARKETING_LEAD_ADS_LIVE_EXPIRES_AT_INVALID', statusCode: 503, retryable: false },
+    );
+  }
+  throw new MarketingApiError(
+    `Абсолютный срок Live-режима истёк (${state.expiresAtIso}). Live Worker остановлен.`,
+    { code: 'MARKETING_LEAD_ADS_LIVE_WINDOW_EXPIRED', statusCode: 503, retryable: false },
+  );
 }
 
 /**

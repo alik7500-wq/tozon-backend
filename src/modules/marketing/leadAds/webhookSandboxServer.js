@@ -2,7 +2,7 @@ import express from 'express';
 import helmet from 'helmet';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveLeadAdsConfig } from './leadAds.config.js';
+import { evaluateLiveWindow, resolveLeadAdsConfig } from './leadAds.config.js';
 import { InMemoryLeadQueueRepository } from './inMemoryLeadQueue.repository.js';
 import { LeadQueueRepository } from './leadQueue.repository.js';
 import { createPostgresSandboxClient, classifySandboxDbError } from './postgresSandboxClient.js';
@@ -94,10 +94,10 @@ export async function createLeadAdsWebhookSandboxApp({
     ? new SandboxCrmIntakeService({ pgClient: activePgClient })
     : null;
 
-  const isLiveWorkerArmed = Boolean(cfg.workerEnabled && cfg.provider === 'live' && cfg.enabled);
-  const liveWindowExpiresAtMs = isLiveWorkerArmed
-    ? Date.now() + cfg.liveWindowMinutes * 60_000
-    : null;
+  const bootLiveWindow = evaluateLiveWindow(cfg);
+  const isLiveWorkerArmed = Boolean(
+    cfg.workerEnabled && cfg.provider === 'live' && cfg.enabled && bootLiveWindow.allowed,
+  );
 
   const workerService = new LeadQueueWorkerService({
     queueRepo,
@@ -105,7 +105,6 @@ export async function createLeadAdsWebhookSandboxApp({
     config: cfg,
     workerId: 'sandbox-webhook-worker',
     crmIntakeAdapter: sandboxIntakeService || createDryRunCrmIntakeAdapter(),
-    liveWindowExpiresAtMs,
   });
 
   const recoveryService = new LeadRecoverySyncService({
@@ -156,6 +155,10 @@ export async function createLeadAdsWebhookSandboxApp({
         });
       }
     }
+    const currentLiveWindow = evaluateLiveWindow(cfg);
+    const workerActive = Boolean(
+      cfg.workerEnabled && (!currentLiveWindow.applicable || currentLiveWindow.allowed),
+    );
     const statusCode = dbReachable ? 200 : 503;
     res.status(statusCode).json({
       ok: dbReachable,
@@ -164,10 +167,10 @@ export async function createLeadAdsWebhookSandboxApp({
       isMock: activeProvider.isMock(),
       webhookEnabled: cfg.webhookEnabled,
       workerEnabled: cfg.workerEnabled,
-      workerActive: Boolean(cfg.workerEnabled && (!liveWindowExpiresAtMs || Date.now() < liveWindowExpiresAtMs)),
-      liveWindowMinutes: cfg.liveWindowMinutes,
-      liveWindowExpiresAt: liveWindowExpiresAtMs ? new Date(liveWindowExpiresAtMs).toISOString() : null,
-      liveWindowExpired: liveWindowExpiresAtMs ? Date.now() >= liveWindowExpiresAtMs : false,
+      workerActive,
+      liveWindowStatus: currentLiveWindow.status,
+      liveWindowExpiresAt: currentLiveWindow.expiresAtIso,
+      liveWindowExpired: currentLiveWindow.expired,
       sandboxCrmIntakeEnabled: Boolean(sandboxIntakeService),
       hasPageToken: Boolean(process.env.META_LEAD_ADS_PAGE_TOKEN),
       allowedPageIds: cfg.allowedPageIds,
@@ -193,26 +196,36 @@ export async function createLeadAdsWebhookSandboxApp({
     logger: logger || undefined,
   }));
 
-  // Guaranteed server-side background worker loop with 30-minute auto-stop (even if agent session drops)
+  // Guaranteed server-side background worker loop bound strictly to absolute UTC MARKETING_LEAD_ADS_LIVE_EXPIRES_AT
+  // NEVER extends deadline on restart, cold start, or /health requests.
   let workerPollTimer = null;
   let workerLoopInFlight = false;
-  if (isLiveWorkerArmed && activePgClient) {
+  if (cfg.workerEnabled && cfg.provider === 'live' && cfg.enabled && !bootLiveWindow.allowed) {
+    logFn({
+      ts: new Date().toISOString(),
+      event: 'LIVE_WORKER_BLOCKED_ON_BOOT',
+      live_window_status: bootLiveWindow.status,
+      live_window_expires_at: bootLiveWindow.expiresAtIso,
+    });
+  } else if (isLiveWorkerArmed && activePgClient) {
     logFn({
       ts: new Date().toISOString(),
       event: 'LIVE_WORKER_ARMED',
-      live_window_minutes: cfg.liveWindowMinutes,
-      live_window_expires_at: new Date(liveWindowExpiresAtMs).toISOString(),
+      live_window_status: bootLiveWindow.status,
+      live_window_expires_at: bootLiveWindow.expiresAtIso,
       allowed_page_ids: cfg.allowedPageIds,
       allowed_form_ids: cfg.allowedFormIds,
     });
     workerPollTimer = setInterval(async () => {
-      if (Date.now() >= liveWindowExpiresAtMs) {
+      const win = evaluateLiveWindow(cfg);
+      if (!win.allowed) {
         clearInterval(workerPollTimer);
         workerPollTimer = null;
         logFn({
           ts: new Date().toISOString(),
           event: 'LIVE_WORKER_AUTO_STOPPED_WINDOW_EXPIRED',
-          live_window_expires_at: new Date(liveWindowExpiresAtMs).toISOString(),
+          live_window_status: win.status,
+          live_window_expires_at: win.expiresAtIso,
         });
         return;
       }

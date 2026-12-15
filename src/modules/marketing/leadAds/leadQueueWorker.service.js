@@ -1,6 +1,7 @@
 import { MarketingApiError } from '../errors/marketingErrors.js';
 import {
   assertLiveLeadAdsAllowed,
+  assertLiveWindowActive,
   resolveLeadAdsConfig,
 } from './leadAds.config.js';
 import { normalizeMetaLead } from './leadNormalizer.service.js';
@@ -23,7 +24,6 @@ export class LeadQueueWorkerService {
     workerId = 'lead-worker-1',
     crmIntakeAdapter = null,
     formMappingRegistry = null,
-    liveWindowExpiresAtMs = null,
   } = {}) {
     if (!queueRepo) throw new Error('LeadQueueWorkerService requires queueRepo');
     if (!provider) throw new Error('LeadQueueWorkerService requires provider');
@@ -33,7 +33,6 @@ export class LeadQueueWorkerService {
     this._workerId = workerId;
     this._crmIntakeAdapter = crmIntakeAdapter;
     this._formMappingRegistry = formMappingRegistry || new FormMappingRegistry();
-    this._liveWindowExpiresAtMs = typeof liveWindowExpiresAtMs === 'number' ? liveWindowExpiresAtMs : null;
   }
 
   _assertExecutionAllowed() {
@@ -44,15 +43,9 @@ export class LeadQueueWorkerService {
         retryable: false,
       });
     }
-    if (this._liveWindowExpiresAtMs !== null && Date.now() >= this._liveWindowExpiresAtMs) {
-      throw new MarketingApiError('Окно контролируемого Live-тестирования истекло (серверная автоостановка Live Worker)', {
-        code: 'MARKETING_LEAD_ADS_LIVE_WINDOW_EXPIRED',
-        statusCode: 503,
-        retryable: false,
-      });
-    }
     if (!this._provider.isMock()) {
       assertLiveLeadAdsAllowed(this._config);
+      assertLiveWindowActive(this._config);
     }
   }
 

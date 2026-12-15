@@ -230,6 +230,7 @@ describe('M04.4C — C1 Preflight, Permission Policy & Controlled Live E2E / Rec
       MARKETING_LEAD_ADS_WEBHOOK_ENABLED: 'true',
       MARKETING_LEAD_ADS_WORKER_ENABLED: 'true',
       MARKETING_LEAD_ADS_RECOVERY_ENABLED: 'true',
+      MARKETING_LEAD_ADS_LIVE_EXPIRES_AT: '2099-01-01T00:00:00Z',
       META_LEAD_ADS_APP_SECRET: appSecret,
       META_API_VERSION: 'v27.0',
     });
@@ -406,6 +407,7 @@ describe('M04.4C — C1 Preflight, Permission Policy & Controlled Live E2E / Rec
       MARKETING_LEAD_ADS_PROVIDER: 'live',
       MARKETING_LEAD_ADS_WEBHOOK_ENABLED: 'true',
       MARKETING_LEAD_ADS_WORKER_ENABLED: 'true',
+      MARKETING_LEAD_ADS_LIVE_EXPIRES_AT: '2099-01-01T00:00:00Z',
       META_LEAD_ADS_APP_SECRET: appSecret,
       MARKETING_LEAD_ADS_ALLOWED_PAGE_IDS: '1353508414520413',
       MARKETING_LEAD_ADS_ALLOWED_FORM_IDS: '1097543083291122',
@@ -453,13 +455,18 @@ describe('M04.4C — C1 Preflight, Permission Policy & Controlled Live E2E / Rec
       brokenWebhook.receiveWebhook({ rawBody: raw, signatureHeader: computeMetaSignature256(raw, appSecret), payload })
     ).rejects.toMatchObject({ code: 'WEBHOOK_PERSISTENCE_FAILED', statusCode: 503 });
 
-    // Server-side 30-min Live Window Auto-Stop (even if agent session is lost)
+    // Absolute UTC MARKETING_LEAD_ADS_LIVE_EXPIRES_AT auto-stop (survives restart/cold start)
+    const expiredCfg = resolveLeadAdsConfig({
+      MARKETING_LEAD_ADS_ENABLED: 'true',
+      MARKETING_LEAD_ADS_PROVIDER: 'live',
+      MARKETING_LEAD_ADS_WORKER_ENABLED: 'true',
+      MARKETING_LEAD_ADS_LIVE_EXPIRES_AT: '2020-01-01T00:00:00Z',
+    });
     const expiredWorker = new LeadQueueWorkerService({
       queueRepo: repo,
       provider: dummyProvider,
-      config: cfg,
+      config: expiredCfg,
       crmIntakeAdapter: intake,
-      liveWindowExpiresAtMs: Date.now() - 1000,
     });
     await expect(expiredWorker.processNextJob()).rejects.toMatchObject({
       code: 'MARKETING_LEAD_ADS_LIVE_WINDOW_EXPIRED',
