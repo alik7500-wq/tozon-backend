@@ -37,3 +37,14 @@
 - **PGlite DB-тесты:** миграции `085`–`088` + симметричные rollback-скрипты, `UNIQUE`-ограничения, RLS + `REVOKE ALL FROM anon, authenticated`, конкурентные вставки.
 - **RBAC-тесты:** матрица всех 6 ролей, fail-closed `user_project_access`, маскирование PII, отсутствие авто-расширения прав существующих пользователей.
 - **Регрессия:** сохранение всех `287+` Backend-тестов и Frontend-тестов, `Sandbox DB Safety Guard` (`0` обращений к Production БД).
+
+---
+
+## 4. Фактический статус выполнения Roadmap (обновлено `16.12.2026`)
+
+| Этап | Фактический статус | Документ закрытия / План |
+|---|---|---|
+| **M04.1–M04.4C (Meta Lead Ads Webhook, Cloud Sandbox PostgreSQL, Legal Cloudflare Pages, Live E2E)** | **`COMPLETED` (Marketing Sandbox)** | `docs/ai-marketing/m04/M04_FINAL_ACCEPTANCE_REPORT.md` (автоматический Live E2E `4290489851190603` за 4.58 с, Rollback `PASS`, 26/26 файлов / 156/156 тестов `PASS`) |
+| **M05 (Marketing Analytics, Unit Economics: CPL, CAC, ROAS, ROI, Contract vs Recognized vs Cash)** | **`READY` (ожидает разрешения владельца)** | `docs/ai-marketing/m05/M05_IMPLEMENTATION_PLAN.md` |
+| **Production Deploy (M04–M05)** | **`BLOCKED`** | Требует закрытия предпродакшн-требований (`MKT-TD-03`, `MKT-TD-05`, боевой хостинг, миграция) и отдельного разрешения владельца |
+
