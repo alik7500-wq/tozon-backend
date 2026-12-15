@@ -53,3 +53,15 @@ node scripts/runM044cLeadRecovery.mjs --lead-id=1155146997509754 --page-id=13535
 ```
 
 *(Live Worker на Render остаётся выключенным, новые заявки в Meta не создаются, Production не затрагивается.)*
+
+---
+
+## 5. Фактическое подтверждение в облачном Sandbox (`PASS`)
+
+Подтверждено фактическим запуском владельца `2026-12-15T19:37:38.803Z` на Backend SHA `95c5478aacf1a54369274e5dac39e1b57e6c33cb` в `sxhbruwgjaeoritzpmkh`:
+- `bindingResolution`: **`REUSED_EXISTING_BINDING`** (`Organization ID = 1`, `Project ID = 101`, `Page ID = 1353508414520413`, `Form ID = 1097543083291122`).
+- `mkt_lead_ingest_queue`: `status = 'COMPLETED'`, `attempts = 1`, `last_error_code = null`.
+- `mkt_sandbox_leads`: создана запись **`ID = 12`** (`source_code = 'FACEBOOK_LEAD_ADS'`, `stage = 'NEW'`, `intake_status = 'NEEDS_REVIEW'`, `review_reason = 'MISSING_OR_INVALID_PHONE'`, `assigned_manager_id = 2`, `touchpoint_count = 1`); итог `11 → 12`.
+- Повторный прогон того же `Lead ID 1155146997509754`: `enqueued = false`, `duplicate = true`.
+- **Итог M04.4C-C4.4.1:** **`PASS`**.
+

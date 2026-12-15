@@ -8,19 +8,19 @@
 
 ---
 
-## 1. Итоговая таблица статусов (до фактического `--execute`)
+## 1. Итоговая таблица статусов (ПОСЛЕ фактического `--execute`: **M04.4C-C4.4 PASS**)
 
-| Компонент | Статус | Фактическое основание |
+| Компонент | Статус | Фактическое основание (`2026-12-15T19:37:38.803Z`, SHA `95c5478aacf1a54369274e5dac39e1b57e6c33cb`) |
 |---|---|---|
-| **META RETRIEVAL** | **`PASS`** | Подтверждено в C4.1 (`GET /1097543083291122/leads`, `/test_leads` и прямой `GET /1155146997509754` → `ok: true`, `leadgen_tos_accepted: true`, `targetAppSubscribed: true`) |
-| **WEBHOOK DELIVERY** | **`NOT_DELIVERED (INITIAL LEAD)`** | Подтверждено владельцем: в `mkt_lead_ingest_queue` **0 записей** по `1155146997509754`. Успешный Recovery **НЕ считается** доказательством автоматической доставки Webhook |
-| **QUEUE INTAKE** | **`PENDING_EXECUTE_APPROVAL`** | Подготовлен штатный `enqueueEvent` в `runM044cLeadRecovery.mjs` (dry-run `PASS`, запись ожидает отдельного разрешения владельца) |
-| **SANDBOX CRM INTAKE** | **`PENDING_EXECUTE_APPROVAL`** | В `mkt_sandbox_leads` сейчас 11 прежних записей; заявка `1155146997509754` ещё не записывалась (ожидает разрешения владельца на `--execute`) |
-| **DEDUPLICATION** | **`PASS (LOCAL) / PENDING (CLOUD)`** | Локально в PGlite для `1155146997509754` подтверждено (`1` запись, `duplicates: 1`); в облачной БД будет подтверждено повторным запуском после `--execute` |
+| **META RETRIEVAL** | **`PASS`** | Подтверждено в C4.1 и при фактическом Recovery (`GET /1155146997509754` → `ok: true`) |
+| **WEBHOOK DELIVERY** | **`NOT_DELIVERED (INITIAL LEAD)`** | Первоначальная заявка `1155146997509754` не доставлялась Webhook-ом; проверяется отдельно в **M04.4C-C4.5** |
+| **QUEUE INTAKE** | **`PASS`** | В `mkt_lead_ingest_queue` создана 1 запись по `1155146997509754`: `status='COMPLETED'`, `attempts=1`, `last_error_code=null`, `binding=REUSED_EXISTING_BINDING` (`Org=1, Project=101`) |
+| **SANDBOX CRM INTAKE** | **`PASS`** | В `mkt_sandbox_leads` создана запись **`ID=12`** (`source_code='FACEBOOK_LEAD_ADS'`, `stage='NEW'`, `intake_status='NEEDS_REVIEW'`, `review_reason='MISSING_OR_INVALID_PHONE'`, `assigned_manager_id=2`, `touchpoint_count=1`); целостность 11 прежних лидов сохранена (**`11 → 12`**) |
+| **DEDUPLICATION** | **`PASS`** | Второй прогон того же `1155146997509754`: `enqueued=false`, `duplicate=true`, количество записей осталось `12` |
 | **AUTO-STOP** | **`PASS`** | Абсолютный UTC-срок `MARKETING_LEAD_ADS_LIVE_EXPIRES_AT` реализован, протестирован (`4/4` PASS) и развёрнут на Render (`8d51176`) |
-| **ROLLBACK** | **`PASS`** | Подтверждено живым `GET /health` Render: `isMock: true`, `workerEnabled: false`, `workerActive: false`, `hasPageToken: false`, `liveWindowStatus: "NOT_APPLICABLE"` |
-| **FINAL E2E** | **`BLOCKED (PENDING RECOVERY EXECUTE & LIVE WEBHOOK RE-VERIFICATION)`** | Ожидает разрешения владельца на `--execute` Recovery; кроме того, автоматическая доставка живого `leadgen` Webhook от Meta для новой/повторной доставки остаётся отдельной проверкой |
-| **PRODUCTION READINESS** | **`BLOCKED`** | `PRODUCTION_BLOCKED` сохраняется; переход к M05 запрещён до завершения проверки M04 |
+| **ROLLBACK** | **`PASS`** | Render оставался в `MOCK` (`isMock: true`, `workerEnabled: false`, `workerActive: false`, `hasPageToken: false`, `liveWindowStatus: "NOT_APPLICABLE"`) |
+| **FINAL E2E** | **`PENDING_C4_5_LIVE_WEBHOOK`** | Контролируемый Recovery — **`PASS`**; автоматическая доставка живого Webhook от Meta перенесена в **M04.4C-C4.5** |
+| **PRODUCTION READINESS** | **`BLOCKED`** | `PRODUCTION_BLOCKED` сохраняется; переход к M05 запрещён до завершения M04.4C-C4.5 |
 
 ---
 
