@@ -87,3 +87,13 @@
 3. Удалить тестовый лид `1027405279861596` в Meta Testing Tool (с разрешения владельца), создать **1 новый синтетический лид** и нажать **Track Status** → убедиться в `HTTP 200` от Render.
 4. Зафиксировать `WEBHOOK_RECEIVED` → `WEBHOOK_SIGNATURE_VERIFIED` → `LEAD_EVENT_ENQUEUED` → `WORKER_JOB_PROCESSED` в Render Logs и создание 13-го лида в `mkt_sandbox_leads` (с сохранением всех 12 прежних записей) + дедупликацию.
 5. Немедленно откатить Render в `MOCK`, удалить `META_LEAD_ADS_PAGE_TOKEN` и `MARKETING_LEAD_ADS_LIVE_EXPIRES_AT`, подтвердить `/health`.
+
+---
+
+## 7. Обновление статуса публикации приложения (M04.4C-C4.7)
+
+Подтверждено владельцем `16.12.2026 01:44 GMT+5`:
+- **Meta App Publication (`TOZON AI Marketing`, App ID `1693612795557994`):** **`PASS`** (`App Mode: PUBLISHED / LIVE`, `Required Actions: 0`).
+- **Leads Access Manager:** CRM `TOZON AI Marketing` отображается в Leads Access Manager (в C4.7 дополнительно проверяется привязка к целевому `Page ID = 1353508414520413`).
+- Переход к финальному контролируемому Live E2E оформлен в `M04_4C_C4_7_FINAL_LIVE_E2E_REPORT.md`.
+
