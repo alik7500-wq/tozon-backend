@@ -4,6 +4,7 @@ import { createMarketingController } from './marketing.controller.js';
 import { MarketingService } from './marketing.service.js';
 import { createStrategyRouter } from './aiTargeting/strategy.router.js';
 import { AiTargetingStrategyService } from './aiTargeting/strategy.service.js';
+import { createFinancialAnalyticsRouter } from './analytics/financialAnalytics.router.js';
 
 export function createMarketingRouter({ service = null, strategyService = null, authMiddleware = protect } = {}) {
   const router = express.Router();
@@ -15,6 +16,9 @@ export function createMarketingRouter({ service = null, strategyService = null, 
 
   // M03 AI Targeting Assistant routes (CRM-internal strategies only — NEVER writes to Meta!)
   router.use('/strategies', createStrategyRouter({ service: stratSvc }));
+
+  // M05.2 Financial Analytics Read-Only API (Sandbox fixtures / project-isolated RBAC / Excel 7-sheet export)
+  router.use('/analytics', createFinancialAnalyticsRouter());
 
   // Strictly Read-Only GET endpoints in M01–M02.
   router.get('/status', controller.getStatus);
