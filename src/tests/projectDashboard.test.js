@@ -102,7 +102,7 @@ describe('paymentsPlanFact', () => {
       {
         dealId: 10, contractNumber: 'A-10', clientName: 'Клиент Десять', block: 'Блок А', unitNumber: '1',
         dueDates: ['2026-12-01', '2026-12-13'], notYetDue: false,
-        planUsd: 2000, factUsd: 1000, shortUsd: 1000, debtNowUsd: 22000,
+        planUsd: 2000, factUsd: 1000, shortUsd: 1000, debtNowUsd: 22000, salesSource: 'DIRECT',
       },
     ]);
   });
@@ -120,7 +120,7 @@ describe('paymentForecast', () => {
   });
   const u = [{ id: 1, blockName: 'А' }, { id: 2, blockName: 'А' }, { id: 3, blockName: 'Б' }];
   const d = [
-    { id: 1, unit_id: 1, status: 'SIGNED', final_price_minor: 1200000, deal_date: '2026-08-10' },
+    { id: 1, unit_id: 1, status: 'SIGNED', sales_source: 'MARKETER', final_price_minor: 1200000, deal_date: '2026-08-10' },
     { id: 2, unit_id: 2, status: 'SIGNED', final_price_minor: 1200000, deal_date: '2026-08-10' },
     { id: 3, unit_id: 3, status: 'SIGNED', final_price_minor: 1200000, deal_date: '2026-12-01' },
   ];
@@ -131,7 +131,8 @@ describe('paymentForecast', () => {
   const c = Object.fromEntries(f.clients.map((x) => [x.dealId, x]));
 
   it('sorts customers by how they paid', () => {
-    expect(c[1]).toMatchObject({ segment: 'onTime', paidPercent: 100, intervalMonths: 1, forecastPercent: 100 });
+    expect(c[1]).toMatchObject({ segment: 'onTime', paidPercent: 100, intervalMonths: 1, forecastPercent: 100, salesSource: 'MARKETER' });
+    expect(c[2].salesSource).toBeNull();
     expect(c[2]).toMatchObject({ segment: 'nonPaying', paidPercent: 0, forecastPercent: 0 });
     expect(c[3]).toMatchObject({ segment: 'new', paidPercent: null, forecastPercent: 50 });
   });
@@ -150,10 +151,10 @@ describe('projectDashboardWorkbook', () => {
     const data = {
       project: { name: 'ЖК TOZON PLAZA' }, asOf: '2026-12-15',
       paymentsPlanFact: [{ month: '2026-11', planUsd: 2000, factUsd: 1200, deviationUsd: -800, shortfallCount: 1, shortfallUsd: 800,
-        shortfall: [{ dealId: 7, contractNumber: '0103', clientName: '=HYPERLINK("x")', block: 'Блок А', unitNumber: '38', dueDates: ['2026-11-26'], planUsd: 2000, factUsd: 1200, shortUsd: 800, debtNowUsd: 0 }] }],
+        shortfall: [{ dealId: 7, contractNumber: '0103', clientName: '=HYPERLINK("x")', block: 'Блок А', unitNumber: '38', dueDates: ['2026-11-26'], planUsd: 2000, factUsd: 1200, shortUsd: 800, debtNowUsd: 0, salesSource: 'MARKETER' }] }],
       paymentForecast: { portfolioPaidPercent: 50, totals: { debtNowUsd: 0 }, months: [{ month: '2027-01', scheduleUsd: 3000, forecastUsd: 1500 }],
         segments: [{ key: 'onTime', label: 'Платят вовремя', count: 1, paidPercent: 100, debtNowUsd: 0, scheduleUsd: 3000, forecastUsd: 1500 }],
-        clients: [{ dealId: 7, segment: 'onTime', clientName: 'Иван', paidPercent: 100, intervalMonths: 1, scheduleUsd: 3000, forecastUsd: 1500, forecastPercent: 50 }] },
+        clients: [{ dealId: 7, segment: 'onTime', clientName: 'Иван', paidPercent: 100, intervalMonths: 1, scheduleUsd: 3000, forecastUsd: 1500, forecastPercent: 50, salesSource: 'DIRECT' }] },
     };
     const wb = new ExcelJS.Workbook();
     await wb.xlsx.load(await projectDashboardWorkbook(data));
@@ -163,6 +164,11 @@ describe('projectDashboardWorkbook', () => {
     expect(pf.getCell('A6').value).toBe('Итого');
     const sf = wb.getWorksheet('Не оплатили по плану');
     expect(sf.getCell('B5').value).toBe('\'=HYPERLINK("x")');
+    expect(sf.getRow(4).values.at(-1)).toBe('Канал продаж');
+    expect(sf.getRow(5).values.at(-1)).toBe('Через маркетолога');
+    const fc = wb.getWorksheet('Прогноз по клиентам');
+    expect(fc.getRow(4).values.at(-1)).toBe('Канал продаж');
+    expect(fc.getRow(5).values.at(-1)).toBe('Напрямую');
     expect(sf.pageSetup.orientation).toBe('landscape');
     expect(sf.pageSetup.fitToWidth).toBe(1);
     expect(wb.getWorksheet('Прогноз').getRow(5).values.slice(1, 5)).toEqual(['Январь 2027', 3000, 1500, 0.5]);

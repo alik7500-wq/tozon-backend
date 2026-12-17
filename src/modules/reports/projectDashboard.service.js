@@ -140,6 +140,7 @@ export function buildPaymentsPlanFact({ signed, unitById, payments, schedules, t
         factUsd: round2(c.fact),
         shortUsd: round2(short),
         debtNowUsd: round2(debtNow(d.id)),
+        salesSource: d.sales_source || null,
       });
     }
     months.set(c.month, m);
@@ -315,6 +316,7 @@ export function buildPaymentForecast({ signed, unitById, payments, schedules, to
       clientName: st.d.leads?.full_name || null,
       block: u?.blockName || null,
       unitNumber: u?.unit_number ?? null,
+      salesSource: st.d.sales_source || null,
       segment: st.segment,
       paidPercent: st.ratio == null ? null : Math.round(st.ratio * 100),
       intervalMonths: st.ratio == null ? null : N,

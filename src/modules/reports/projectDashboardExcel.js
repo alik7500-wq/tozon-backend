@@ -13,6 +13,8 @@ const monthName = (m) => (m ? `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0,
 const dateRu = (iso) => (iso ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}` : '');
 const num = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const share = (a, b) => (b > 0 ? a / b : null);
+const SRC = { DIRECT: 'Напрямую', MARKETER: 'Через маркетолога', UNSPECIFIED: 'Не указан' };
+const srcText = (r) => SRC[r.salesSource || 'UNSPECIFIED'] || r.salesSource || '';
 const unitText = (r) => [r.block, r.unitNumber != null ? `кв. ${r.unitNumber}` : null].filter(Boolean).join(', ');
 
 function addTable(ws, startRow, columns, rows, { total, note } = {}) {
@@ -128,6 +130,7 @@ export async function projectDashboardWorkbook(data) {
       { title: 'Сумма договора', key: 'p', width: 14, fmt: 'usd', value: (c) => c.priceUsd },
       { title: 'Цена за м²', width: 11, fmt: 'usd', value: (c) => c.pricePerM2Usd },
       { title: 'Оплата', width: 15, value: (c) => PAY[c.paymentType] || '' },
+      { title: 'Канал продаж', width: 17, value: srcText },
     ];
     const wsC = newSheet(wb, 'Договоры', 'Договоры по месяцам', `${head}. Продажи и договоры с жителями снесённого старого дома (компенсация).`, ctCols, { landscape: true });
     addTable(wsC, 4, ctCols, list, { total: { p: list.reduce((a, c) => a + (c.priceUsd || 0), 0) } });
@@ -138,7 +141,6 @@ export async function projectDashboardWorkbook(data) {
   const buyers = data?.buyers || [];
   if (buyers.length) {
     const PAY = { INSTALLMENT: 'Рассрочка', FULL: 'Полная оплата', PARTIAL_BARTER: 'Частично бартер', BARTER: 'Бартер', UNSPECIFIED: 'Не указан' };
-    const SRC = { DIRECT: 'Напрямую', MARKETER: 'Через маркетолога', UNSPECIFIED: 'Не указан' };
     const group = (f, labels) => {
       const m = new Map();
       for (const b of buyers) {
@@ -165,12 +167,12 @@ export async function projectDashboardWorkbook(data) {
     const bySrc = group((b) => b.salesSource, SRC);
     const wsH = newSheet(wb, 'Как покупают', 'Как покупают', `${head}. Подписанные договоры и брони. Список людей за каждым числом на листе «Покупатели».`, gCols('Оплата'));
     let r = addTable(wsH, 4, gCols('Оплата'), byPay, { total: tot(byPay) });
-    addTable(wsH, r + 2, gCols('Канал продажи'), bySrc, { total: tot(bySrc) });
+    addTable(wsH, r + 2, gCols('Канал продаж'), bySrc, { total: tot(bySrc) });
 
     const STATUS = { SIGNED: 'Договор', RESERVED: 'Бронь' };
     const bCols = [
       { title: 'Оплата', width: 15, value: (b) => PAY[b.paymentType || 'UNSPECIFIED'] || b.paymentType },
-      { title: 'Канал продажи', width: 15, value: (b) => SRC[b.salesSource || 'UNSPECIFIED'] || b.salesSource },
+      { title: 'Канал продаж', width: 15, value: (b) => SRC[b.salesSource || 'UNSPECIFIED'] || b.salesSource },
       { title: 'Клиент', width: 32, value: (b) => b.clientName || '' },
       { title: 'Тип', width: 10, value: (b) => (b.isCompensation ? 'Жители' : 'Продажа') },
       { title: 'Статус', width: 9, value: (b) => STATUS[b.status] || b.status || '' },
@@ -184,7 +186,7 @@ export async function projectDashboardWorkbook(data) {
     const list = [...buyers].sort((a, b) => order(a.paymentType, PAY) - order(b.paymentType, PAY)
       || order(a.salesSource, SRC) - order(b.salesSource, SRC)
       || String(a.dealDate || '').localeCompare(String(b.dealDate || '')));
-    const wsB = newSheet(wb, 'Покупатели', 'Покупатели: оплата и канал продажи', `${head}. Подписанные договоры и брони. Отфильтруйте по столбцу «Оплата» или «Канал продажи», чтобы увидеть, кто стоит за каждым числом.`, bCols, { landscape: true });
+    const wsB = newSheet(wb, 'Покупатели', 'Покупатели: оплата и канал продаж', `${head}. Подписанные договоры и брони. Отфильтруйте по столбцу «Оплата» или «Канал продаж», чтобы увидеть, кто стоит за каждым числом.`, bCols, { landscape: true });
     addTable(wsB, 4, bCols, list, { total: { p: list.reduce((a, b) => a + (b.priceUsd || 0), 0) } });
     wsB.autoFilter = { from: { row: 4, column: 1 }, to: { row: 4 + list.length, column: bCols.length } };
   }
@@ -216,6 +218,7 @@ export async function projectDashboardWorkbook(data) {
     { title: 'Оплачено', key: 'fact', width: 13, fmt: 'usd', value: (r) => r.factUsd },
     { title: 'Недоплата', key: 'short', width: 13, fmt: 'usd', value: (r) => r.shortUsd, red: () => true },
     { title: 'Долг сегодня', width: 13, fmt: 'usd', value: (r) => r.debtNowUsd, red: (r) => r.debtNowUsd > 0.5 },
+    { title: 'Канал продаж', width: 17, value: srcText },
   ];
   const ws2 = newSheet(wb, 'Не оплатили по плану', 'Клиенты, которые не оплатили по плану', `${head}. Оплачено: деньги, полученные в том же месяце. Долг сегодня: всё, что должно было поступить до ${asOf}, минус всё оплаченное.`, sfCols, { landscape: true });
   addTable(ws2, 4, sfCols, sf, { total: { plan: sf.reduce((a, r) => a + (r.planUsd || 0), 0), fact: sf.reduce((a, r) => a + (r.factUsd || 0), 0), short: sf.reduce((a, r) => a + (r.shortUsd || 0), 0) } });
@@ -273,6 +276,7 @@ export async function projectDashboardWorkbook(data) {
       { title: 'По графику, 12 мес.', key: 's', width: 14, fmt: 'usd', value: (c) => c.scheduleUsd },
       { title: 'Прогноз', key: 'f', width: 13, fmt: 'usd', value: (c) => c.forecastUsd },
       { title: 'Прогноз, доля', width: 10, fmt: 'pct', value: (c) => (c.forecastPercent == null ? null : c.forecastPercent / 100) },
+      { title: 'Канал продаж', width: 17, value: srcText },
     ];
     const csum = (k) => clients.reduce((a, c) => a + (c[k] || 0), 0);
     const ws4 = newSheet(wb, 'Прогноз по клиентам', 'Прогноз поступлений по каждому клиенту', `${head}. Оплатили: доля наступивших платежей рассрочки, которую клиент уже внёс. Как часто: обычный промежуток между месяцами с оплатой. Опоздание: на сколько дней в среднем позже срока.`, clCols, { landscape: true });
