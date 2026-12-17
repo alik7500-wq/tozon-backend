@@ -3,7 +3,7 @@ ALTER TABLE public.projects ADD COLUMN name text, ADD COLUMN developer_name text
 INSERT INTO public.projects(id,amount,name,currency) VALUES (7,0,'Fixture A','USD'),(8,0,'Fixture B','USD');
 ALTER TABLE public.buildings ADD COLUMN project_id integer REFERENCES public.projects(id), ADD COLUMN sort_order integer;
 INSERT INTO public.buildings(id,name,project_id,sort_order) VALUES (70,'Building A',7,1),(80,'Building B',8,1);
-ALTER TABLE public.sections ADD COLUMN building_id integer REFERENCES public.buildings(id), ADD COLUMN name text;
+ALTER TABLE public.sections ADD COLUMN building_id integer REFERENCES public.buildings(id), ADD COLUMN name text, ADD COLUMN code text;
 INSERT INTO public.sections(id,building_id,name) VALUES (70,70,'A'),(80,80,'B');
 ALTER TABLE public.floors ADD COLUMN section_id integer REFERENCES public.sections(id), ADD COLUMN floor_number integer, ADD COLUMN name text;
 INSERT INTO public.floors(id,section_id,floor_number,name) VALUES (70,70,1,'A'),(80,80,1,'B');
