@@ -1,57 +1,45 @@
-# M05.3.4 — Cloud Acceptance & Final Closure Report
+# M05.3.5 — Cloud Acceptance & Final Closure Report (`M05.3: COMPLETED`)
 
-**Дата обновления:** `17.12.2026` (Asia/Dushanbe)  
+**Дата закрытия:** `17.12.2026` (Asia/Dushanbe)  
 **Ветка:** `feat/ai-marketing` (Marketing Sandbox)  
 **Целевой облачный проект:** `tozon-marketing-sandbox` (`sxhbruwgjaeoritzpmkh`)  
-**Render Sandbox:** `tozon-marketing-webhook-sandbox` (Live, SHA `8131c70a15c99d9ac318e45284620ad6b621ec29`, `isMock=true`, `workerEnabled=false`, `dbReachable=true`, `dbPort=6543`)  
+**Render Sandbox:** `tozon-marketing-webhook-sandbox` (Live, `isMock=true`, `workerEnabled=false`, `dbReachable=true`, `dbPort=6543`)  
 **Production CRM (`yeslzrrcwgcqfxhgbrqk`):** **НЕ ЗАТРАГИВАЛСЯ (`BLOCKED`)**
 
 ---
 
-## 1. Подтверждённые облачные доказательства
+## 1. Обязательные итоговые статусы M05.3.5 (11 статусов)
 
-1. **Миграция `091` (`17.12.2026`):** применена владельцем в единой транзакции `BEGIN / COMMIT` в `sxhbruwgjaeoritzpmkh` (`Success. No rows returned`). Повторно не запускалась.
-2. **`CLIENT ACCESS SECURITY: PASS`:** права клиентских ролей `6/6 PASS`, наследование ролей `2/2 PASS`, `RLS = enabled` и `FORCE RLS = enabled` на всех 3 таблицах, `PUBLIC` (`grantee = 0`), `anon` и `authenticated` права на таблицы и последовательности отсутствуют.
-3. **`SCHEMA PARITY: PASS`:** `29/29` столбцов, `14/14` ограничений (`PK`, `UNIQUE`, `UNIQUE NULLS NOT DISTINCT`, `CHECK`), `8/8` индексов, привязка последовательностей `3/3 PASS`.
-4. **`DATA PRESERVATION: PASS`:** `mkt_lead_ingest_queue` = `15` записей (`d1d4552d77a4c363988f38dd83575653`), `mkt_sandbox_leads` = `13` записей (`299fbecefce0cc4ec89ec2d37a0a449b`) — контрольные суммы до и после миграции идентичны.
-5. **`SERVER ACCESS: PASS`:** подтверждено фактическими Render Application Logs от `17.12.2026` (`12:49` и `13:28`):
-   - `SANDBOX_DB_CONNECTED` — `PASS`;
-   - `SANDBOX_M05_3_SERVER_ACCESS_CHECK` — `PASS`;
-   - `current_user = postgres`, `session_user = postgres`;
-   - все 3 таблицы (`mkt_fx_rate_snapshots`, `mkt_financial_source_overrides`, `mkt_analytics_test_exclusions`) доступны для чтения, `row_count = 0`, `error_code = null`.
-
----
-
-## 2. Обязательное требование безопасности перед Production (`MKT-TD-06`)
-
-> [!IMPORTANT]
-> В Marketing Sandbox сервер Render подключается под ролью `postgres` (владелец таблиц). **Перед выходом в Production** обязательно создать отдельную серверную роль PostgreSQL с минимальными привилегиями (например, `tozon_marketing_app`):
-> - `NOINHERIT`, `NOSUPERUSER`, `NOBYPASSRLS` (либо строго скоупированные RLS-политики на `mkt_*`);
-> - только `SELECT, INSERT, UPDATE` на таблицы `mkt_*` и `USAGE` на последовательности `mkt_*_id_seq`;
-> - строго **read-only `SELECT`** на разрешённые таблицы/виды финансовой аналитики CRM без доступа к ПДн и без `DDL`/`DROP`/`TRUNCATE`.
+| Контрольный пункт | Статус | Подтверждённые доказательства |
+|---|---|---|
+| **BACKUP** | **`PASS`** | Локальный логический дамп PG 17.12 создан вне Git: `D:\TOZON_BACKUPS\MARKETING_SANDBOX\tozon_marketing_sandbox_sxhbruwgjaeoritzpmkh_20261217_094216Z.sql` (`86 091` байт) |
+| **SHA256 INTEGRITY** | **`PASS`** | Независимый пересчёт SHA256 и сверка с `.sha256` sidecar: `5c6a3db999184d57bea702cbe11a156a691737b44f955098b23025da7c66064f` (100% совпадение) |
+| **RESTORE VALIDATION** | **`PASS`** | Восстановление в изолированной локальной базе PGlite: **13/13** таблиц `mkt_*`, **13/13** `RLS + FORCE RLS = true`, 0 ошибок |
+| **DATA PRESERVATION** | **`PASS`** | Побитовое совпадение канонических full-row контрольных сумм (`UTC md5(COALESCE(string_agg(md5(to_jsonb(t)::text), ',' ORDER BY id), ''))`): `mkt_lead_ingest_queue` (`15` строк, `d1d4552d77a4c363988f38dd83575653`) и `mkt_sandbox_leads` (`13` строк, `299fbecefce0cc4ec89ec2d37a0a449b`) |
+| **CLOUD SECURITY** | **`PASS`** | RLS + FORCE RLS на всех таблицах; права клиентских ролей `6/6 PASS`; наследование ролей `2/2 PASS`; ACL `PUBLIC` (`grantee = 0`), `anon`, `authenticated` на таблицы и последовательности отсутствуют |
+| **SCHEMA PARITY** | **`PASS`** | `29/29` столбцов, `14/14` ограничений, `8/8` индексов, привязка последовательностей `3/3 PASS` |
+| **SERVER ACCESS** | **`PASS`** | Render Application Logs (`17.12.2026` `12:49` и `13:28`): `SANDBOX_DB_CONNECTED` + `SANDBOX_M05_3_SERVER_ACCESS_CHECK` `PASS`, `current_user=postgres`, 3/3 таблицы доступны, `row_count=0`, `error_code=null` |
+| **REGRESSION** | **`PASS`** | Backend `31/31` файлов (`172/172` тестов, вкл. `m03_4_sandboxDbGuard` `4/4`), Frontend `6/6` файлов (`15/15` тестов), Vite Build `PASS` |
+| **M05.3** | **`COMPLETED`** | Все программные, браузерные, облачные, резервные и регрессионные критерии приёмки полностью закрыты |
+| **M05.4** | **`READY`** | Актуальный план read-only сверки реальных данных по 11 направлениям зафиксирован в `M05_3_PRODUCTION_READ_ONLY_PLAN.md`; старт строго после отдельного разрешения владельца |
+| **PRODUCTION** | **`BLOCKED`** | Production CRM, `main`, Instagram Direct и `POPUTKI.ONLINE` не затрагивались |
 
 ---
 
-## 3. Локальное резервное копирование Sandbox (Free Tier, `$0`)
+## 2. Расследование и подтверждение контрольных сумм (Full-Row Integrity)
 
-- Supabase Dashboard подтвердил отсутствие автоматических резервных копий на тарифе Free.
-- На локальном компьютере подтверждён `pg_dump (PostgreSQL) 16.15` (`C:\Program Files\PostgreSQL\16\bin\pg_dump.exe`) и создан каталог вне Git-репозиториев: `D:\TOZON_BACKUPS\MARKETING_SANDBOX`.
-- Подготовлены скрипты без хранения секретов:
-  - `server/scripts/backupMarketingSandbox.ps1` — интерактивный скрытый ввод пароля, подключение через Session Pooler (`aws-1-eu-central-1.pooler.supabase.com:5432`, `sslmode=require`), `--schema=public --inserts --no-owner` (включая ACL, RLS, ограничения, индексы, последовательности и данные), вычисление размера и SHA256;
-  - `server/scripts/verifySandboxBackupRestore.mjs` — автоматическая проверка восстановления дампа в изолированном локальном PGlite (без обращения к облачной БД).
-- **Текущий статус:** `BACKUP: BLOCKED` / `RESTORE VALIDATION: UNVERIFIED` до локального запуска `backupMarketingSandbox.ps1` владельцем.
+- **Причина первоначального расхождения:** первая версия `verifySandboxBackupRestore.mjs` вычисляла контрольную сумму **только по колонке `id`** (`md5(COALESCE(string_agg(id::text, ',' ORDER BY id::text), ''))`), получив `dc58f08d32cadd59e5ff5305326fb8e4` (очередь) и `f37a0f1d9ba96bf3d00b62246054998f` (лиды).
+- **Облачный алгоритм (Preflight / Postflight):** полная каноническая сериализация содержимого каждой строки в `UTC` с сортировкой по натуральному `id`:
+  `md5(COALESCE(string_agg(md5(to_jsonb(t)::text), ',' ORDER BY id), ''))`
+- **Результат после унификации `verifySandboxBackupRestore.mjs`:**
+  - `mkt_lead_ingest_queue`: `15` строк → **`d1d4552d77a4c363988f38dd83575653`** (100% совпадение с облаком);
+  - `mkt_sandbox_leads`: `13` строк → **`299fbecefce0cc4ec89ec2d37a0a449b`** (100% совпадение с облаком).
+- **Восстановленные 13 таблиц `mkt_*` (13/13 `RLS + FORCE RLS = true`):**
+  `mkt_analytics_test_exclusions (0)`, `mkt_deal_attributions (0)`, `mkt_financial_source_overrides (0)`, `mkt_fx_rate_snapshots (0)`, `mkt_lead_binding_audit_log (2)`, `mkt_lead_channel_bindings (3)`, `mkt_lead_ingest_queue (15)`, `mkt_lead_processing_attempts (14)`, `mkt_lead_recovery_checkpoints (0)`, `mkt_lead_touchpoints (14)`, `mkt_sandbox_contacts (9)`, `mkt_sandbox_leads (13)`, `mkt_sandbox_managers (6)`.
 
 ---
 
-## 4. Итоговые статусы M05.3.4
+## 3. Защита локальных бэкапов и предпродакшн-требования
 
-- **SERVER ACCESS:** **`PASS`**
-- **CLIENT ACCESS SECURITY:** **`PASS`**
-- **SCHEMA PARITY:** **`PASS`**
-- **DATA PRESERVATION:** **`PASS`**
-- **MIGRATION 091 CLOUD:** **`PASS`**
-- **BACKUP:** **`BLOCKED`** *(ожидает локального запуска `backupMarketingSandbox.ps1` владельцем с вводом пароля)*
-- **RESTORE VALIDATION:** **`UNVERIFIED`** *(выполняется автоматически сразу после создания локального дампа)*
-- **M05.3:** **`PARTIAL`** *(переходит в `COMPLETED` сразу после подтверждения `BACKUP: PASS` и `RESTORE VALIDATION: PASS`)*
-- **M05.4:** **`READY`** *(не начинать без отдельного разрешения владельца)*
-- **PRODUCTION:** **`BLOCKED`**
+- Каталог `D:\TOZON_BACKUPS\MARKETING_SANDBOX` физически расположен вне Git-репозиториев `D:\tozon-crm-marketing\server` и `D:\tozon-crm-marketing\client`; ни один `.sql`/`.sha256` файл резервной копии не отслеживается и не публикуется в GitHub.
+- Перед Production сохраняются обязательные технические требования: `MKT-TD-03`, `MKT-TD-05`, **`MKT-TD-06`** (выделенная least-privilege серверная роль БД вместо `postgres`), PostgreSQL Migration Registry (`mkt_schema_migrations`) и отдельное разрешение владельца.

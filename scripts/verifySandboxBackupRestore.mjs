@@ -44,6 +44,7 @@ try {
   `);
 
   await pg.exec(sanitizedSql);
+  await pg.exec(`SET TIME ZONE 'UTC';`);
 
   const tablesRes = await pg.query(`
     SELECT tablename
@@ -63,13 +64,13 @@ try {
 
   const queueRes = await pg.query(`
     SELECT COUNT(*)::int AS cnt,
-           md5(COALESCE(string_agg(id::text, ',' ORDER BY id::text), '')) AS checksum
-    FROM public.mkt_lead_ingest_queue
+           md5(COALESCE(string_agg(md5(to_jsonb(t)::text), ',' ORDER BY id), '')) AS full_row_checksum
+    FROM public.mkt_lead_ingest_queue t
   `);
   const leadsRes = await pg.query(`
     SELECT COUNT(*)::int AS cnt,
-           md5(COALESCE(string_agg(id::text, ',' ORDER BY id::text), '')) AS checksum
-    FROM public.mkt_sandbox_leads
+           md5(COALESCE(string_agg(md5(to_jsonb(t)::text), ',' ORDER BY id), '')) AS full_row_checksum
+    FROM public.mkt_sandbox_leads t
   `);
 
   const all091RlsOk = rls091Res.rows.length === 3 && rls091Res.rows.every((r) => r.rls && r.force_rls);
@@ -83,10 +84,11 @@ try {
     sha256,
     restoredMktTablesCount: mktTables.length,
     migration091RlsVerified: all091RlsOk,
+    checksumAlgorithm: "UTC md5(COALESCE(string_agg(md5(to_jsonb(t)::text), ',' ORDER BY id), ''))",
     restoredQueueRows: queueRes.rows[0].cnt,
-    restoredQueueChecksum: queueRes.rows[0].checksum,
+    restoredQueueChecksum: queueRes.rows[0].full_row_checksum,
     restoredLeadsRows: leadsRes.rows[0].cnt,
-    restoredLeadsChecksum: leadsRes.rows[0].checksum,
+    restoredLeadsChecksum: leadsRes.rows[0].full_row_checksum,
   };
 
   console.log(JSON.stringify(summary, null, 2));
