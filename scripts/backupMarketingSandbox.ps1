@@ -18,7 +18,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # Fail-closed guard against Production CRM or POPUTKI.ONLINE
-$combinedTarget = "$HostName $Username $Database".ToLowerInvariant()
+$combinedTarget = ("{0} {1} {2}" -f $HostName, $Username, $Database).ToLowerInvariant()
 if ($combinedTarget -match 'yeslzrrcwgcqfxhgbrqk' -or $combinedTarget -match 'poputki') {
   throw 'FATAL_SANDBOX_GUARD: Refusing to connect to Production CRM or POPUTKI.ONLINE.'
 }
@@ -26,23 +26,29 @@ if ($Username -notmatch 'sxhbruwgjaeoritzpmkh') {
   throw 'FATAL_SANDBOX_GUARD: Only Marketing Sandbox project sxhbruwgjaeoritzpmkh is permitted.'
 }
 
-if (-not (Test-Path $PgDumpPath)) {
-  throw "pg_dump not found at '$PgDumpPath'. Install PostgreSQL 16+ client tools or pass -PgDumpPath."
+if (-not (Test-Path -LiteralPath $PgDumpPath)) {
+  throw ("pg_dump not found at '{0}'. Install PostgreSQL 16+ client tools or pass -PgDumpPath." -f $PgDumpPath)
 }
-if (-not (Test-Path $BackupDir)) {
+if (-not (Test-Path -LiteralPath $BackupDir)) {
   New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
 }
 
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd_HHmmss')
-$outFile = Join-Path $BackupDir "tozon_marketing_sandbox_sxhbruwgjaeoritzpmkh_${stamp}Z.sql"
-$shaFile = "$outFile.sha256"
+$outFile = Join-Path $BackupDir ("tozon_marketing_sandbox_sxhbruwgjaeoritzpmkh_{0}Z.sql" -f $stamp)
+$shaFile = "{0}.sha256" -f $outFile
 
-Write-Host "Target: $HostName:$Port / $Database (user=$Username, SSL=require)" -ForegroundColor Cyan
-Write-Host "Output: $outFile" -ForegroundColor Cyan
+Write-Host ("Target: {0}:{1} / {2} (user={3}, SSL=require)" -f $HostName, $Port, $Database, $Username) -ForegroundColor Cyan
+Write-Host ("Output: {0}" -f $outFile) -ForegroundColor Cyan
 
-$secPw = Read-Host -AsSecureString 'Enter Marketing Sandbox DB password (input hidden)'
-$bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secPw)
+$bstr = [IntPtr]::Zero
+$plainPw = $null
+
 try {
+  $secPw = Read-Host -AsSecureString 'Enter Marketing Sandbox DB password (input hidden)'
+  if ($null -eq $secPw) {
+    throw 'Password input cancelled. Aborting.'
+  }
+  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secPw)
   $plainPw = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
   if ([string]::IsNullOrWhiteSpace($plainPw)) {
     throw 'Empty password provided. Aborting.'
@@ -51,48 +57,52 @@ try {
   $env:PGPASSWORD = $plainPw
   $env:PGSSLMODE = 'require'
 
-  & $PgDumpPath `
-    --host=$HostName `
-    --port=$Port `
-    --username=$Username `
-    --dbname=$Database `
-    --schema=public `
-    --format=plain `
-    --encoding=UTF8 `
-    --inserts `
-    --no-owner `
-    --file=$outFile
+  $pgDumpArgs = @(
+    ("--host={0}" -f $HostName),
+    ("--port={0}" -f $Port),
+    ("--username={0}" -f $Username),
+    ("--dbname={0}" -f $Database),
+    '--schema=public',
+    '--format=plain',
+    '--encoding=UTF8',
+    '--inserts',
+    '--no-owner',
+    ("--file={0}" -f $outFile)
+  )
 
+  & $PgDumpPath @pgDumpArgs
   if ($LASTEXITCODE -ne 0) {
-    throw "pg_dump exited with code $LASTEXITCODE. If server is newer than local pg_dump, use PostgreSQL 17 pg_dump or Supabase CLI."
+    throw ("pg_dump exited with code {0}. If server is newer than local pg_dump, use PostgreSQL 17 pg_dump or Supabase CLI." -f $LASTEXITCODE)
   }
 }
 finally {
-  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+  if ($bstr -ne [IntPtr]::Zero) {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+  }
   $plainPw = $null
   Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
   Remove-Item Env:PGSSLMODE -ErrorAction SilentlyContinue
 }
 
-if (-not (Test-Path $outFile)) {
-  throw "Backup file was not created: $outFile"
+if (-not (Test-Path -LiteralPath $outFile)) {
+  throw ("Backup file was not created: {0}" -f $outFile)
 }
 
-$item = Get-Item $outFile
-$sha256 = (Get-FileHash -Path $outFile -Algorithm SHA256).Hash.ToLowerInvariant()
-"$sha256  $($item.Name)" | Set-Content -Path $shaFile -Encoding ascii
+$item = Get-Item -LiteralPath $outFile
+$sha256 = (Get-FileHash -LiteralPath $outFile -Algorithm SHA256).Hash.ToLowerInvariant()
+("{0}  {1}" -f $sha256, $item.Name) | Set-Content -LiteralPath $shaFile -Encoding ascii
 
 Write-Host ''
 Write-Host '=== BACKUP CREATED (OUTSIDE GIT) ===' -ForegroundColor Green
-Write-Host "File:   $($item.FullName)"
-Write-Host "Size:   $($item.Length) bytes ($([Math]::Round($item.Length / 1KB, 2)) KB)"
-Write-Host "SHA256: $sha256"
-Write-Host "HashFile: $shaFile"
+Write-Host ("File:     {0}" -f $item.FullName)
+Write-Host ("Size:     {0} bytes ({1} KB)" -f $item.Length, [Math]::Round($item.Length / 1KB, 2))
+Write-Host ("SHA256:   {0}" -f $sha256)
+Write-Host ("HashFile: {0}" -f $shaFile)
 Write-Host ''
 Write-Host 'Running isolated local restore validation (PGlite, zero cloud impact)...' -ForegroundColor Cyan
 
 $verifyScript = Join-Path $PSScriptRoot 'verifySandboxBackupRestore.mjs'
 & node $verifyScript $outFile
 if ($LASTEXITCODE -ne 0) {
-  throw "Restore validation failed with exit code $LASTEXITCODE"
+  throw ("Restore validation failed with exit code {0}" -f $LASTEXITCODE)
 }
