@@ -20,22 +20,26 @@ const rawSql = readFileSync(backupPath, 'utf8');
 const sizeBytes = statSync(backupPath).size;
 const sha256 = createHash('sha256').update(rawSql, 'utf8').digest('hex');
 
-// Strip pg_dump session-only commands unsupported in embedded PGlite while preserving all DDL/DML/ACL/RLS
+// Strip pg_dump session-only & psql meta-commands (incl. PG 17 \restrict/\unrestrict, transaction_timeout)
+// while preserving 100% of DDL, DML, constraints, indexes, sequences, RLS, FORCE RLS, and ACLs.
 const sanitizedSql = rawSql
+  .replace(/^\s*\\(?:un)?restrict\b.*$/gmi, '-- [pglite-skip] psql restrict meta-command')
   .replace(/^\s*SET\s+transaction_timeout\s*=.*;\s*$/gmi, '-- [pglite-skip] SET transaction_timeout')
   .replace(/^\s*SET\s+default_table_access_method\s*=.*;\s*$/gmi, '-- [pglite-skip] SET default_table_access_method')
   .replace(/^\s*CREATE\s+SCHEMA\s+public;\s*$/gmi, '-- [pglite-skip] CREATE SCHEMA public');
 
 const pg = new PGlite();
 try {
-  // Prepare Supabase-compatible roles so GRANT/REVOKE statements from pg_dump replay accurately
+  // Prepare Supabase-compatible roles so GRANT/REVOKE statements from PG 17 pg_dump replay accurately
   await pg.exec(`
     DO $$
     BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN CREATE ROLE service_role NOLOGIN; END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticator') THEN CREATE ROLE authenticator NOLOGIN; END IF;
       IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN CREATE ROLE supabase_admin NOLOGIN; END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'dashboard_user') THEN CREATE ROLE dashboard_user NOLOGIN; END IF;
     END $$;
   `);
 

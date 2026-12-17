@@ -12,7 +12,7 @@
 [CmdletBinding()]
 param(
   [string]$BackupDir = 'D:\TOZON_BACKUPS\MARKETING_SANDBOX',
-  [string]$PgBinDir = 'C:\Program Files\PostgreSQL\16\bin',
+  [string]$PgBinDir = '',
   [string]$AllowedHost = 'aws-1-eu-central-1.pooler.supabase.com',
   [int]$SessionPoolerPort = 5432,
   [string]$AllowedDatabase = 'postgres',
@@ -182,6 +182,65 @@ function Parse-AndValidateSandboxConnectionInput {
   }
 }
 
+function Discover-PgClientInstallations {
+  param([string]$ExplicitBinDir = '')
+
+  $candidateDirs = New-Object System.Collections.Generic.List[string]
+  if (-not [string]::IsNullOrWhiteSpace($ExplicitBinDir)) {
+    $candidateDirs.Add($ExplicitBinDir)
+  } else {
+    foreach ($pattern in @('D:\TOZON_TOOLS\pgsql-*\bin', 'C:\Program Files\PostgreSQL\*\bin')) {
+      $matches = Get-ChildItem -Path $pattern -Directory -ErrorAction SilentlyContinue
+      if ($matches) {
+        foreach ($m in $matches) { $candidateDirs.Add($m.FullName) }
+      }
+    }
+    $pathDump = Get-Command 'pg_dump.exe' -ErrorAction SilentlyContinue
+    if ($pathDump -and $pathDump.Source) {
+      $candidateDirs.Add((Split-Path -Parent $pathDump.Source))
+    }
+  }
+
+  $found = @()
+  $seen = @{}
+  foreach ($dir in $candidateDirs) {
+    $norm = $dir.TrimEnd('\').ToLowerInvariant()
+    if ($seen.ContainsKey($norm)) { continue }
+    $seen[$norm] = $true
+
+    $dumpExe = Join-Path $dir 'pg_dump.exe'
+    $psqlExe = Join-Path $dir 'psql.exe'
+    if ((Test-Path -LiteralPath $dumpExe) -and (Test-Path -LiteralPath $psqlExe)) {
+      $verLine = (& $dumpExe --version 2>&1 | Out-String).Trim()
+      $major = 0
+      if ($verLine -match '(\d+)\.\d+') { $major = [int]$Matches[1] }
+      $found += [PSCustomObject]@{
+        BinDir      = $dir
+        PgDumpPath  = $dumpExe
+        PsqlPath    = $psqlExe
+        Major       = $major
+        VersionLine = $verLine
+      }
+    }
+  }
+
+  return @($found | Sort-Object -Property Major -Descending)
+}
+
+function Select-CompatiblePgClient {
+  param(
+    [Parameter(Mandatory = $true)][array]$Installations,
+    [int]$RequiredMajor = 0
+  )
+  if ($Installations.Count -eq 0) { return $null }
+  if ($RequiredMajor -le 0) { return $Installations[0] }
+  $exact = $Installations | Where-Object { $_.Major -eq $RequiredMajor } | Select-Object -First 1
+  if ($null -ne $exact) { return $exact }
+  $newer = $Installations | Where-Object { $_.Major -ge $RequiredMajor } | Sort-Object -Property Major | Select-Object -First 1
+  if ($null -ne $newer) { return $newer }
+  return $null
+}
+
 function Classify-PgClientError {
   param([string]$StderrText)
   $txt = if ($null -eq $StderrText) { '' } else { $StderrText }
@@ -250,23 +309,18 @@ if ($SelfTestOnly) {
   exit 0
 }
 
-$psqlPath = Join-Path $PgBinDir 'psql.exe'
-$pgDumpPath = Join-Path $PgBinDir 'pg_dump.exe'
+$installations = Discover-PgClientInstallations -ExplicitBinDir $PgBinDir
+if ($installations.Count -eq 0) {
+  throw 'PG_CLIENT_NOT_FOUND: No PostgreSQL client installation (pg_dump.exe + psql.exe) found.'
+}
+$selectedClient = $installations[0]
+$psqlPath = $selectedClient.PsqlPath
+$pgDumpPath = $selectedClient.PgDumpPath
+$localPgDumpVersionLine = $selectedClient.VersionLine
+$localMajor = $selectedClient.Major
 
-if (-not (Test-Path -LiteralPath $psqlPath)) {
-  throw ("psql.exe not found at '{0}'." -f $psqlPath)
-}
-if (-not (Test-Path -LiteralPath $pgDumpPath)) {
-  throw ("pg_dump.exe not found at '{0}'." -f $pgDumpPath)
-}
 if (-not (Test-Path -LiteralPath $BackupDir)) {
   New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
-}
-
-$localPgDumpVersionLine = (& $pgDumpPath --version 2>&1 | Out-String).Trim()
-$localMajor = 0
-if ($localPgDumpVersionLine -match '(\d+)\.\d+') {
-  $localMajor = [int]$Matches[1]
 }
 
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd_HHmmss')
@@ -366,9 +420,14 @@ try {
 
   Write-Host ("Preflight PASS:  user={0}; db={1}; server_version={2} (major={3})" -f $srvUser, $srvDb, $srvVersion, $srvMajor) -ForegroundColor Green
 
-  if ($localMajor -gt 0 -and $srvMajor -gt $localMajor) {
-    throw ("PG_VERSION_MISMATCH: Remote PostgreSQL server is v{0}, but local pg_dump is v{1}. Install PostgreSQL {0} client tools to dump safely." -f $srvMajor, $localMajor)
+  $compatibleClient = Select-CompatiblePgClient -Installations $installations -RequiredMajor $srvMajor
+  if ($null -eq $compatibleClient) {
+    throw ("PG_VERSION_MISMATCH: Remote PostgreSQL server is v{0}, highest local pg_dump is v{1}. Install PostgreSQL {0} client tools." -f $srvMajor, $localMajor)
   }
+  $pgDumpPath = $compatibleClient.PgDumpPath
+  $localPgDumpVersionLine = $compatibleClient.VersionLine
+  $localMajor = $compatibleClient.Major
+  Write-Host ("Selected client: {0} ({1})" -f $localPgDumpVersionLine, $compatibleClient.BinDir) -ForegroundColor Green
 
   # Step 2: Atomic pg_dump to temporary file first
   Write-Host 'Step 2/3: Running pg_dump (--schema=public --inserts --no-owner)...' -ForegroundColor Cyan
