@@ -63,5 +63,7 @@ jobs:
           node ops/r16/native-app.mjs > "$RUNNER_TEMP/r16-app.log" 2>&1 &
           trap 'cat "$RUNNER_TEMP/r16-app.log" >&2' ERR
           curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:17842/ready
-          NODE_PATH="$RUNNER_TEMP/r16-browser/node_modules" node ops/r16/browser.cjs
+          browser_status=0
+          NODE_PATH="$RUNNER_TEMP/r16-browser/node_modules" node ops/r16/browser.cjs || browser_status=$?
           R16_FINANCE_FIXTURE=1 npm test -- src/modules/finance/__tests__/dadojon_roles_and_idempotency.test.js
+          exit "$browser_status"

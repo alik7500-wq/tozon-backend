@@ -158,13 +158,14 @@ describe('ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПЕРЕД ЭТАПОМ C:
       expect(ilhomDesk.balanceUsd).toBe(Number((ilhomDesk.totalIncomeUsd - ilhomDesk.totalExpenseUsd).toFixed(2)));
 
       const totalExpectedUsd = directorCashflow.cashDesksSummary.reduce((acc, d) => Number((acc + d.balanceUsd).toFixed(2)), 0);
+      expect(totalExpectedUsd).toBe(50);
       expect(directorCashflow.summaryByCurrency.USD.netCashflow).toBe(totalExpectedUsd);
 
       const financeCashflow = await FinanceRepository.getCashflow({}, financeAccess);
       expect(financeCashflow.summaryByCurrency.USD.netCashflow).toBe(totalExpectedUsd);
     });
 
-    it('5.3. SALES_MANAGER (Дадочон) видит строго свою кассу ($0 USD) и НЕ видит капитал компании ($28 601)', async () => {
+    it('5.3. SALES_MANAGER (Дадочон) видит собственную кассу с нулевым остатком и не видит капитал компании', async () => {
       const managerCashflow = await FinanceRepository.getCashflow({}, dadojonAccess);
       
       // Капитал компании обнулен для менеджера

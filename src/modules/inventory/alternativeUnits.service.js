@@ -94,6 +94,8 @@ export class AlternativeUnitsService {
     const scoredCandidates = [];
 
     for (const unit of rawUnits) {
+      if (Array.isArray(options.projectIds) &&
+        !options.projectIds.includes(String(unit.floors?.sections?.buildings?.projects?.id))) continue;
       // Exclude non-residential if refUnit is apartment
       if (refUnit.unit_kind && unit.unit_kind && unit.unit_kind !== refUnit.unit_kind) {
         continue;

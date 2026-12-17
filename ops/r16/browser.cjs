@@ -33,6 +33,8 @@ async function main() {
       assert.equal(chessStatus, 200);
       assert.deepEqual(chess.data.chessboard.map(x => x.id), [ownUnit]);
       assert.equal((await request(`/api/inventory/projects/${other}/chessboard`))[0], 403);
+      assert.equal((await request(`/api/inventory/units/${ownUnit}`))[0], 200);
+      assert.equal((await request(`/api/inventory/units/${other * 10}`))[0], 403);
       assert.equal((await request(`/api/deals/${ownDeal}`))[0], 200);
       assert.equal((await request(`/api/deals/${otherDeal}`))[0], 403);
       const [debtorsStatus, debtors] = await request('/api/deals?status=SIGNED&paymentType=INSTALLMENT');
@@ -47,7 +49,7 @@ async function main() {
       assert.equal((await request(`/api/finance/calendar?project_id=${other}`))[0], 403);
       const [statsStatus, stats] = await request('/api/deals/stats');
       assert.equal(statsStatus, 200);
-      assert.equal(stats.data.total_signed_revenue_minor, own === 7 ? 30000 : 150000);
+      assert.equal(stats.data.stats.total_signed_revenue_minor, own === 7 ? 30000 : 150000);
       assert.equal((await request('/api/auth/logout',{}))[0],200);
       assert.equal((await request('/api/auth/me'))[0],401);
       await ctx.close();

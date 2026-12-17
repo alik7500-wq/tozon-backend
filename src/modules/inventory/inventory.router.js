@@ -26,6 +26,7 @@ router.patch('/projects/:projectId/buildings/:buildingId/areas', async (req, res
 router.get('/projects/:projectId/stats', async (req, res, next) => {
   try {
     const cleanProjectId = parseRequiredBigInt(req.params.projectId, 'projectId');
+    requireProjectAccess(allowedProjectIds(req.user), cleanProjectId);
     const stats = await InventoryRepository.getProjectStats(cleanProjectId);
     res.status(200).json({ status: 'success', data: { stats } });
   } catch (error) { next(error); }
@@ -34,6 +35,7 @@ router.get('/projects/:projectId/stats', async (req, res, next) => {
 router.get('/projects/:projectId/structure', async (req, res, next) => {
   try {
     const cleanProjectId = parseRequiredBigInt(req.params.projectId, 'projectId');
+    requireProjectAccess(allowedProjectIds(req.user), cleanProjectId);
     const structure = await InventoryRepository.getStructure(cleanProjectId);
     res.status(200).json({ status: 'success', data: { structure } });
   } catch (error) { next(error); }
@@ -72,6 +74,7 @@ router.post('/floors', restrictTo('ADMIN'), async (req, res, next) => {
 router.get(['/projects/:projectId/layout-types', '/projects/:projectId/layouts'], async (req, res, next) => {
   try {
     const cleanProjectId = parseRequiredBigInt(req.params.projectId, 'projectId');
+    requireProjectAccess(allowedProjectIds(req.user), cleanProjectId);
     const layoutTypes = await InventoryRepository.getLayoutTypes(cleanProjectId);
     res.status(200).json({ status: 'success', data: { layoutTypes, layouts: layoutTypes } });
   } catch (error) { next(error); }
@@ -117,6 +120,12 @@ router.get('/projects/:projectId/chessboard', async (req, res, next) => {
 router.get('/units/:id', async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
+    const projectIds = allowedProjectIds(req.user);
+    if (projectIds !== null) {
+      const projectId = await InventoryRepository.getUnitProjectId(cleanId);
+      if (projectId == null) throw new AppError('Квартира не найдена', 404);
+      requireProjectAccess(projectIds, projectId);
+    }
     const unit = await InventoryRepository.getUnitById(cleanId);
     if (!unit) return next(new AppError('Квартира не найдена', 404));
     res.status(200).json({ status: 'success', data: { unit } });
@@ -127,7 +136,13 @@ router.get('/units/:id/alternatives', async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
     const limit = req.query.limit ? parseInt(req.query.limit, 10) : 5;
-    const alternatives = await AlternativeUnitsService.getAlternativesForUnit(cleanId, { limit });
+    const projectIds = allowedProjectIds(req.user);
+    if (projectIds !== null) {
+      const projectId = await InventoryRepository.getUnitProjectId(cleanId);
+      if (projectId == null) throw new AppError('Квартира не найдена', 404);
+      requireProjectAccess(projectIds, projectId);
+    }
+    const alternatives = await AlternativeUnitsService.getAlternativesForUnit(cleanId, { limit, projectIds });
     res.status(200).json({ status: 'success', data: { alternatives } });
   } catch (error) { next(error); }
 });
