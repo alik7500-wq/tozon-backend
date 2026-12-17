@@ -369,7 +369,9 @@ router.post('/:id/payments', requireDealPaymentScope, resolveCashDeskAccess, asy
 
     // Менеджер, которому открыт только «ПКО из сделки» (без права на раздел ПКО),
     // принимает оплату только наличными в разрешённую кассу.
-    const dealPaymentOnly = req.otherDealPayment || (!hasSection(req.user, 'finance.payments', true) && canRecordOwnDealPayment(req.user));
+    // Также если у менеджера есть только кассы «для ПКО из сделки» (нет обычных касс прихода).
+    const dealPaymentOnly = req.otherDealPayment || (canRecordOwnDealPayment(req.user)
+      && (!hasSection(req.user, 'finance.payments', true) || !(req.cashDeskAccess?.incomeDeskIds?.length)));
     if (dealPaymentOnly && sm !== 'CASH') {
       return next(new AppError('Из сделки менеджер оформляет только кассовый ПКО (наличные)', 403));
     }
