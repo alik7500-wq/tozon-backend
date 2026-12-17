@@ -1,3 +1,4 @@
+import { allowedProjectIds, requireProjectAccess } from '../../middleware/projectAccess.js';
 import express from 'express';
 import { DealsRepository } from './deals.repository.js';
 import { DictionariesRepository } from '../dictionaries/dictionaries.repository.js';
@@ -76,7 +77,7 @@ router.post('/:id/buyer-unlink',
 
 router.get('/stats', async (req, res, next) => {
   try {
-    const stats = await DealsRepository.getStats();
+    const stats = await DealsRepository.getStats(allowedProjectIds(req.user));
     res.status(200).json({ status: 'success', data: { stats } });
   } catch (error) {
     next(error);
@@ -86,7 +87,9 @@ router.get('/stats', async (req, res, next) => {
 router.get('/available-units', async (req, res, next) => {
   try {
     const cleanProjectId = parseOptionalBigInt(req.query.projectId);
-    const units = await DealsRepository.getAvailableUnits(cleanProjectId);
+    const projectIds = allowedProjectIds(req.user);
+    if (cleanProjectId !== null) requireProjectAccess(projectIds, cleanProjectId);
+    const units = await DealsRepository.getAvailableUnits(cleanProjectId, projectIds);
     res.status(200).json({ status: 'success', data: { units } });
   } catch (error) {
     next(error);
@@ -96,10 +99,14 @@ router.get('/available-units', async (req, res, next) => {
 router.get('/', async (req, res, next) => {
   try {
     const isSalesManager = req.user?.role === 'SALES_MANAGER';
+    const projectIds = allowedProjectIds(req.user);
+    const projectId = parseOptionalBigInt(req.query.projectId);
+    if (projectId !== null) requireProjectAccess(projectIds, projectId);
     const filters = {
+      projectIds,
       search: req.query.search,
       status: req.query.status,
-      projectId: parseOptionalBigInt(req.query.projectId),
+      projectId,
       buildingId: parseOptionalBigInt(req.query.buildingId),
       managerId: isSalesManager ? req.user.id : parseOptionalBigInt(req.query.managerId || req.query.responsibleUserId),
       paymentType: req.query.paymentType,
@@ -123,6 +130,7 @@ router.get('/:id', async (req, res, next) => {
     if (!deal) {
       return next(new AppError('Сделка не найдена', 404));
     }
+    requireProjectAccess(allowedProjectIds(req.user), deal.project_id);
     // RBAC: SALES_MANAGER can only inspect their own deals
     if (req.user?.role === 'SALES_MANAGER' && Number(deal.responsible_user_id) !== Number(req.user.id)) {
       return next(new AppError('У вас нет доступа к сделкам других менеджеров', 403));

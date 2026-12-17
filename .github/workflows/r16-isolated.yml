@@ -56,7 +56,12 @@ jobs:
           sql -At -c "SELECT (SELECT amount FROM public.payments WHERE id=1)=7510 AND (SELECT project_id FROM public.identity_documents WHERE id=1)=1 AND (SELECT count(*) FROM public.unit_status_history)=0" | grep -Fx t
           sql -c "NOTIFY pgrst, 'reload schema';"
           node ops/r16/native-api.mjs
+          sql < ops/r16/finance-fixture.sql
+          sql -c 'DROP FUNCTION public.create_atomic_expense(uuid,bigint,varchar,date,varchar,varchar,text,integer,varchar,numeric,numeric,numeric,varchar);'
+          sed -n '/^CREATE OR REPLACE FUNCTION public.create_atomic_expense(/,/^COMMIT;/{/^COMMIT;/!p;}' src/db/migrations/015_user_cash_desk_access.sql | sql
+          sql -c "NOTIFY pgrst, 'reload schema';"
           node ops/r16/native-app.mjs > "$RUNNER_TEMP/r16-app.log" 2>&1 &
           trap 'cat "$RUNNER_TEMP/r16-app.log" >&2' ERR
           curl -fsS --retry 20 --retry-connrefused --retry-delay 1 http://127.0.0.1:17842/ready
           NODE_PATH="$RUNNER_TEMP/r16-browser/node_modules" node ops/r16/browser.cjs
+          R16_FINANCE_FIXTURE=1 npm test -- src/modules/finance/__tests__/dadojon_roles_and_idempotency.test.js

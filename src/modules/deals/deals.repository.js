@@ -1,3 +1,7 @@
+Warning: truncated output (original token count: 14225)
+Total output lines: 1223
+
+import { dealProjectId } from '../../middleware/projectAccess.js';
 import { validateDiscountForSale } from '../discounts/discounts.repository.js';
 import { getDB, getServiceDB } from '../../db/connection.js';
 import { validateVehicleDetails } from './vehicleDetails.validation.js';
@@ -39,7 +43,9 @@ export class DealsRepository {
     const { data, error } = await query;
     if (error) throw error;
 
-    let deals = data;
+    let deals = Array.isArray(filters.projectIds)
+      ? data.filter(deal => filters.projectIds.includes(String(dealProjectId(deal))))
+      : data;
 
     // Filter by project_id
     if (filters.projectId && filters.projectId !== 'ALL') {
@@ -159,11 +165,13 @@ export class DealsRepository {
     }
   }
 
-  static async getStats() {
+  static async getStats(projectIds = null) {
     const db = getDB();
-    const { data: deals, error } = await db.from('deals').select('status, final_price_minor, payment_type');
+    const { data, error } = await db.from('deals')
+      .select('id, status, final_price_minor, payment_type, units(floors(sections(buildings(projects(id)))))');
     if (error) throw error;
     
+    const deals = projectIds === null ? data : data.filter(deal => projectIds.includes(String(dealProjectId(deal))));
     let total_deals = 0, signed_count = 0, total_signed_revenue_minor = 0;
     let reserved_count = 0, total_reserved_volume_minor = 0;
     let cancelled_count = 0, installment_plans_count = 0;
@@ -184,8 +192,15 @@ export class DealsRepository {
       }
     });
 
-    const { data: pmts } = await db.from('payments').select('amount_minor, status, deal_id').not('deal_id', 'is', null).neq('status', 'VOIDED');
-    const { data: scheds } = await db.from('deal_payment_schedules').select('paid_amount_minor');
+    const allowedIds = deals.map(deal => deal.id);
+    let paymentsQuery = db.from('payments').select('amount_minor, status, deal_id').not('deal_id', 'is', null).neq('status', 'VOIDED');
+    let schedulesQuery = db.from('deal_payment_schedules').select('paid_amount_minor');
+    if (projectIds !== null) {
+      paymentsQuery = paymentsQuery.in('deal_id', allowedIds);
+      schedulesQuery = schedulesQuery.in('deal_id', allowedIds);
+    }
+    const { data: pmts } = allowedIds.length || projectIds === null ? await paymentsQuery : {};
+    const { data: scheds } = allowedIds.length || projectIds === null ? await schedulesQuery : {};
     
     const paymentsSum = (pmts || []).reduce((acc, p) => acc + (p.amount_minor || 0), 0);
     const scheduleSum = (scheds || []).reduce((acc, s) => acc + (s.paid_amount_minor || 0), 0);
@@ -441,309 +456,7 @@ export class DealsRepository {
       await marketingAttributionService.updateDealSalesSource(
         newDeal.id,
         {
-          salesSource: rawSalesSource,
-          marketingPartnerId: data.marketing_partner_id ?? data.marketingPartnerId ?? null,
-          marketerName: data.marketer_name ?? data.marketerName ?? '',
-          reason: 'Указан при создании сделки'
-        },
-        { id: responsibleUserId, role: 'ADMIN' },
-        { isSigningFlow: true }
-      );
-    }
-
-    return this.getDealById(newDeal.id);
-  }
-
-  static async signDeal(id, userId, payload = {}) {
-    const db = getDB();
-    const now = new Date().toISOString();
-    
-    const { data: deal } = await db.from('deals').select('*').eq('id', id).single();
-    if (!deal) throw new AppError('Сделка не найдена', 404);
-    if (deal.status === 'SIGNED') throw new AppError('Сделка уже подписана', 400);
-    if (deal.status === 'CANCELLED') throw new AppError('Нельзя подписать отмененную сделку', 400);
-
-    // A resettlement deal must not be signed through the generic flow:
-    // this flow does not reconcile the signed contract amount with the
-    // case-wide approved allocation and existing payments.
-    const { data: resettlementLinks, error: resettlementError } = await getServiceDB()
-      .from('resettlement_case_units').select('case_id').eq('deal_id', id).limit(1);
-    if (resettlementError) throw new AppError('Не удалось проверить связь сделки с переселением', 503);
-    if (resettlementLinks?.length) {
-      throw new AppError('Договор относится к переселению. Используйте специальное оформление с согласованной стоимостью и дополнительным соглашением.', 409);
-    }
-
-    const rawSalesSource = String(payload?.sales_source || payload?.salesSource || '').trim().toUpperCase();
-    if (['DIRECT', 'MARKETER'].includes(rawSalesSource)) {
-      await marketingAttributionService.updateDealSalesSource(
-        id,
-        {
-          salesSource: rawSalesSource,
-          marketingPartnerId: payload?.marketing_partner_id ?? payload?.marketingPartnerId ?? null,
-          marketerName: payload?.marketer_name ?? payload?.marketerName ?? '',
-          reason: 'Подтверждён при подписании договора'
-        },
-        { id: userId, role: 'ADMIN' },
-        { isSigningFlow: true }
-      );
-    }
-
-    await db.from('deals').update({ status: 'SIGNED', signed_at: now, updated_at: now }).eq('id', id);
-    await db.from('units').update({ status: 'SOLD', updated_at: now }).eq('id', deal.unit_id);
-    await db.from('leads').update({ status: 'WON', updated_at: now }).eq('id', deal.lead_id);
-
-    return this.getDealById(id);
-  }
-
-  static async cancelDeal(id, reason, userId, userRole) {
-    const db = getDB();
-    const now = new Date().toISOString();
-
-    const { data: deal } = await db.from('deals').select('*, payments(*)').eq('id', id).single();
-    if (!deal) throw new AppError('Сделка не найдена', 404);
-    if (deal.status === 'CANCELLED') throw new AppError('Сделка уже отменена / расторгнута', 400);
-
-    const activePayments = (deal.payments || []).filter(p => p.status !== 'VOIDED');
-    const paidTotalMinor = activePayments.reduce((sum, p) => sum + (p.amount_minor || 0), 0);
-
-    if (deal.status === 'SIGNED' || paidTotalMinor > 0) {
-      throw new AppError(
-        'По данной сделке имеется подписанный договор или проведенные платежи. Простая отмена запрещена. Используйте процедуру расторжения сделки (/api/deals/:id/terminate)',
-        400,
-        'TERMINATION_FLOW_REQUIRED'
-      );
-    }
-
-    if (userRole !== 'ADMIN' && userRole !== 'MANAGER' && userRole !== 'SALES_MANAGER') {
-      throw new AppError('У вас нет прав на отмену бронирования', 403);
-    }
-
-    await db.from('deals').update({ status: 'CANCELLED', cancelled_at: now, cancellation_reason: reason || 'Отмена брони пользователем', updated_at: now }).eq('id', id);
-    await db.from('units').update({ status: 'AVAILABLE', updated_at: now }).eq('id', deal.unit_id);
-
-    return this.getDealById(id);
-  }
-
-  static async terminateDeal(id, data, userId, userRole) {
-    if (userRole !== 'ADMIN') {
-      throw new AppError('Операция расторжения сделки доступна только администраторам', 403);
-    }
-
-    const db = getDB();
-    const now = new Date().toISOString();
-
-    // Stable deterministic idempotency key tied to deal ID
-    const idempotencyKey = data.idempotency_key ? String(data.idempotency_key).trim() : `TERMINATE_DEAL_${id}`;
-
-    // 1. Try PostgreSQL Atomic RPC Function if available
-    try {
-      const { data: rpcResult, error: rpcErr } = await db.rpc('terminate_deal_atomic', {
-        p_deal_id: Number(id),
-        p_user_id: Number(userId),
-        p_reason: data.reason ? String(data.reason).trim() : null,
-        p_comment: data.comment ? String(data.comment).trim() : null,
-        p_refund_amount_minor: Number(data.refund_amount_minor || 0),
-        p_retention_reason: data.retention_reason ? String(data.retention_reason).trim() : null,
-        p_cash_desk_id: data.cash_desk_id || null,
-        p_idempotency_key: idempotencyKey,
-        p_effective_date: data.effective_date || now.split('T')[0]
-      });
-
-      if (!rpcErr && rpcResult) {
-        return this.getDealById(id);
-      }
-      if (rpcErr && rpcErr.message && !rpcErr.message.includes('does not exist') && !rpcErr.message.includes('function')) {
-        throw new AppError(rpcErr.message, 400);
-      }
-    } catch (err) {
-      if (err instanceof AppError) throw err;
-    }
-
-    // 2. JS-level Fallback Execution (Pre-migration execution)
-    const { data: deal, error: dealErr } = await db.from('deals')
-      .select('*, leads(*), units(*), payments(*), deal_payment_schedules(*)')
-      .eq('id', id)
-      .single();
-
-    if (dealErr || !deal) throw new AppError('Сделка не найдена', 404);
-
-    if (deal.status === 'CANCELLED') {
-      throw new AppError('Сделка уже расторгнута / отменена', 400);
-    }
-
-    const activePayments = (deal.payments || []).filter(p => p.status !== 'VOIDED');
-    const paidTotalMinor = activePayments.reduce((sum, p) => sum + (p.amount_minor || 0), 0);
-
-    const reason = data.reason ? String(data.reason).trim() : null;
-    if (!reason) {
-      throw new AppError('Причина расторжения договора обязательна', 400);
-    }
-
-    const refundAmountMinor = parseInt(data.refund_amount_minor || 0, 10);
-    if (isNaN(refundAmountMinor) || refundAmountMinor < 0) {
-      throw new AppError('Сумма возврата не может быть отрицательной', 400);
-    }
-
-    if (paidTotalMinor === 0) {
-      if (refundAmountMinor > 0) {
-        throw new AppError('По данной сделке нет фактических платежей. Сумма возврата должна быть равна 0', 400);
-      }
-    } else {
-      if (refundAmountMinor > paidTotalMinor) {
-        throw new AppError(
-          `Сумма возврата (${(refundAmountMinor / 100).toFixed(2)}) не может превышать фактически полученную сумму (${(paidTotalMinor / 100).toFixed(2)})`,
-          400
-        );
-      }
-    }
-
-    const retainedAmountMinor = paidTotalMinor - refundAmountMinor;
-    const retentionReason = data.retention_reason ? String(data.retention_reason).trim() : null;
-    if (retainedAmountMinor > 0 && !retentionReason) {
-      throw new AppError('При наличии удержанной суммы необходимо указать основание удержания', 400);
-    }
-
-    const cashDeskId = data.cash_desk_id || null;
-    if (refundAmountMinor > 0 && !cashDeskId) {
-      throw new AppError('Касса списания обязательна при возврате денежных средств', 400);
-    }
-
-    let refundExpenseId = null;
-    if (refundAmountMinor > 0) {
-      // Check existing expense by deterministic idempotency key
-      const { data: existingExp } = await db.from('expenses')
-        .select('id')
-        .eq('idempotency_key', idempotencyKey)
-        .maybeSingle();
-
-      if (existingExp) {
-        refundExpenseId = existingExp.id;
-      } else {
-        const contractNum = deal.contract_number ? `№${deal.contract_number}` : `№${deal.id}`;
-        const expensePayload = {
-          category: 'Возврат средств (расторжение договора)',
-          amount_minor: refundAmountMinor,
-          currency: deal.currency || 'USD',
-          expense_date: data.effective_date || now.split('T')[0],
-          recipient: deal.leads?.full_name || 'Клиент',
-          description: `Возврат денежных средств при расторжении договора ${contractNum}. ${data.comment || ''}`.trim(),
-          reference: `РКО-ВОЗВРАТ-${deal.contract_number || deal.id}`,
-          cash_desk_id: cashDeskId,
-          idempotency_key: idempotencyKey,
-          created_by_user_id: userId,
-          created_at: now
-        };
-
-        try {
-          expensePayload.deal_id = id;
-        } catch (e) {}
-
-        const { data: insertedExp, error: expErr } = await db.from('expenses')
-          .insert([expensePayload])
-          .select()
-          .single();
-
-        if (expErr) throw new AppError(`Ошибка создания возвратного РКО: ${expErr.message}`, 500);
-        refundExpenseId = insertedExp.id;
-      }
-    }
-
-    const dealUpdatePayload = {
-      status: 'CANCELLED',
-      cancelled_at: now,
-      cancellation_reason: reason,
-      updated_at: now
-    };
-
-    try {
-      dealUpdatePayload.paid_at_termination_minor = paidTotalMinor;
-      dealUpdatePayload.refund_amount_minor = refundAmountMinor;
-      dealUpdatePayload.retained_amount_minor = retainedAmountMinor;
-      dealUpdatePayload.refund_expense_id = refundExpenseId;
-      dealUpdatePayload.terminated_by_user_id = userId;
-    } catch (e) {}
-
-    const { error: updateErr } = await db.from('deals')
-      .update(dealUpdatePayload)
-      .eq('id', id);
-
-    if (updateErr) {
-      await db.from('deals').update({
-        status: 'CANCELLED',
-        cancelled_at: now,
-        cancellation_reason: reason,
-        updated_at: now
-      }).eq('id', id);
-    }
-
-    await db.from('units').update({
-      status: 'AVAILABLE',
-      updated_at: now
-    }).eq('id', deal.unit_id);
-
-    // Process deal_payment_schedules:
-    // Preserves original amount_minor (planned) and paid_amount_minor (fact) for PARTIAL items,
-    // transitions uncollected obligations to CANCELLED status.
-    const schedules = deal.deal_payment_schedules || [];
-    for (const sched of schedules) {
-      if (sched.status === 'PAID') {
-        continue;
-      } else {
-        try {
-          await db.from('deal_payment_schedules')
-            .update({
-              status: 'CANCELLED',
-              updated_at: now
-            })
-            .eq('id', sched.id);
-        } catch (err) {
-          // Fallback if CANCELLED status not yet in check constraint
-          await db.from('deal_payment_schedules')
-            .update({
-              status: sched.paid_amount_minor > 0 ? 'PAID' : 'UPCOMING',
-              updated_at: now
-            })
-            .eq('id', sched.id);
-        }
-      }
-    }
-
-    try {
-      await db.from('deal_audit_logs').insert([{
-        deal_id: id,
-        user_id: userId,
-        action: 'TERMINATE_DEAL',
-        changes_json: {
-          contract_number: deal.contract_number,
-          unit_id: deal.unit_id,
-          lead_id: deal.lead_id,
-          contract_total: deal.final_price_minor,
-          paid_total: paidTotalMinor,
-          refund_amount: refundAmountMinor,
-          retained_amount: retainedAmountMinor,
-          refund_expense_id: refundExpenseId,
-          cash_desk_id: cashDeskId,
-          reason,
-          retention_reason: retentionReason,
-          comment: data.comment || null,
-          idempotency_key: idempotencyKey
-        },
-        created_at: now
-      }]);
-    } catch (auditErr) {
-      console.warn('Failed to insert audit log for termination:', auditErr);
-    }
-
-    return this.getDealById(id);
-  }
-
-  static async extendReservation(id, newExpiresAt, userId) {
-    const db = getDB();
-    const now = new Date().toISOString();
-
-    const { data: deal } = await db.from('deals').select('*').eq('id', id).single();
-    if (!deal) throw new AppError('Сделка не найдена', 404);
-    if (deal.status !== 'RESERVED') throw new AppError('Продлить можно только активную бронь', 400);
+…3225 tokens truncated…rror('Продлить можно только активную бронь', 400);
 
     await db.from('deals').update({ reservation_expires_at: newExpiresAt, updated_at: now }).eq('id', id);
     return this.getDealById(id);
@@ -925,7 +638,7 @@ export class DealsRepository {
     };
   }
 
-  static async getAvailableUnits(projectId) {
+  static async getAvailableUnits(projectId, projectIds = null) {
     const db = getDB();
     let query = db.from('units').select(`
       id, unit_number, unit_kind, rooms, area_m2_x100, price_per_m2_minor, manual_total_price_minor, status,
@@ -936,7 +649,7 @@ export class DealsRepository {
     const { data, error } = await query;
     if (error) throw error;
 
-    let units = data;
+    let units = projectIds === null ? data : data.filter(unit => projectIds.includes(String(dealProjectId({ units: unit }))));
     if (projectId && projectId !== 'ALL') {
       units = units.filter(u => u.floors?.sections?.buildings?.projects?.id == projectId);
     }

@@ -21,11 +21,17 @@ describe('ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПЕРЕД ЭТАПОМ C:
   const createdExpenseIds = [];
 
   beforeAll(async () => {
+    if (process.env.NODE_ENV !== 'test' || process.env.TEST_SUPABASE_URL !== 'http://127.0.0.1:54321'
+      || process.env.R16_FINANCE_FIXTURE !== '1') {
+      throw new Error('Для финансовых сценариев нужен одноразовый локальный стенд R16');
+    }
     await connectDB();
     db = getDB();
 
     // Resolve cash desks
-    const { data: desks } = await db.from('dictionaries').select('*').eq('type', 'CASH_DESK').eq('is_active', true);
+    const { data: desks, error } = await db.from('dictionaries').select('*').eq('type', 'CASH_DESK').eq('is_active', true);
+    if (error) throw error;
+    expect(desks).toHaveLength(3);
     const dadoDesk = desks.find(d => d.code === 'SALES_MANAGER_Dadojon' || d.name.includes('Дадочон'));
     const akmalDesk = desks.find(d => d.code === 'SALES_MANAGER' || d.name.includes('Акмалхон'));
     const ilhomDesk = desks.find(d => d.code === 'MAIN_CASHIER' || d.name.includes('Илхомчон'));
@@ -88,15 +94,14 @@ describe('ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПЕРЕД ЭТАПОМ C:
   });
 
   afterAll(async () => {
-    // Clean up all temporary records created during tests
+    if (!db) return;
+    // Clean up the records created by this suite.
     if (createdExpenseIds.length > 0) {
       await db.from('expenses').delete().in('id', createdExpenseIds);
     }
     if (createdPaymentIds.length > 0) {
       await db.from('payments').delete().in('id', createdPaymentIds);
     }
-    await db.from('expenses').delete().ilike('description', '%IDEMP%');
-    await db.from('payments').delete().ilike('reference', '%TEST%');
   });
 
   // =========================================================================
@@ -133,7 +138,7 @@ describe('ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПЕРЕД ЭТАПОМ C:
       expect(reqFinance.cashDeskAccess.canEdit).toBe(true);
 
       // SALES_MANAGER (Дадочон)
-      const reqManager = { user: { id: 3, email: 'manager1@tozon.tj', role: 'SALES_MANAGER' }, query: {}, body: {} };
+      const reqManager = { user: { id: 3, email: 'cashier@example.invalid', role: 'SALES_MANAGER' }, query: {}, body: {} };
       let managerNextCalled = false;
       await resolveCashDeskAccess(reqManager, {}, () => { managerNextCalled = true; });
       expect(managerNextCalled).toBe(true);
@@ -364,29 +369,15 @@ describe('ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПЕРЕД ЭТАПОМ C:
 
     it('1.3. Сценарий с двумя независимыми экземплярами backend (без общей памяти): ровно 1 РКО', async () => {
       const balanceBefore = await FinanceRepository.getCashDeskBalance(dadojonCashDeskId);
+      const { createServerProcess } = await import('../../../../ops/r16/cash-process.mjs');
       const multiInstanceKey = `MULTI_INSTANCE_${Date.now()}_C`;
 
-      // Имитация двух разных экземпляров бэкенда (Instance A и Instance B)
-      const instanceA = () => FinanceRepository.addExpense({
-        amount: 30,
-        currency: 'USD',
-        category: 'Офис',
-        recipient: 'Провайдер A',
-        description: 'Запрос от Instance A',
-        idempotency_key: multiInstanceKey
-      }, DADOJON_USER_ID, dadojonAccess);
-
-      const instanceB = () => FinanceRepository.addExpense({
-        amount: 30,
-        currency: 'USD',
-        category: 'Офис',
-        recipient: 'Провайдер B',
-        description: 'Запрос от Instance B',
-        idempotency_key: multiInstanceKey
-      }, DADOJON_USER_ID, dadojonAccess);
-
-      // Запуск параллельно от двух экземпляров
-      const [resA, resB] = await Promise.all([instanceA(), instanceB()]);
+      const payload = {
+        amount: 30, currency: 'USD', category: 'Офис', recipient: 'Fixture supplier',
+        description: 'R16 isolated cross-process expense', idempotency_key: multiInstanceKey
+      };
+      const args = [payload, DADOJON_USER_ID, dadojonAccess];
+      const [resA, resB] = await Promise.all([createServerProcess(args), createServerProcess(args)]);
 
       expect(resA.id).toBe(resB.id);
       expect(resA.reference).toBe(resB.reference);
@@ -429,7 +420,7 @@ describe('ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПЕРЕД ЭТАПОМ C:
   describe('7. Контроль выбора кассы при приеме платежа покупателя', () => {
     it('7.1. Попытка Дадочона подменить cash_desk_id на чужую кассу блокируется с 403 Forbidden', async () => {
       const reqTamper = {
-        user: { id: 3, email: 'manager1@tozon.tj', role: 'SALES_MANAGER' },
+        user: { id: 3, email: 'cashier@example.invalid', role: 'SALES_MANAGER' },
         query: {
           cash_desk_id: akmalCashDeskId // попытка запросить просмотр чужой кассы Акмалхона!
         },
@@ -446,7 +437,7 @@ describe('ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПЕРЕД ЭТАПОМ C:
 
     it('7.2. Если Дадочон не передает cash_desk_id, сервер автоматически привязывает его кассу', async () => {
       const reqAuto = {
-        user: { id: 3, email: 'manager1@tozon.tj', role: 'SALES_MANAGER' },
+        user: { id: 3, email: 'cashier@example.invalid', role: 'SALES_MANAGER' },
         query: {},
         body: {}
       };
@@ -464,32 +455,17 @@ describe('ДОПОЛНИТЕЛЬНЫЕ УСЛОВИЯ ПЕРЕД ЭТАПОМ C:
   // =========================================================================
   describe('5. Проверка обязательной авторизации маршрутов проверенным JWT', () => {
     it('5.4. Все 6 финансовых и платежных маршрутов защищены JWT (возврат 401 без токена)', async () => {
-      const { protect } = await import('../../../middleware/auth.middleware.js');
-      
       const protectedEndpoints = [
-        { path: '/api/finance/income', method: 'GET' },
-        { path: '/api/finance/expenses', method: 'GET' },
-        { path: '/api/finance/cashflow', method: 'GET' },
-        { path: '/api/finance/transfers', method: 'POST' },
-        { path: '/api/finance/convert', method: 'POST' },
-        { path: '/api/deals/1/payments', method: 'POST' },
+        ['/api/finance/income', 'GET'],
+        ['/api/finance/expenses', 'GET'],
+        ['/api/finance/cashflow', 'GET'],
+        ['/api/finance/transfers', 'POST'],
+        ['/api/finance/convert', 'POST'],
+        ['/api/deals/1/payments', 'POST']
       ];
-
-      for (const ep of protectedEndpoints) {
-        // Запрос без JWT токена с попыткой спуфинга в body/query
-        const reqUnauthenticated = {
-          cookies: {},
-          headers: {},
-          body: { role: 'ADMIN', user_id: 1 },
-          query: { role: 'ADMIN' }
-        };
-
-        let authError = null;
-        await protect(reqUnauthenticated, {}, (err) => { authError = err; });
-
-        expect(authError, `Маршрут ${ep.path} должен отклонять неавторизованные запросы`).toBeDefined();
-        expect(authError.statusCode).toBe(401);
-        expect(reqUnauthenticated.user).toBeUndefined();
+      for (const [path, method] of protectedEndpoints) {
+        const response = await fetch(`http://127.0.0.1:17842${path}`, { method });
+        expect(response.status, path).toBe(401);
       }
     });
 

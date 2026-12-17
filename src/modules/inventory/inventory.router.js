@@ -1,3 +1,4 @@
+import { allowedProjectIds, requireProjectAccess } from '../../middleware/projectAccess.js';
 import express from 'express';
 import { InventoryRepository } from './inventory.repository.js';
 import { AlternativeUnitsService } from './alternativeUnits.service.js';
@@ -107,6 +108,7 @@ router.post(['/units/batch-generate', '/projects/:projectId/batch-generate'], re
 router.get('/projects/:projectId/chessboard', async (req, res, next) => {
   try {
     const cleanProjectId = parseRequiredBigInt(req.params.projectId, 'projectId');
+    requireProjectAccess(allowedProjectIds(req.user), cleanProjectId);
     const chessboard = await InventoryRepository.getChessboard(cleanProjectId, req.query);
     res.status(200).json({ status: 'success', data: { chessboard } });
   } catch (error) { next(error); }

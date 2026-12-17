@@ -1,3 +1,4 @@
+import { allowedProjectIds, dealProjectId, requireProjectAccess } from '../../middleware/projectAccess.js';
 import express from 'express';
 import { getDB } from '../../db/connection.js';
 import { protect } from '../../middleware/auth.middleware.js';
@@ -22,6 +23,9 @@ router.get('/calendar', async (req, res, next) => {
       search = ''
     } = req.query;
 
+    const projectIds = allowedProjectIds(req.user);
+    if (project_id !== 'ALL') requireProjectAccess(projectIds, project_id);
+
     const todayStr = getDushanbeCurrentDateStr();
     const currentMonthStr = todayStr.substring(0, 7); // YYYY-MM
     const todayDate = new Date(todayStr);
@@ -33,9 +37,13 @@ router.get('/calendar', async (req, res, next) => {
       .select('id, contract_number, currency, status, final_price_minor, down_payment_minor, lead_id, unit_id, leads(full_name, phone), units(unit_number, floors(sections(buildings(projects(id, name)))))')
       .in('status', ['SIGNED', 'RESERVED']);
 
-    const { data: dealsData, error: dealsErr } = await dealsQuery;
+    const { data, error: dealsErr } = await dealsQuery;
     if (dealsErr) throw dealsErr;
 
+    const dealsData = (data || []).filter(deal => {
+      const id = String(dealProjectId(deal));
+      return (projectIds === null || projectIds.includes(id)) && (project_id === 'ALL' || id === String(project_id));
+    });
     const dealIds = (dealsData || []).map(d => d.id);
     if (dealIds.length === 0) {
       return res.status(200).json({

@@ -26,11 +26,33 @@ async function main() {
       assert.ok(payload.data.scenes.length > 0);
       assert.ok(payload.data.scenes.every(scene => scene.project_id === own));
       assert.equal((await request(`/api/projects/${other}/3d-scenes`))[0],403);
+      const ownUnit = own * 10;
+      const ownDeal = own === 7 ? 70 : 81;
+      const otherDeal = other === 7 ? 70 : 80;
+      const [chessStatus, chess] = await request(`/api/inventory/projects/${own}/chessboard`);
+      assert.equal(chessStatus, 200);
+      assert.deepEqual(chess.data.chessboard.map(x => x.id), [ownUnit]);
+      assert.equal((await request(`/api/inventory/projects/${other}/chessboard`))[0], 403);
+      assert.equal((await request(`/api/deals/${ownDeal}`))[0], 200);
+      assert.equal((await request(`/api/deals/${otherDeal}`))[0], 403);
+      const [debtorsStatus, debtors] = await request('/api/deals?status=SIGNED&paymentType=INSTALLMENT');
+      assert.equal(debtorsStatus, 200);
+      assert.deepEqual(debtors.data.deals.map(x => x.id), [ownDeal]);
+      assert.equal((await request(`/api/deals?projectId=${other}`))[0], 403);
+      const [calendarStatus, calendar] = await request('/api/finance/calendar');
+      assert.equal(calendarStatus, 200);
+      assert.deepEqual(calendar.data.items.map(x => x.project_id), [own]);
+      assert.deepEqual(calendar.data.overdueItems.map(x => x.project_id), [own]);
+      assert.equal(calendar.data.summary.overdueAmountUsd, own === 7 ? 300 : 600);
+      assert.equal((await request(`/api/finance/calendar?project_id=${other}`))[0], 403);
+      const [statsStatus, stats] = await request('/api/deals/stats');
+      assert.equal(statsStatus, 200);
+      assert.equal(stats.data.total_signed_revenue_minor, own === 7 ? 30000 : 150000);
       assert.equal((await request('/api/auth/logout',{}))[0],200);
       assert.equal((await request('/api/auth/me'))[0],401);
       await ctx.close();
     }
-    console.log('Browser passed: login, logout and project-scoped 3D through the CRM API and Supabase Data API');
+    console.log('Browser passed: login, logout, project-scoped 3D, chessboard, deals/debtors and calendar through the CRM API and Supabase Data API');
   } finally {
     await browser.close();
   }
