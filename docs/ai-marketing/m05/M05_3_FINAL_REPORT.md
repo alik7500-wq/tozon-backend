@@ -1,29 +1,29 @@
 # M05.3 — Financial Data Sources Integration & Sandbox Validation Final Report
 
-**Дата:** `16.12.2026` (Asia/Dushanbe) · **Ветка:** `feat/ai-marketing` (Marketing Sandbox)
+**Обновлено:** `17.12.2026` (M05.3.2 Cloud Acceptance & Final Closure) · **Ветка:** `feat/ai-marketing` (Marketing Sandbox)
 
 ---
 
-## 1. Итоговые статусы приёмки M05.3 (14 статусов)
+## 1. Итоговые статусы приёмки M05.3.2 (11 обязательных статусов)
 
-- **M05.3:** **`PARTIAL`** *(все локальные компоненты, адаптер, правила учёта, сверки, 8 реальных браузерных скриншотов и полная регрессия — `PASS`; облачное применение миграции `091` в `sxhbruwgjaeoritzpmkh` ожидает запуска SQL владельцем)*
-- **MIGRATION 091 CLOUD:** **`BLOCKED`** *(PGlite `up`/`down`/RLS — `PASS`; облачное применение в `sxhbruwgjaeoritzpmkh` ожидает запуска владельцем по `M05_3_MIGRATION_091_REPORT.md`)*
-- **BROWSER ACCEPTANCE:** **`PASS`** *(8 реальных браузерных скриншотов всех 6 экранов + Desktop 1440×1050, Tablet 768×1200, Mobile 390×1200; мобильный overflow исправлен и перепроверен)*
-- **CRM SOURCE MAPPING:** **`PARTIAL`** *(11 основных таблиц CRM `VERIFIED` по локальным миграциям `001–091`; реализация бартера и себестоимость `MISSING`, переселение и блоки `AB`/`VG` `UNVERIFIED` до согласованных read-only запросов M05.4)*
-- **FINANCIAL ADAPTER:** **`PASS`** *(`SandboxFinancialDataAdapter` read-only + idempotency + RBAC + Zero-PII; `ProductionCrmFinancialAdapterStub` отключён по умолчанию)*
-- **ATTRIBUTION:** **`PASS`** *(First/Last Touch, мульти-лиды/мульти-договоры, DIRECT/ORGANIC/UNKNOWN, ручной override, 0 двойного учёта)*
-- **FX INTEGRATION:** **`PARTIAL`** *(4-уровневый исторический приоритет и защита от подмены текущим курсом — `PASS`; реальный исторический backfill НБТ/Эсхата отложен до утверждения источника владельцем)*
-- **SANDBOX RECONCILIATION:** **`PASS`** *(11/11 контрольных сверок, `discrepanciesCount: 0` на Sandbox fixtures)*
-- **REAL DATA RECONCILIATION:** **`NOT_STARTED`** *(выделено в M05.4 после разрешения владельца)*
-- **PROJECT ISOLATION:** **`PASS`**
-- **DATA SECURITY:** **`PASS`** *(0 обращений к Production DB, RLS + FORCE RLS, Zero-PII, Sandbox DB Guard `4/4` PASS)*
-- **REGRESSION:** **`PASS`** *(Backend `29/29` файлов / `169/169` тестов + Frontend `6/6` файлов / `15/15` тестов + Vite Production Build)*
-- **M05.4:** **`READY`** *(после применения миграции `091` в облачной Sandbox и отдельного разрешения владельца на согласованные read-only запросы из `M05_3_PRODUCTION_READ_ONLY_PLAN.md`)*
+- **MIGRATION 091 CLOUD:** **`PASS`** *(применена владельцем 17.12.2026 в `tozon-marketing-sandbox` / `sxhbruwgjaeoritzpmkh`, 6/6 объектов PASS)*
+- **CLOUD RLS:** **`PASS`** *(RLS = enabled, FORCE RLS = enabled на всех 3 таблицах)*
+- **CLIENT ACCESS SECURITY:** **`UNVERIFIED`** *(table & sequence ACLs для `PUBLIC`/`anon`/`authenticated` = `PASS`; column-level privileges и наследуемые роли не инспектировались агентом напрямую)*
+- **DATA PRESERVATION:** **`PASS`** *(`queue_total=15`, `leads_total=13`, полные контрольные суммы строк до и после миграции идентичны)*
+- **SCHEMA PARITY:** **`UNVERIFIED`** *(verbatim SQL `5ae1732` выполнен успешно, PGlite PASS; сырой дамп колонок/индексов/ограничений облака не инспектировался агентом напрямую)*
+- **SERVER ACCESS:** **`UNVERIFIED`** *(прямой доступ агента к `sxhbruwgjaeoritzpmkh` отсутствует; адаптер работает поверх Sandbox fixtures)*
+- **BACKUP:** **`UNVERIFIED`** *(нет доступа агента к Supabase Dashboard Backups)*
+- **REGRESSION:** **`PASS`** *(Backend `30/30` файлов / `170/170` тестов + Frontend `6/6` файлов / `15/15` тестов + Vite Production Build `PASS`)*
+- **M05.3:** **`PARTIAL`** *(облачная миграция `091`, RLS, сохранность данных, браузерная приёмка, 11/11 Sandbox сверок и полная регрессия = `PASS`; 4 узких облачных пункта честно помечены `UNVERIFIED` до опциональной 1-запросной проверки владельцем)*
+- **M05.4:** **`READY`** *(детальный план read-only сверки реальных данных TOZON CRM подготовлен в `M05_3_PRODUCTION_READ_ONLY_PLAN.md`; не запускать без отдельного разрешения владельца)*
 - **PRODUCTION:** **`BLOCKED`**
 
 ---
 
-## 2. Неподтверждённые источники и оставшиеся риски
+## 2. Сводка выполненных компонентов M05.3–M05.3.2
 
-- **Неподтверждённые источники:** таблица реализации бартерного имущества (`MISSING`), SQL-схема переселения и компенсационной площади (`UNVERIFIED`), точный маппинг блоков `AB`/`VG` в `buildings`/`cash_desks` (`UNVERIFIED`), себестоимость строительства для `ROI` (`MISSING` → `ROI = N/A`), реальный исторический backfill курсов НБТ/Эсхата.
-- **Оставшиеся риски:** необходимость применения миграции `091` в `sxhbruwgjaeoritzpmkh` владельцем перед M05.4; синтетические тесты подтверждают математику и архитектуру, но не заменяют реальную сверку с Production CRM в M05.4.
+- **Cloud Migration `091`:** `docs/ai-marketing/m05/M05_3_MIGRATION_091_REPORT.md`, `docs/ai-marketing/m05/M05_3_CLOUD_FINAL_ACCEPTANCE.md`.
+- **Browser Acceptance:** `PASS` (8 реальных скриншотов всех 6 экранов + Desktop/Tablet/Mobile; мобильный overflow исправлен).
+- **Financial Adapter & Accounting Rules:** `SandboxFinancialDataAdapter` (read-only, Zero-PII), fail-closed `ProductionCrmFinancialAdapterStub`, бартер (5-компонентная реализация), переселение/компенсации, контуры `AB`/`VG` и исключение `INTERNAL_TRANSFER`, 4-уровневый приоритет исторического FX, `ROI = N/A`.
+- **Sandbox Reconciliation:** `11/11 PASS` (`discrepanciesCount: 0` на синтетических Sandbox fixtures).
+- **Real Data Reconciliation:** `NOT_STARTED` (вынесено в M05.4 по отдельному разрешению владельца).

@@ -1,38 +1,27 @@
-# M05.3 — Migration 091 Cloud Sandbox Report
+# M05.3 / M05.3.2 — Migration 091 Cloud Sandbox Report
 
-**Дата:** `16.12.2026` · **Целевая БД Sandbox:** `sxhbruwgjaeoritzpmkh` (`aws-1-eu-central-1.pooler.supabase.com:6543`)  
-**Статус `MIGRATION 091 CLOUD`:** **`BLOCKED`** *(локальный PGlite PASS; облачное применение ожидает запуска владельцем в SQL Editor `sxhbruwgjaeoritzpmkh`, т.к. пароль БД намеренно не хранится на диске агента).*
+**Дата обновления:** `17.12.2026` · **Целевая БД Sandbox:** `tozon-marketing-sandbox` (`sxhbruwgjaeoritzpmkh`)  
+**Статус `MIGRATION 091 CLOUD`:** **`PASS`** *(применено владельцем 17.12.2026 в единой транзакции `BEGIN / COMMIT` через Supabase SQL Editor; результат `Success. No rows returned`)*.
 
 ---
 
-## 1. Безопасный порядок применения миграции `091` владельцем в `sxhbruwgjaeoritzpmkh`
+## 1. Подтверждённые факты облачного применения
 
-### Шаг 1. Предварительная проверка (Pre-check)
-```sql
--- 1. Проверка, что подключена именно Sandbox БД (10 существующих таблиц mkt_*)
-SELECT table_name FROM information_schema.tables
-WHERE table_schema = 'public' AND table_name LIKE 'mkt_%' ORDER BY table_name;
+- **Файл миграции:** `src/db/migrations/091_mkt_financial_analytics_foundation.sql` (коммит `5ae17328fbbe47283766db9b1adf05f019f19ce3`, ветка `feat/ai-marketing`).
+- **Автоматическая проверка SQL в PGlite:** `src/modules/marketing/__tests__/m05_3_1_migration091SqlChecks.test.js` — **PASS** (Preflight, транзакционная миграция + идемпотентный повтор, Postflight с `aclexplode` / `grantee = 0` и sequence ACL, Guarded Rollback с `LOCK TABLE IN ACCESS EXCLUSIVE MODE`).
+- **Созданные и подтверждённые Postflight объекты (6/6 PASS):**
+  1. `public.mkt_fx_rate_snapshots` + `public.mkt_fx_rate_snapshots_id_seq`
+  2. `public.mkt_financial_source_overrides` + `public.mkt_financial_source_overrides_id_seq`
+  3. `public.mkt_analytics_test_exclusions` + `public.mkt_analytics_test_exclusions_id_seq`
+- **Безопасность:**
+  - `RLS = enabled`, `FORCE RLS = enabled` на всех 3 таблицах;
+  - `PUBLIC` ACL (`grantee = 0`), `anon` и `authenticated` права на таблицы и последовательности отсутствуют.
+- **Сохранность данных M01–M04 (100% совпадение Preflight и Postflight):**
+  - `mkt_lead_ingest_queue`: `15` записей, checksum `d1d4552d77a4c363988f38dd83575653`;
+  - `mkt_sandbox_leads`: `13` записей, checksum `299fbecefce0cc4ec89ec2d37a0a449b`.
 
--- 2. Фиксация исходных счётчиков (ожидается queue=15, leads=13)
-SELECT COUNT(*)::int AS queue_total FROM public.mkt_lead_ingest_queue;
-SELECT COUNT(*)::int AS leads_total, MAX(id)::int AS max_lead_id FROM public.mkt_sandbox_leads;
-```
+## 2. Повторный запуск и откат
 
-### Шаг 2. Идемпотентное применение `091_mkt_financial_analytics_foundation.sql`
-Скопировать и выполнить содержимое `D:\tozon-crm-marketing\server\src\db\migrations\091_mkt_financial_analytics_foundation.sql` (создаёт `mkt_fx_rate_snapshots`, `mkt_financial_source_overrides`, `mkt_analytics_test_exclusions` с `RLS = true`, `FORCE RLS = true`, `REVOKE ALL` от `PUBLIC`, `anon`, `authenticated`).
-
-### Шаг 3. Пост-проверка (Post-check)
-```sql
-SELECT c.relname, c.relrowsecurity AS rls, c.relforcerowsecurity AS force_rls,
-       has_table_privilege('anon', c.oid, 'SELECT') AS anon_sel,
-       has_table_privilege('authenticated', c.oid, 'SELECT') AS auth_sel
-FROM pg_class c
-WHERE c.relname IN ('mkt_fx_rate_snapshots','mkt_financial_source_overrides','mkt_analytics_test_exclusions')
-ORDER BY c.relname;
-
-SELECT COUNT(*)::int AS queue_total FROM public.mkt_lead_ingest_queue;
-SELECT COUNT(*)::int AS leads_total FROM public.mkt_sandbox_leads;
-```
-
-### Шаг 4. Безопасный Rollback (при необходимости)
-Выполнить `D:\tozon-crm-marketing\server\src\db\migrations\091_mkt_financial_analytics_foundation.down.sql` (`DROP TABLE IF EXISTS` для 3 новых таблиц; существующие 10 таблиц M04 и 13 лидов не затрагиваются).
+- **Повторно миграцию `091` в `sxhbruwgjaeoritzpmkh` НЕ применять.**
+- **Emergency Rollback:** выполнять исключительно при критической необходимости и после отдельного согласования с использованием защищённого скрипта с `LOCK TABLE ... IN ACCESS EXCLUSIVE MODE` и проверкой `COUNT(*) = 0` (не удаляет непустые таблицы автоматически и не затрагивает таблицы M01–M04).
+- Подробная матрица проверок и `UNVERIFIED`-пунктов зафиксирована в `docs/ai-marketing/m05/M05_3_CLOUD_FINAL_ACCEPTANCE.md`.
