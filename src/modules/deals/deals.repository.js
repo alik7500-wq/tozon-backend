@@ -1037,7 +1037,8 @@ export class DealsRepository {
     const { count: paymentsCount } = await db.from('payments').select('*', { count: 'exact', head: true }).eq('deal_id', id);
     const hasPaidPayments = (paymentsCount || 0) > 0;
 
-    const keepsCustomSchedule = existingDeal.installment_type && existingDeal.installment_type !== 'ANNUITY';
+    // Only HYBRID keeps a custom shape; INCREASING_BALANCE is annuity-based and may be rebuilt equally.
+    const keepsCustomSchedule = existingDeal.installment_type === 'HYBRID';
     // Correct the agreed term atomically without changing receipt history or contract price.
     if ((data.first_payment_date !== undefined || data.installment_interval_months !== undefined || (hasPaidPayments && data.installment_months !== undefined && Number(data.installment_months) !== Number(existingDeal.installment_months))) && existingDeal.payment_type === 'INSTALLMENT') {
       if (keepsCustomSchedule) throw new AppError('Срок и даты гибридного графика пока меняются только через новый график. Перестройка равными платежами отключена, чтобы не потерять доплаты.', 400);

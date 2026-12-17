@@ -1,9 +1,10 @@
 import { AppError } from '../../shared/errors/errorHandler.js';
 
 export const INSTALLMENT_TYPES = Object.freeze(['ANNUITY', 'HYBRID', 'INCREASING_BALANCE']);
-// Types with an agreed schedule calculation. INCREASING_BALANCE is listed in the wizard
-// but refused until its rules are agreed with the owner.
-export const CALCULATED_INSTALLMENT_TYPES = Object.freeze(['ANNUITY', 'HYBRID']);
+// Types with an agreed schedule calculation. INCREASING_BALANCE is created as an annuity;
+// after a partial payment the database trigger spreads the shortfall equally over later months
+// (migration 20261217110000_increasing_balance_rebalance.sql).
+export const CALCULATED_INSTALLMENT_TYPES = Object.freeze(['ANNUITY', 'HYBRID', 'INCREASING_BALANCE']);
 
 export const HYBRID_DEFAULTS = Object.freeze({ regular_share_percent: 40, top_up_every_months: 6 });
 

@@ -9,8 +9,9 @@ describe('installment type', () => {
     expect(resolveInstallmentType({ payment_type: 'INSTALLMENT' })).toBe('ANNUITY');
     expect(prepareInstallmentPlan({ payment_type: 'INSTALLMENT' })).toEqual({ installment_type: 'ANNUITY', installment_settings: null });
   });
-  it('refuses INCREASING_BALANCE until its rules are agreed', () => {
-    expect(() => resolveInstallmentType({ payment_type: 'INSTALLMENT', installment_type: 'INCREASING_BALANCE' })).toThrow(/настраивается/);
+  it('accepts INCREASING_BALANCE as an annuity-built schedule', () => {
+    expect(resolveInstallmentType({ payment_type: 'INSTALLMENT', installment_type: 'increasing_balance' })).toBe('INCREASING_BALANCE');
+    expect(prepareInstallmentPlan({ payment_type: 'INSTALLMENT', installment_type: 'INCREASING_BALANCE' })).toEqual({ installment_type: 'INCREASING_BALANCE', installment_settings: null });
   });
   it('rejects unknown values and stores ANNUITY for full payment', () => {
     expect(() => resolveInstallmentType({ payment_type: 'INSTALLMENT', installment_type: 'BALLOON' })).toThrow(/Неизвестный/);
