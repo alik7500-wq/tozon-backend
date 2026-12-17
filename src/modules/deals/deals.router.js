@@ -11,7 +11,7 @@ import rateLimit from 'express-rate-limit';
 import { buyerIdentity,buyerMaterials,buyerCommunications } from '../buyer-portal/instance.js';
 import multer from 'multer';
 import { buyerEnabled, BuyerPortalError } from '../buyer-portal/identity.service.js';
-import { hasSection, canRecordOwnDealPayment } from '../../middleware/sectionAccess.js';
+import { hasSection, canRecordOwnDealPayment, canRecordDealPayment } from '../../middleware/sectionAccess.js';
 import { assignedCustomerProjectIds, isProjectSalesManager, projectCustomerDeal, sameDealOwner } from './projectCustomerAccess.js';
 
 const router = express.Router();
@@ -316,7 +316,26 @@ router.post('/:id/extend-reservation', requireOwnDealForWrite, async (req, res, 
 });
 
 
-router.post('/:id/payments', requireOwnDealForWrite, resolveCashDeskAccess, async (req, res, next) => {
+// Свои сделки — как раньше. Чужую подписанную сделку своего проекта менеджер с правом «ПКО из сделки»
+// может только оплатить (наличными, в кассу «только для ПКО из сделки»); менять её он по-прежнему не может.
+async function requireDealPaymentScope(req, _res, next) {
+  if (!isProjectSalesManager(req.user)) return next();
+  try {
+    const id = parseRequiredBigInt(req.params.id, 'id');
+    const deal = await DealsRepository.findPaymentScope(id);
+    if (deal && sameDealOwner(req.user, deal)) return next();
+    const inOwnProjects = deal?.project_id != null && assignedCustomerProjectIds(req.user).includes(String(deal.project_id));
+    if (deal && deal.status === 'SIGNED' && inOwnProjects && canRecordDealPayment(req.user)) {
+      req.otherDealPayment = true;
+      return next();
+    }
+    throw new AppError('Изменять можно только закреплённые сделки', 403);
+  } catch (error) {
+    next(error);
+  }
+}
+
+router.post('/:id/payments', requireDealPaymentScope, resolveCashDeskAccess, async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');
     const { 
@@ -350,7 +369,7 @@ router.post('/:id/payments', requireOwnDealForWrite, resolveCashDeskAccess, asyn
 
     // Менеджер, которому открыт только «ПКО из сделки» (без права на раздел ПКО),
     // принимает оплату только наличными в разрешённую кассу.
-    const dealPaymentOnly = !hasSection(req.user, 'finance.payments', true) && canRecordOwnDealPayment(req.user);
+    const dealPaymentOnly = req.otherDealPayment || (!hasSection(req.user, 'finance.payments', true) && canRecordOwnDealPayment(req.user));
     if (dealPaymentOnly && sm !== 'CASH') {
       return next(new AppError('Из сделки менеджер оформляет только кассовый ПКО (наличные)', 403));
     }
@@ -358,7 +377,9 @@ router.post('/:id/payments', requireOwnDealForWrite, resolveCashDeskAccess, asyn
     let finalCashDeskId = cash_desk_id;
     if (sm === 'CASH' && req.cashDeskAccess && !req.cashDeskAccess.isAdmin) {
       // Для менеджера касса зачисления должна входить в список разрешенных для приема платежа по сделке
-      const allowedDeskIds = req.cashDeskAccess.dealIncomeDeskIds || req.cashDeskAccess.incomeDeskIds || [];
+      const allowedDeskIds = req.otherDealPayment
+        ? (req.cashDeskAccess.dealOnlyIncomeDeskIds || [])
+        : (req.cashDeskAccess.dealIncomeDeskIds || req.cashDeskAccess.incomeDeskIds || []);
       if (!allowedDeskIds.includes(finalCashDeskId)) {
         return next(new AppError('Выбранная касса недоступна для зачисления средств', 403));
       }
@@ -404,7 +425,8 @@ router.post('/:id/payments', requireOwnDealForWrite, resolveCashDeskAccess, asyn
     res.status(statusCode).json({
       status: 'success',
       data: {
-        deal: dealData,
+        // По чужой сделке менеджер получает тот же сокращённый вид, что и в списке своего проекта.
+        deal: req.otherDealPayment ? projectCustomerDeal(req.user, dealData) : dealData,
         payment: paymentData,
         payment_id: paymentData?.id || null,
         is_duplicate: Boolean(result.isDuplicate)

@@ -21,8 +21,11 @@ export const hasSection = (user, key, write = false) => {
   return permissions.includes('*') || permissions.includes(key);
 };
 export const DEAL_PAYMENT_PERMISSION = 'deals.payments';
-export const canRecordOwnDealPayment = user =>
+// Менеджер с правом «ПКО из сделки»: свои сделки, а также чужие подписанные сделки своих проектов
+// (по чужим — только наличными и только в кассы «только для ПКО из сделки»).
+export const canRecordDealPayment = user =>
   isProjectSalesManager(user) && hasSection(user, DEAL_PAYMENT_PERMISSION, true);
+export const canRecordOwnDealPayment = canRecordDealPayment;
 export const canReadProjectPaymentCalendar = user =>
   isProjectSalesManager(user) && hasSection(user, 'deals.view')
   && (hasSection(user, 'finance.debtors') || hasSection(user, 'finance.payment_calendar'));

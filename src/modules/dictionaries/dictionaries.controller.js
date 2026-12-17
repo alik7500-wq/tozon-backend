@@ -13,7 +13,10 @@ export const getDictionaryItems = async (req, res) => {
     if (type === 'CASH_DESK' && req.cashDeskAccess && (!req.cashDeskAccess.isAdmin || (isIncomePurpose && req.cashDeskAccess.matrixPermissions && !req.cashDeskAccess.allWritableDesks))) {
       if (isIncomePurpose) {
         // Для ПКО из сделки — ещё и кассы «только для ПКО из сделки».
-        const allowedIncomeIds = (isDealIncomePurpose && req.cashDeskAccess.dealIncomeDeskIds)
+        // Оплата по чужой сделке своего проекта — только кассы «только для ПКО из сделки».
+        const otherDealScope = isDealIncomePurpose && req.query.deal_scope === 'other';
+        const allowedIncomeIds = (otherDealScope && (req.cashDeskAccess.dealOnlyIncomeDeskIds || []))
+          || (isDealIncomePurpose && req.cashDeskAccess.dealIncomeDeskIds)
           || req.cashDeskAccess.incomeDeskIds || [req.cashDeskAccess.cashDeskId];
         data = (data || []).filter(d => allowedIncomeIds.includes(d.id) || allowedIncomeIds.includes(d.code));
       } else {

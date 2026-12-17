@@ -28,6 +28,7 @@ export const resolveCashDeskAccess = async (req, res, next) => {
         viewableDeskIds: [],
         incomeDeskIds: [],
         dealIncomeDeskIds: [],
+        dealOnlyIncomeDeskIds: [],
         expenseDeskIds: [],
         canView: true,
         canCreateIncome: !matrixPermissions || canWriteIncome,
@@ -163,6 +164,8 @@ export const resolveCashDeskAccess = async (req, res, next) => {
       viewableDeskIds,
       incomeDeskIds,
       dealIncomeDeskIds,
+      // Кассы «только для ПКО из сделки» — сюда менеджер принимает оплату и по чужим сделкам своих проектов.
+      dealOnlyIncomeDeskIds,
       expenseDeskIds,
       canView: viewableDeskIds.length > 0,
       canCreateIncome: incomeDeskIds.length > 0 && (!matrixPermissions || canWriteIncome),

@@ -221,6 +221,20 @@ export class DealsRepository {
     };
   }
 
+  // Owner, status and project of a deal: enough to decide whether a manager may record a receipt on it.
+  static async findPaymentScope(id) {
+    const { data, error } = await getDB().from('deals')
+      .select('responsible_user_id, status, units ( floors ( sections ( buildings ( project_id ) ) ) )')
+      .eq('id', id).maybeSingle();
+    if (error) throw error;
+    if (!data) return null;
+    return {
+      responsible_user_id: data.responsible_user_id,
+      status: data.status,
+      project_id: data.units?.floors?.sections?.buildings?.project_id ?? null
+    };
+  }
+
   static async findOwner(id) {
     const { data, error } = await getDB().from('deals').select('responsible_user_id').eq('id', id).maybeSingle();
     if (error) throw error;
