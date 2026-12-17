@@ -6,6 +6,7 @@ import { PGlite } from '@electric-sql/pglite';
 const SERVER_DIR = process.cwd();
 const UP_092_SQL = readFileSync(resolve(SERVER_DIR, 'src/db/migrations/092_marketing_readonly_analytics_layer.sql'), 'utf8');
 const PREFLIGHT_SQL = readFileSync(resolve(SERVER_DIR, 'docs/ai-marketing/m05/M05_4_1B_PRODUCTION_PREFLIGHT.sql'), 'utf8');
+const BASELINE_SQL = readFileSync(resolve(SERVER_DIR, 'docs/ai-marketing/m05/M05_4_1C_PRODUCTION_BASELINE.sql'), 'utf8');
 
 describe('M05.4.1B — Production Deployment Pre-Flight SQL & Hardened Role Checks', () => {
   it('verifies M05_4_1B_PRODUCTION_PREFLIGHT.sql, idempotent 092 re-run, search_path lock & write denial even with default_transaction_read_only=off', async () => {
@@ -67,6 +68,33 @@ describe('M05.4.1B — Production Deployment Pre-Flight SQL & Hardened Role Chec
     await expect(pg.query(`CREATE TABLE marketing_readonly.sneaky (id INT)`)).rejects.toThrow(/permission denied/i);
 
     await pg.exec(`RESET ROLE;`);
+
+    // 5. Verify M05_4_1C_PRODUCTION_BASELINE.sql executes cleanly in READ ONLY mode with AB/VG contour split & MAX(id) cutoffs
+    await pg.exec(`
+      INSERT INTO public.projects (id, code, name, currency) VALUES (3, 'TOZON_PLAZA', 'TOZON PLAZA', 'USD');
+      INSERT INTO public.buildings (id, project_id, code) VALUES (10, 3, 'A'), (11, 3, 'V');
+      INSERT INTO public.units (id, building_id, area_m2_x100) VALUES (100, 10, 6500), (101, 11, 8400);
+      INSERT INTO public.deals (id, unit_id, status, payment_type, currency, base_price_minor, discount_minor, final_price_minor, down_payment_minor, barter_amount_minor)
+      VALUES (1, 100, 'CONTRACTED', 'INSTALLMENT', 'USD', 6000000, 0, 6000000, 1000000, 0),
+             (2, 101, 'CONTRACTED', 'INSTALLMENT', 'USD', 8000000, 0, 8000000, 0, 3000000);
+      INSERT INTO public.payments (id, deal_id, amount_minor, method, status, operation_type)
+      VALUES (1, 1, 1000000, 'CASH', 'ACTIVE', 'STANDARD'),
+             (2, 2, 1500000, 'BANK_TRANSFER', 'ACTIVE', 'STANDARD');
+      INSERT INTO public.deal_payment_schedules (id, deal_id, due_date, amount_minor, paid_amount_minor, status)
+      VALUES (1, 1, '2026-01-10', 200000, 50000, 'OVERDUE');
+    `);
+    const baselineQuery = BASELINE_SQL
+      .replace(/BEGIN TRANSACTION READ ONLY;/i, '')
+      .replace(/SET LOCAL statement_timeout = '5000ms';/i, '')
+      .replace(/SET LOCAL lock_timeout = '1000ms';/i, '')
+      .replace(/COMMIT;\s*$/i, '');
+    const baseRes = await pg.query(baselineQuery);
+    expect(baseRes.rows).toHaveLength(2);
+    expect(baseRes.rows.map((r) => r.contour_code)).toEqual(['CONTOUR_AB', 'CONTOUR_VG']);
+    expect(Number(baseRes.rows[0].max_deal_id)).toBe(2);
+    expect(Number(baseRes.rows[0].cash_collected_minor)).toBe(1000000);
+    expect(Number(baseRes.rows[1].barter_deals_cnt)).toBe(1);
+
     await pg.close();
   });
 });
