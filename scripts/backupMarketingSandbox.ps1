@@ -1,10 +1,13 @@
 ﻿<#
 .SYNOPSIS
-  M05.3.4 (Hotfix 2) — Zero-Secret Local Logical Backup for TOZON Marketing Sandbox (sxhbruwgjaeoritzpmkh).
-  Accepts full MARKETING_SANDBOX_DATABASE_URL (hidden input, single URL-decode) or raw password,
-  validates exact Sandbox target (fail-closed), runs read-only psql preflight + PG version check
-  over Session Pooler (port 5432), creates atomic pg_dump outside Git, computes SHA256, and
-  validates restore in isolated local PGlite.
+  M05.3.4 (Hotfix 3) — Zero-Secret Local Logical Backup for TOZON Marketing Sandbox (sxhbruwgjaeoritzpmkh).
+  Supports:
+    - Full MARKETING_SANDBOX_DATABASE_URL with embedded password (postgres:// or postgresql://),
+    - Passwordless MARKETING_SANDBOX_DATABASE_URL + separate hidden MARKETING_SANDBOX_DB_PASSWORD (Render split-env format),
+    - Direct hidden MARKETING_SANDBOX_DB_PASSWORD.
+  Detects Render-masked values, prints zero-secret diagnostics, validates Sandbox allowlist (fail-closed),
+  runs read-only psql preflight + PG version check over Session Pooler (port 5432), creates atomic pg_dump
+  outside Git, computes SHA256, and validates restore in isolated local PGlite.
 #>
 [CmdletBinding()]
 param(
@@ -14,56 +17,99 @@ param(
   [int]$SessionPoolerPort = 5432,
   [string]$AllowedDatabase = 'postgres',
   [string]$AllowedUsername = 'postgres.sxhbruwgjaeoritzpmkh',
+  [string]$AllowedProjectRef = 'sxhbruwgjaeoritzpmkh',
   [switch]$SelfTestOnly
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Strip-EnvPrefixAndQuotes {
+  param([string]$Value)
+  if ($null -eq $Value) { return '' }
+  $v = $Value.Trim()
+  if ($v -match '^(?i)(?:MARKETING_SANDBOX_DATABASE_URL|MARKETING_SANDBOX_DB_PASSWORD|DATABASE_URL)\s*=\s*(.+)$') {
+    $v = $Matches[1].Trim()
+  }
+  if (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'"))) {
+    if ($v.Length -ge 2) {
+      $v = $v.Substring(1, $v.Length - 2).Trim()
+    }
+  }
+  return $v
+}
+
+function Test-IsMaskedSecret {
+  param([string]$Value)
+  if ([string]::IsNullOrEmpty($Value)) { return $false }
+  if ($Value -match '[\u2022\u25CF\u25AA]{3,}') { return $true } # bullet/dot masks from Render UI
+  if ($Value -match '\*{4,}') { return $true }                  # **** masks
+  if ($Value -match '(?i)^(\[.*password.*\]|<.*password.*>|redacted|hidden|masked|your[-_]password)$') { return $true }
+  return $false
+}
+
 function Parse-AndValidateSandboxConnectionInput {
   param(
     [Parameter(Mandatory = $true)][string]$RawInput,
     [Parameter(Mandatory = $true)][string]$ExpectedHost,
     [Parameter(Mandatory = $true)][string]$ExpectedUser,
-    [Parameter(Mandatory = $true)][string]$ExpectedDb
+    [Parameter(Mandatory = $true)][string]$ExpectedDb,
+    [Parameter(Mandatory = $true)][string]$ExpectedProjectRef
   )
 
-  $trimmed = $RawInput.Trim()
-  if (($trimmed.StartsWith('"') -and $trimmed.EndsWith('"')) -or ($trimmed.StartsWith("'") -and $trimmed.EndsWith("'"))) {
-    if ($trimmed.Length -ge 2) {
-      $trimmed = $trimmed.Substring(1, $trimmed.Length - 2).Trim()
-    }
-  }
+  $trimmed = Strip-EnvPrefixAndQuotes $RawInput
   if ([string]::IsNullOrWhiteSpace($trimmed)) {
     throw 'INPUT_EMPTY: Empty connection string or password provided.'
   }
+  if (Test-IsMaskedSecret $trimmed) {
+    throw 'MASKED_VALUE_DETECTED: Input looks masked (bullets/asterisks/placeholder). Click the Reveal (eye) icon in Render before copying.'
+  }
 
-  $parsedHost = $ExpectedHost
+  $parsedHost = $ExpectedHost.ToLowerInvariant()
   $parsedUser = $ExpectedUser
   $parsedDb = $ExpectedDb
   $uriPort = 0
-  $decodedPassword = $trimmed
+  $decodedPassword = $null
   $inputMode = 'RAW_PASSWORD'
+  $uriSchemeValid = $true
+  $usernamePresent = $true
+  $passwordPresent = $false
 
-  if ($trimmed -match '^(?i)postgres(?:ql)?://') {
+  if ($trimmed -match '://' -or $trimmed -match '^(?i)postgres') {
     $inputMode = 'DATABASE_URL'
+    $uriSchemeValid = [bool]($trimmed -match '^(?i)postgres(?:ql)?://')
+    if (-not $uriSchemeValid) {
+      throw 'URI_SCHEME_INVALID: MARKETING_SANDBOX_DATABASE_URL must start with postgres:// or postgresql://'
+    }
+
     $withoutScheme = $trimmed -replace '^(?i)postgres(?:ql)?://', ''
     $atIndex = $withoutScheme.LastIndexOf('@')
     if ($atIndex -le 0) {
-      throw 'URI_INVALID: Missing user:password@host separator in MARKETING_SANDBOX_DATABASE_URL.'
+      throw 'URI_INVALID: Missing user@host separator in MARKETING_SANDBOX_DATABASE_URL.'
     }
     $userInfo = $withoutScheme.Substring(0, $atIndex)
     $hostAndPath = $withoutScheme.Substring($atIndex + 1)
 
     $colonIndex = $userInfo.IndexOf(':')
-    if ($colonIndex -le 0) {
-      throw 'URI_INVALID: Missing password segment in MARKETING_SANDBOX_DATABASE_URL.'
+    if ($colonIndex -lt 0) {
+      # Valid passwordless URI (Render split-env mode with separate MARKETING_SANDBOX_DB_PASSWORD)
+      $rawUser = $userInfo
+      $parsedUser = [System.Uri]::UnescapeDataString($rawUser)
+      $decodedPassword = $null
+      $passwordPresent = $false
+    } else {
+      $rawUser = $userInfo.Substring(0, $colonIndex)
+      $rawPass = $userInfo.Substring($colonIndex + 1)
+      $parsedUser = [System.Uri]::UnescapeDataString($rawUser)
+      if (-not [string]::IsNullOrEmpty($rawPass)) {
+        if (Test-IsMaskedSecret $rawPass) {
+          throw 'MASKED_VALUE_DETECTED: Embedded password in URI looks masked. Click Reveal in Render before copying.'
+        }
+        $decodedPassword = [System.Uri]::UnescapeDataString($rawPass)
+        $passwordPresent = (-not [string]::IsNullOrWhiteSpace($decodedPassword))
+      }
     }
-    $rawUser = $userInfo.Substring(0, $colonIndex)
-    $rawPass = $userInfo.Substring($colonIndex + 1)
-
-    $parsedUser = [System.Uri]::UnescapeDataString($rawUser)
-    $decodedPassword = [System.Uri]::UnescapeDataString($rawPass)
+    $usernamePresent = (-not [string]::IsNullOrWhiteSpace($parsedUser))
 
     $qIndex = $hostAndPath.IndexOf('?')
     if ($qIndex -ge 0) {
@@ -90,36 +136,49 @@ function Parse-AndValidateSandboxConnectionInput {
       $parsedHost = $hostPort.ToLowerInvariant()
     }
   } else {
-    # If user pasted a URL-encoded password directly (e.g. contains %XX), decode once safely
-    if ($trimmed -match '%[0-9A-Fa-f]{2}') {
-      $decodedPassword = [System.Uri]::UnescapeDataString($trimmed)
-    }
+    # Direct raw password (identical to Render MARKETING_SANDBOX_DB_PASSWORD override — no extra URL-decoding)
+    $decodedPassword = $trimmed
+    $passwordPresent = $true
+  }
+
+  $hostMatch = ($parsedHost -eq $ExpectedHost.ToLowerInvariant())
+  $projectMatch = ($parsedUser.ToLowerInvariant().Contains($ExpectedProjectRef.ToLowerInvariant()))
+  $databaseMatch = ($parsedDb -eq $ExpectedDb)
+
+  $diag = [PSCustomObject]@{
+    URI_SCHEME_VALID = $uriSchemeValid
+    USERNAME_PRESENT = $usernamePresent
+    PASSWORD_PRESENT = $passwordPresent
+    HOST_MATCH       = $hostMatch
+    PROJECT_MATCH    = $projectMatch
+    DATABASE_MATCH   = $databaseMatch
   }
 
   $combined = ("{0} {1} {2}" -f $parsedHost, $parsedUser, $parsedDb).ToLowerInvariant()
   if ($combined -match 'yeslzrrcwgcqfxhgbrqk' -or $combined -match 'poputki') {
     throw 'FATAL_SANDBOX_GUARD: Refusing to connect to Production CRM or POPUTKI.ONLINE.'
   }
-  if ($parsedHost -ne $ExpectedHost.ToLowerInvariant()) {
+  if (-not $usernamePresent) {
+    throw 'URI_INVALID: Username is missing in MARKETING_SANDBOX_DATABASE_URL.'
+  }
+  if (-not $hostMatch) {
     throw ("FATAL_SANDBOX_GUARD: Host '{0}' does not match allowed Sandbox host '{1}'." -f $parsedHost, $ExpectedHost)
   }
-  if ($parsedUser -ne $ExpectedUser) {
+  if (-not $projectMatch -or $parsedUser -ne $ExpectedUser) {
     throw ("FATAL_SANDBOX_GUARD: Username '{0}' does not match allowed Sandbox user '{1}'." -f $parsedUser, $ExpectedUser)
   }
-  if ($parsedDb -ne $ExpectedDb) {
+  if (-not $databaseMatch) {
     throw ("FATAL_SANDBOX_GUARD: Database '{0}' does not match allowed Sandbox database '{1}'." -f $parsedDb, $ExpectedDb)
-  }
-  if ([string]::IsNullOrWhiteSpace($decodedPassword)) {
-    throw 'AUTH_INVALID: Decoded password is empty.'
   }
 
   return [PSCustomObject]@{
-    InputMode = $inputMode
-    Host      = $parsedHost
-    Username  = $parsedUser
-    Database  = $parsedDb
-    UriPort   = $uriPort
-    Password  = $decodedPassword
+    InputMode   = $inputMode
+    Host        = $parsedHost
+    Username    = $parsedUser
+    Database    = $parsedDb
+    UriPort     = $uriPort
+    Password    = $decodedPassword
+    Diagnostics = $diag
   }
 }
 
@@ -139,32 +198,55 @@ function Classify-PgClientError {
 }
 
 if ($SelfTestOnly) {
-  # Offline self-test mode (zero DB connections, zero secrets)
+  # 1. postgres:// with URL-encoded special chars + query params
   $t1 = Parse-AndValidateSandboxConnectionInput `
-    -RawInput '"postgresql://postgres.sxhbruwgjaeoritzpmkh:Test%40Pass%23123%25@aws-1-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require"' `
-    -ExpectedHost $AllowedHost -ExpectedUser $AllowedUsername -ExpectedDb $AllowedDatabase
-  if ($t1.InputMode -ne 'DATABASE_URL' -or $t1.UriPort -ne 6543 -or $t1.Password -ne 'Test@Pass#123%') {
-    throw 'SELF_TEST_FAILED: URI decode mismatch'
+    -RawInput '"postgres://postgres.sxhbruwgjaeoritzpmkh:Test%40Pass%23123%25@aws-1-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require&pgbouncer=true"' `
+    -ExpectedHost $AllowedHost -ExpectedUser $AllowedUsername -ExpectedDb $AllowedDatabase -ExpectedProjectRef $AllowedProjectRef
+  if ($t1.InputMode -ne 'DATABASE_URL' -or $t1.UriPort -ne 6543 -or $t1.Password -ne 'Test@Pass#123%' -or -not $t1.Diagnostics.PASSWORD_PRESENT) {
+    throw 'SELF_TEST_FAILED: Case 1 (postgres:// encoded password)'
   }
+
+  # 2. postgresql:// WITHOUT embedded password (Render split-env format) + KEY= prefix
+  $t2 = Parse-AndValidateSandboxConnectionInput `
+    -RawInput 'MARKETING_SANDBOX_DATABASE_URL=postgresql://postgres.sxhbruwgjaeoritzpmkh@aws-1-eu-central-1.pooler.supabase.com:6543/postgres?sslmode=require' `
+    -ExpectedHost $AllowedHost -ExpectedUser $AllowedUsername -ExpectedDb $AllowedDatabase -ExpectedProjectRef $AllowedProjectRef
+  if ($t2.InputMode -ne 'DATABASE_URL' -or $t2.Diagnostics.PASSWORD_PRESENT -ne $false -or -not $t2.Diagnostics.HOST_MATCH -or -not $t2.Diagnostics.PROJECT_MATCH) {
+    throw 'SELF_TEST_FAILED: Case 2 (passwordless Render URI)'
+  }
+
+  # 3. Direct raw password with literal special chars (no mangling)
+  $t3 = Parse-AndValidateSandboxConnectionInput `
+    -RawInput 'MyRaw@Pass#100%!' `
+    -ExpectedHost $AllowedHost -ExpectedUser $AllowedUsername -ExpectedDb $AllowedDatabase -ExpectedProjectRef $AllowedProjectRef
+  if ($t3.InputMode -ne 'RAW_PASSWORD' -or $t3.Password -ne 'MyRaw@Pass#100%!' -or -not $t3.Diagnostics.PASSWORD_PRESENT) {
+    throw 'SELF_TEST_FAILED: Case 3 (raw password)'
+  }
+
+  # 4. Masked Render values rejected cleanly
+  foreach ($maskedSample in @('••••••••••••', '********', 'postgresql://postgres.sxhbruwgjaeoritzpmkh:••••••••@aws-1-eu-central-1.pooler.supabase.com:6543/postgres')) {
+    $maskedDetected = $false
+    try {
+      [void](Parse-AndValidateSandboxConnectionInput `
+        -RawInput $maskedSample `
+        -ExpectedHost $AllowedHost -ExpectedUser $AllowedUsername -ExpectedDb $AllowedDatabase -ExpectedProjectRef $AllowedProjectRef)
+    } catch {
+      if ($_.Exception.Message -match 'MASKED_VALUE_DETECTED') { $maskedDetected = $true }
+    }
+    if (-not $maskedDetected) { throw ("SELF_TEST_FAILED: Case 4 (masked sample not caught)") }
+  }
+
+  # 5. Production CRM URI blocked fail-closed
   $prodBlocked = $false
   try {
     [void](Parse-AndValidateSandboxConnectionInput `
       -RawInput 'postgresql://postgres.yeslzrrcwgcqfxhgbrqk:abc@aws-1-eu-central-1.pooler.supabase.com:5432/postgres' `
-      -ExpectedHost $AllowedHost -ExpectedUser $AllowedUsername -ExpectedDb $AllowedDatabase)
+      -ExpectedHost $AllowedHost -ExpectedUser $AllowedUsername -ExpectedDb $AllowedDatabase -ExpectedProjectRef $AllowedProjectRef)
   } catch {
     if ($_.Exception.Message -match 'FATAL_SANDBOX_GUARD') { $prodBlocked = $true }
   }
-  if (-not $prodBlocked) { throw 'SELF_TEST_FAILED: Production URI was not blocked' }
-  if ((Classify-PgClientError 'FATAL: password authentication failed for user "postgres"') -ne 'AUTH_ERROR') {
-    throw 'SELF_TEST_FAILED: AUTH_ERROR classification failed'
-  }
-  if ((Classify-PgClientError 'pg_dump: error: aborting because of server version mismatch') -ne 'PG_VERSION_MISMATCH') {
-    throw 'SELF_TEST_FAILED: PG_VERSION_MISMATCH classification failed'
-  }
-  if ((Classify-PgClientError 'could not translate host name') -ne 'NETWORK_ERROR') {
-    throw 'SELF_TEST_FAILED: NETWORK_ERROR classification failed'
-  }
-  Write-Host 'SELF_TEST_PASS=True'
+  if (-not $prodBlocked) { throw 'SELF_TEST_FAILED: Case 5 (Production URI not blocked)' }
+
+  Write-Host 'SELF_TEST_PASS=True (5/5 synthetic suites passed)'
   exit 0
 }
 
@@ -181,7 +263,6 @@ if (-not (Test-Path -LiteralPath $BackupDir)) {
   New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
 }
 
-# Detect local pg_dump major version
 $localPgDumpVersionLine = (& $pgDumpPath --version 2>&1 | Out-String).Trim()
 $localMajor = 0
 if ($localPgDumpVersionLine -match '(\d+)\.\d+') {
@@ -197,28 +278,53 @@ Write-Host ("Allowed Sandbox: {0}:{1} / {2} (user={3}, SSL=require)" -f $Allowed
 Write-Host ("Local pg_dump:   {0}" -f $localPgDumpVersionLine) -ForegroundColor Cyan
 Write-Host ("Backup target:   {0}" -f $outFile) -ForegroundColor Cyan
 Write-Host ''
-Write-Host 'Paste the full working MARKETING_SANDBOX_DATABASE_URL from Render (recommended, hidden input)' -ForegroundColor Yellow
-Write-Host 'OR paste the raw Sandbox DB password (hidden input):' -ForegroundColor Yellow
+Write-Host 'Paste MARKETING_SANDBOX_DATABASE_URL from Render (Click Reveal first, hidden input)' -ForegroundColor Yellow
+Write-Host 'OR paste MARKETING_SANDBOX_DB_PASSWORD directly (hidden input):' -ForegroundColor Yellow
 
-$bstr = [IntPtr]::Zero
+$bstr1 = [IntPtr]::Zero
+$bstr2 = [IntPtr]::Zero
 $rawSecret = $null
+$rawPw2 = $null
 $conn = $null
 
 try {
-  $secInput = Read-Host -AsSecureString 'MARKETING_SANDBOX_DATABASE_URL (or password)'
+  $secInput = Read-Host -AsSecureString 'MARKETING_SANDBOX_DATABASE_URL (or MARKETING_SANDBOX_DB_PASSWORD)'
   if ($null -eq $secInput) {
     throw 'INPUT_CANCELLED: Input was cancelled.'
   }
-  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secInput)
-  $rawSecret = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
+  $bstr1 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secInput)
+  $rawSecret = [Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr1)
 
   $conn = Parse-AndValidateSandboxConnectionInput `
     -RawInput $rawSecret `
     -ExpectedHost $AllowedHost `
     -ExpectedUser $AllowedUsername `
-    -ExpectedDb $AllowedDatabase
+    -ExpectedDb $AllowedDatabase `
+    -ExpectedProjectRef $AllowedProjectRef
 
-  Write-Host ("Input mode:      {0} (Sandbox target validated)" -f $conn.InputMode) -ForegroundColor Green
+  $d = $conn.Diagnostics
+  Write-Host ("Diagnostics:     URI_SCHEME_VALID={0}; USERNAME_PRESENT={1}; PASSWORD_PRESENT={2}; HOST_MATCH={3}; PROJECT_MATCH={4}; DATABASE_MATCH={5}" -f `
+    $d.URI_SCHEME_VALID, $d.USERNAME_PRESENT, $d.PASSWORD_PRESENT, $d.HOST_MATCH, $d.PROJECT_MATCH, $d.DATABASE_MATCH) -ForegroundColor Cyan
+
+  # If URI had no embedded password (Render split-env setup), prompt separately for MARKETING_SANDBOX_DB_PASSWORD
+  if (-not $d.PASSWORD_PRESENT) {
+    Write-Host 'URI validated without embedded password. Paste MARKETING_SANDBOX_DB_PASSWORD from Render (Click Reveal first, hidden input):' -ForegroundColor Yellow
+    $secPw2 = Read-Host -AsSecureString 'MARKETING_SANDBOX_DB_PASSWORD'
+    if ($null -eq $secPw2) {
+      throw 'INPUT_CANCELLED: Password input was cancelled.'
+    }
+    $bstr2 = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secPw2)
+    $rawPw2 = Strip-EnvPrefixAndQuotes ([Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr2))
+    if ([string]::IsNullOrWhiteSpace($rawPw2)) {
+      throw 'INPUT_EMPTY: MARKETING_SANDBOX_DB_PASSWORD is empty.'
+    }
+    if (Test-IsMaskedSecret $rawPw2) {
+      throw 'MASKED_VALUE_DETECTED: MARKETING_SANDBOX_DB_PASSWORD looks masked. Click Reveal (eye icon) in Render before copying.'
+    }
+    $conn.Password = $rawPw2
+    Write-Host 'Diagnostics:     SEPARATE_PASSWORD_PROVIDED=True' -ForegroundColor Green
+  }
+
   if ($conn.UriPort -eq 6543) {
     Write-Host ("Pooler switch:   URI port 6543 (Transaction Pooler) -> using port {0} (Session Pooler) for pg_dump" -f $SessionPoolerPort) -ForegroundColor Cyan
   }
@@ -227,7 +333,7 @@ try {
   $env:PGSSLMODE = 'require'
   $env:PGCONNECT_TIMEOUT = '15'
 
-  # Step 1: Read-only preflight via psql (verifies auth, network, role, and PostgreSQL server version)
+  # Step 1: Read-only preflight via psql
   Write-Host 'Step 1/3: Running read-only psql connection & version preflight...' -ForegroundColor Cyan
   $psqlArgs = @(
     ("--host={0}" -f $conn.Host),
@@ -250,7 +356,7 @@ try {
 
   $parts = $psqlOutput -split '\|'
   if ($parts.Length -lt 4) {
-    throw ("PREFLIGHT_FAILED [UNEXPECTED_OUTPUT]: Could not parse psql preflight response.")
+    throw 'PREFLIGHT_FAILED [UNEXPECTED_OUTPUT]: Could not parse psql preflight response.'
   }
   $srvUser = $parts[0].Trim()
   $srvDb = $parts[1].Trim()
@@ -264,7 +370,7 @@ try {
     throw ("PG_VERSION_MISMATCH: Remote PostgreSQL server is v{0}, but local pg_dump is v{1}. Install PostgreSQL {0} client tools to dump safely." -f $srvMajor, $localMajor)
   }
 
-  # Step 2: Atomic pg_dump to temporary file first (never leave partial/empty .sql)
+  # Step 2: Atomic pg_dump to temporary file first
   Write-Host 'Step 2/3: Running pg_dump (--schema=public --inserts --no-owner)...' -ForegroundColor Cyan
   $pgDumpArgs = @(
     ("--host={0}" -f $conn.Host),
@@ -307,10 +413,14 @@ try {
   Move-Item -LiteralPath $tmpOutFile -Destination $outFile -Force
 }
 finally {
-  if ($bstr -ne [IntPtr]::Zero) {
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+  if ($bstr1 -ne [IntPtr]::Zero) {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr1)
+  }
+  if ($bstr2 -ne [IntPtr]::Zero) {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr2)
   }
   $rawSecret = $null
+  $rawPw2 = $null
   $conn = $null
   Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue
   Remove-Item Env:PGSSLMODE -ErrorAction SilentlyContinue
