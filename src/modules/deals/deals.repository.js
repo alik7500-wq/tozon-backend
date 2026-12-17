@@ -1,7 +1,7 @@
 import { validateDiscountForSale } from '../discounts/discounts.repository.js';
 import { getDB, getServiceDB } from '../../db/connection.js';
 import { validateVehicleDetails } from './vehicleDetails.validation.js';
-import { resolveInstallmentType } from './installmentType.js';
+import { prepareInstallmentPlan } from './installmentType.js';
 import { validateAmendment } from './amendment.validation.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
 import { getBusinessDate } from '../../utils/businessTime.js';
@@ -374,7 +374,7 @@ export class DealsRepository {
       if (!Number.isInteger(interval) || interval < 1 || interval > 12) throw new AppError('Интервал должен быть от 1 до 12 месяцев', 400);
       if (firstDate && (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(firstDate) || !Number.isFinite(Date.parse(firstDate)) || firstDate < data.deal_date)) throw new AppError('Неверная дата первого платежа', 400);
     }
-    const installmentType = resolveInstallmentType(data);
+    const installmentPlan = prepareInstallmentPlan(data);
 
     // 3. Insert Deal
     const { data: newDeal, error: dealErr } = await db.from('deals').insert([{
@@ -395,7 +395,8 @@ export class DealsRepository {
       installment_months: data.installment_months || 0,
       first_payment_date: data.first_payment_date || data.schedules?.[0]?.due_date || null,
       installment_interval_months: Number(data.installment_interval_months) || 1,
-      installment_type: installmentType,
+      installment_type: installmentPlan.installment_type,
+      installment_settings: installmentPlan.installment_settings,
       barter_description: data.barter_description || null,
       ...(vehicleDetails ? { vehicle_details: vehicleDetails } : {}),
       barter_amount_minor: data.barter_amount_minor || 0,
@@ -1036,8 +1037,10 @@ export class DealsRepository {
     const { count: paymentsCount } = await db.from('payments').select('*', { count: 'exact', head: true }).eq('deal_id', id);
     const hasPaidPayments = (paymentsCount || 0) > 0;
 
+    const keepsCustomSchedule = existingDeal.installment_type && existingDeal.installment_type !== 'ANNUITY';
     // Correct the agreed term atomically without changing receipt history or contract price.
     if ((data.first_payment_date !== undefined || data.installment_interval_months !== undefined || (hasPaidPayments && data.installment_months !== undefined && Number(data.installment_months) !== Number(existingDeal.installment_months))) && existingDeal.payment_type === 'INSTALLMENT') {
+      if (keepsCustomSchedule) throw new AppError('Срок и даты гибридного графика пока меняются только через новый график. Перестройка равными платежами отключена, чтобы не потерять доплаты.', 400);
       const months = Number(data.installment_months ?? existingDeal.installment_months);
       if (!Number.isInteger(months) || months < 1 || months > 60) throw new AppError('Укажите срок рассрочки от 1 до 60 месяцев', 400);
       const { error } = await getServiceDB().rpc('correct_installment_term_atomic', {
@@ -1096,6 +1099,7 @@ export class DealsRepository {
       (data.final_price_minor !== undefined || data.down_payment_minor !== undefined || data.installment_months !== undefined || data.payment_type !== undefined) &&
       ((updatesJson.payment_type || existingDeal.payment_type) === 'INSTALLMENT')
     ) {
+      if (keepsCustomSchedule) throw new AppError('У сделки гибридный график: равными платежами его пересчитать нельзя. Передайте новый график целиком.', 400);
       const finalPrice = updatesJson.final_price_minor !== undefined ? updatesJson.final_price_minor : existingDeal.final_price_minor;
       const downPmt = updatesJson.down_payment_minor !== undefined ? updatesJson.down_payment_minor : existingDeal.down_payment_minor;
       const months = updatesJson.installment_months !== undefined ? updatesJson.installment_months : existingDeal.installment_months;
