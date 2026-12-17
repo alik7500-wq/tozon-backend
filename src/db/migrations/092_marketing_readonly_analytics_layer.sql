@@ -1,7 +1,9 @@
--- M05.4.1A — Secure Production Read-Only Analytical Layer & Dedicated Role
+-- M05.4.1A / M05.4.1B — Secure Production Read-Only Analytical Layer & Dedicated Role
 -- IMPORTANT: DO NOT execute in Production (yeslzrrcwgcqfxhgbrqk) without explicit Owner approval.
 -- All columns below are strictly verified against TOZON CRM repository migrations (001–091).
 -- Unverified domains (barter realization ledger, resettlement split, construction cost) are explicitly marked UNVERIFIED / N/A.
+
+BEGIN;
 
 -- 1. Dedicated least-privilege role (password MUST be set separately by Owner via interactive ALTER ROLE)
 DO $$
@@ -23,6 +25,7 @@ END $$;
 ALTER ROLE tozon_marketing_readonly SET default_transaction_read_only = on;
 ALTER ROLE tozon_marketing_readonly SET statement_timeout = '5000ms';
 ALTER ROLE tozon_marketing_readonly SET lock_timeout = '1000ms';
+ALTER ROLE tozon_marketing_readonly SET search_path = marketing_readonly, pg_catalog;
 
 -- Explicitly revoke any access to public schema objects & functions (zero direct access to CRM source tables)
 REVOKE CREATE ON SCHEMA public FROM tozon_marketing_readonly;
@@ -324,3 +327,5 @@ GRANT SELECT ON
   marketing_readonly.v_barter_and_compensation_status,
   marketing_readonly.v_fx_and_attribution_summary
 TO tozon_marketing_readonly;
+
+COMMIT;
