@@ -231,3 +231,59 @@ export function createPostgresSandboxClient(
     },
   };
 }
+
+const M05_3_MIGRATION_091_TABLES = Object.freeze([
+  'mkt_fx_rate_snapshots',
+  'mkt_financial_source_overrides',
+  'mkt_analytics_test_exclusions',
+]);
+
+/**
+ * M05.3.3 — Read-only, zero-secret server-role access check for the 3 Migration 091 tables.
+ * Uses the active server connection directly (never exposes passwords, URIs, or public HTTP endpoints).
+ */
+export async function verifyMigration091ServerAccess(pgClient) {
+  const result = {
+    event: 'SANDBOX_M05_3_SERVER_ACCESS_CHECK',
+    status: 'FAIL',
+    current_user: null,
+    session_user: null,
+    tables: {},
+  };
+
+  if (!pgClient || typeof pgClient.query !== 'function') {
+    result.error_code = 'NO_POSTGRES_CLIENT';
+    return result;
+  }
+
+  try {
+    const roleRes = await pgClient.query('SELECT current_user AS current_user, session_user AS session_user');
+    result.current_user = roleRes?.rows?.[0]?.current_user || null;
+    result.session_user = roleRes?.rows?.[0]?.session_user || null;
+  } catch (err) {
+    result.error_code = err?.code || 'ROLE_CHECK_FAILED';
+    return result;
+  }
+
+  let allReadable = true;
+  for (const tbl of M05_3_MIGRATION_091_TABLES) {
+    try {
+      const cntRes = await pgClient.query(`SELECT COUNT(*)::int AS cnt FROM public.${tbl}`);
+      result.tables[tbl] = {
+        readable: true,
+        row_count: Number(cntRes?.rows?.[0]?.cnt ?? 0),
+        error_code: null,
+      };
+    } catch (err) {
+      allReadable = false;
+      result.tables[tbl] = {
+        readable: false,
+        row_count: null,
+        error_code: err?.code || 'TABLE_READ_ERROR',
+      };
+    }
+  }
+
+  result.status = allReadable ? 'PASS' : 'FAIL';
+  return result;
+}

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluateLiveWindow, resolveLeadAdsConfig } from './leadAds.config.js';
 import { InMemoryLeadQueueRepository } from './inMemoryLeadQueue.repository.js';
 import { LeadQueueRepository } from './leadQueue.repository.js';
-import { createPostgresSandboxClient, classifySandboxDbError } from './postgresSandboxClient.js';
+import { createPostgresSandboxClient, classifySandboxDbError, verifyMigration091ServerAccess } from './postgresSandboxClient.js';
 import { MetaLeadWebhookService } from './leadWebhook.service.js';
 import { LeadQueueWorkerService } from './leadQueueWorker.service.js';
 import { LeadRecoverySyncService } from './recoverySync.service.js';
@@ -310,6 +310,13 @@ if (process.argv[1] && resolve(process.argv[1]) === __filename) {
         error_code: bootCheck.errorCode,
         diagnostic_code: bootCheck.diagnosticCode,
       }));
+      if (bootCheck.ok) {
+        const m053Access = await verifyMigration091ServerAccess(db);
+        console.log(JSON.stringify({
+          ts: new Date().toISOString(),
+          ...m053Access,
+        }));
+      }
     }
     const server = app.listen(port, host, () => {
       const rssMb = (process.memoryUsage().rss / (1024 * 1024)).toFixed(1);

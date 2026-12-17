@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { verifyMigration091ServerAccess } from '../leadAds/postgresSandboxClient.js';
 
 const MIGRATION_091_SQL = readFileSync(
   resolve(process.cwd(), 'src/db/migrations/091_mkt_financial_analytics_foundation.sql'),
@@ -235,6 +236,44 @@ describe('M05.3.3 — Unified Read-Only Cloud Verification SQL', () => {
     for (const row of res.rows) {
       expect(row.status, `Check ${row.check_name} failed: ${row.details}`).toBe('PASS');
     }
+    await pg.close();
+  });
+
+  it('verifies verifyMigration091ServerAccess returns PASS on readable 091 tables and captures FAIL gracefully on denied/missing tables', async () => {
+    const pg = new PGlite();
+    await pg.exec(`
+      CREATE ROLE anon NOLOGIN;
+      CREATE ROLE authenticated NOLOGIN;
+    `);
+    await pg.exec(`BEGIN;\n${MIGRATION_091_SQL}\nCOMMIT;`);
+
+    const passRes = await verifyMigration091ServerAccess(pg);
+    expect(passRes.event).toBe('SANDBOX_M05_3_SERVER_ACCESS_CHECK');
+    expect(passRes.status).toBe('PASS');
+    expect(passRes.current_user).toBeTruthy();
+    expect(passRes.tables.mkt_fx_rate_snapshots).toEqual({ readable: true, row_count: 0, error_code: null });
+    expect(passRes.tables.mkt_financial_source_overrides).toEqual({ readable: true, row_count: 0, error_code: null });
+    expect(passRes.tables.mkt_analytics_test_exclusions).toEqual({ readable: true, row_count: 0, error_code: null });
+    expect(JSON.stringify(passRes)).not.toMatch(/password|postgres:\/\/|postgresql:\/\//i);
+
+    // Simulate permission denied (42501) on one table without crashing boot
+    const deniedClient = {
+      async query(sql) {
+        if (sql.includes('current_user')) return { rows: [{ current_user: 'app_reader', session_user: 'app_reader' }] };
+        if (sql.includes('mkt_fx_rate_snapshots')) {
+          const err = new Error('permission denied');
+          err.code = '42501';
+          throw err;
+        }
+        return { rows: [{ cnt: 0 }] };
+      },
+    };
+    const failRes = await verifyMigration091ServerAccess(deniedClient);
+    expect(failRes.status).toBe('FAIL');
+    expect(failRes.current_user).toBe('app_reader');
+    expect(failRes.tables.mkt_fx_rate_snapshots).toEqual({ readable: false, row_count: null, error_code: '42501' });
+    expect(failRes.tables.mkt_financial_source_overrides.readable).toBe(true);
+
     await pg.close();
   });
 });

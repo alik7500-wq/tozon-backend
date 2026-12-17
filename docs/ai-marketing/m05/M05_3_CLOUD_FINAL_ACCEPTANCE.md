@@ -77,7 +77,7 @@ SELECT 'SERVER_ROLE_CHECK',
 - **CLIENT ACCESS SECURITY:** **`UNVERIFIED`** *(table & sequence ACLs = `PASS`; column-level privileges & inherited roles не проверялись напрямую)*
 - **DATA PRESERVATION:** **`PASS`**
 - **SCHEMA PARITY:** **`UNVERIFIED`** *(verbatim SQL `5ae1732` выполнен без ошибок и 6 объектов = `PASS`, локальный PGlite = `PASS`; сырой дамп колонок/индексов/ограничений облака не инспектировался агентом)*
-- **SERVER ACCESS:** **`UNVERIFIED`** *(адаптер работает на fixtures, живой серверный запрос к 3 новым таблицам в `sxhbruwgjaeoritzpmkh` не выполнялся)*
+- **SERVER ACCESS:** **`UNVERIFIED`** *(Render Shell недоступен на тарифе Free; подготовлена безопасная read-only boot-диагностика `SANDBOX_M05_3_SERVER_ACCESS_CHECK` в приватных Render Application Logs без публичного endpoint, без раскрытия секретов и без платного тарифа — ожидает отдельного разрешения владельца на Sandbox Deploy в `tozon-marketing-webhook-sandbox`)*
 - **BACKUP:** **`UNVERIFIED`** *(нет доступа агента к Supabase Dashboard Backups)*
 - **REGRESSION:** **`PASS`** *(Backend `30/30` файлов / `170/170` тестов, Frontend `6/6` файлов / `15/15` тестов, Vite Build `PASS`)*
 - **M05.3:** **`PARTIAL`** *(облачная миграция `091`, RLS, сохранность данных и полная регрессия — `PASS`; 4 узких облачных проверки помечены `UNVERIFIED` из-за отсутствия прямого доступа агента к `sxhbruwgjaeoritzpmkh`)*
