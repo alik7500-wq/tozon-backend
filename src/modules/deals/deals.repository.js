@@ -1,6 +1,7 @@
 import { validateDiscountForSale } from '../discounts/discounts.repository.js';
 import { getDB, getServiceDB } from '../../db/connection.js';
 import { validateVehicleDetails } from './vehicleDetails.validation.js';
+import { resolveInstallmentType } from './installmentType.js';
 import { validateAmendment } from './amendment.validation.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
 import { getBusinessDate } from '../../utils/businessTime.js';
@@ -373,6 +374,7 @@ export class DealsRepository {
       if (!Number.isInteger(interval) || interval < 1 || interval > 12) throw new AppError('Интервал должен быть от 1 до 12 месяцев', 400);
       if (firstDate && (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(firstDate) || !Number.isFinite(Date.parse(firstDate)) || firstDate < data.deal_date)) throw new AppError('Неверная дата первого платежа', 400);
     }
+    const installmentType = resolveInstallmentType(data);
 
     // 3. Insert Deal
     const { data: newDeal, error: dealErr } = await db.from('deals').insert([{
@@ -393,6 +395,7 @@ export class DealsRepository {
       installment_months: data.installment_months || 0,
       first_payment_date: data.first_payment_date || data.schedules?.[0]?.due_date || null,
       installment_interval_months: Number(data.installment_interval_months) || 1,
+      installment_type: installmentType,
       barter_description: data.barter_description || null,
       ...(vehicleDetails ? { vehicle_details: vehicleDetails } : {}),
       barter_amount_minor: data.barter_amount_minor || 0,
