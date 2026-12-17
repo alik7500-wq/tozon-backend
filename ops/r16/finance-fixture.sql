@@ -40,6 +40,7 @@ INSERT INTO public.dictionaries(id,type,code,name,is_active,sort_order) VALUES
   ('00000000-0000-4000-8000-000000000010','CASH_DESK','SALES_MANAGER_Dadojon','Касса менеджера (Дадочон)',true,1),
   ('00000000-0000-4000-8000-000000000020','CASH_DESK','SALES_MANAGER','Касса продаж (Акмалхон)',true,2),
   ('00000000-0000-4000-8000-000000000030','CASH_DESK','MAIN_CASHIER','Главная касса (Илхомчон)',true,3);
+UPDATE public.users SET permissions=permissions || ARRAY['finance.payment_calendar'] WHERE id IN (1,2);
 INSERT INTO public.users(id,amount,name,email,role,permissions,is_active)
   VALUES (3,0,'Fixture cashier','cashier@example.invalid','SALES_MANAGER',ARRAY[]::text[],true);
 CREATE TABLE public.user_cash_desk_access (
@@ -49,7 +50,6 @@ CREATE TABLE public.user_cash_desk_access (
 GRANT SELECT ON public.user_cash_desk_access TO service_role;
 INSERT INTO public.user_cash_desk_access VALUES
   (1,'00000000-0000-4000-8000-000000000010',true,false,false,false,false,false),
-  (2,'00000000-0000-4000-8000-000000000010',true,false,false,false,false,false),
   (3,'00000000-0000-4000-8000-000000000010',true,true,true,false,false,false),
   (3,'00000000-0000-4000-8000-000000000020',false,true,false,false,false,false),
   (3,'00000000-0000-4000-8000-000000000030',false,true,false,false,false,false);

@@ -1,15 +1,19 @@
 import { allowedProjectIds, dealProjectId, requireProjectAccess } from '../../middleware/projectAccess.js';
 import express from 'express';
 import { getDB } from '../../db/connection.js';
-import { protect } from '../../middleware/auth.middleware.js';
+import { hasSection } from '../../middleware/sectionAccess.js';
 import { allocatePaymentsFIFO, getDushanbeCurrentDateStr } from '../../utils/fifoPaymentAllocation.js';
 import { matchSearchQuery } from '../../utils/searchUtils.js';
 
 const router = express.Router();
-router.use(protect);
+
 
 router.get('/calendar', async (req, res, next) => {
   try {
+    if (req.user?.role !== 'ADMIN' && !hasSection(req.user, 'finance.payment_calendar') &&
+        !hasSection(req.user, 'finance.view')) {
+      return res.status(403).json({ success: false, message: 'Нет доступа к календарю платежей' });
+    }
     const db = getDB();
 
     const {

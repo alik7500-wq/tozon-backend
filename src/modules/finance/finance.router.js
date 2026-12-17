@@ -38,8 +38,9 @@ const router = Router();
 // Public rate information
 router.get('/rates/eskhata', getEskhataRate);
 
-// All other finance operations require authentication and cash desk authorization
+// Calendar is a project-scoped read. Cash desk grants protect the remaining operations.
 router.use(protect);
+router.use(paymentCalendarRouter);
 router.use(resolveCashDeskAccess);
 
 router.get('/access', (req, res) => {
@@ -53,8 +54,6 @@ router.get('/access', (req, res) => {
     canDelete: req.user.role === 'ADMIN' && Boolean(a.canDelete), primaryDeskId: a.cashDeskId
   } } });
 });
-
-router.use(paymentCalendarRouter);
 
 router.get('/income', getIncome);
 router.get('/income/customer-book.xlsx', exportCustomerPkoBook);

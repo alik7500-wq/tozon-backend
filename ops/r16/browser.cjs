@@ -47,6 +47,7 @@ async function main() {
       assert.deepEqual(calendar.data.overdueItems.map(x => x.project_id), [own]);
       assert.equal(calendar.data.summary.overdueAmountUsd, own === 7 ? 300 : 600);
       assert.equal((await request(`/api/finance/calendar?project_id=${other}`))[0], 403);
+      if (own === 8) assert.equal((await request('/api/finance/income'))[0], 403);
       const [statsStatus, stats] = await request('/api/deals/stats');
       assert.equal(statsStatus, 200);
       assert.equal(stats.data.stats.total_signed_revenue_minor, own === 7 ? 30000 : 150000);

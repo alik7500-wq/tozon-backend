@@ -102,6 +102,7 @@ export const authorizeSectionRequest = async req => {
     }
   } else if (path.startsWith('/api/finance')) {
     if (path === '/api/finance/access' && read) allowed = hasAny(user, financeReads);
+    else if (path === '/api/finance/calendar' && read) allowed = hasAny(user, ['finance.payment_calendar', 'finance.view']);
     else if (/\/marketing-commissions(?:\/|$)/.test(path)) {
       if (read) {
         allowed = ['ADMIN', 'DIRECTOR', 'FINANCE_MANAGER', 'SALES_MANAGER'].includes(user.role)
