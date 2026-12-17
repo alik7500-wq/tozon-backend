@@ -1,7 +1,7 @@
 -- Installment schedule type chosen in the deal wizard (step «Рассрочка/График»).
 -- ANNUITY = the existing method: equal payments on the remaining balance.
 -- HYBRID = reduced share in ordinary months, top-up every N-th month (settings below).
--- INCREASING_BALANCE is reserved; its calculation is not configured yet.
+-- INCREASING_BALANCE = annuity schedule; a partial payment re-equalises later months (next migration).
 -- Existing contracts get ANNUITY, which is how their schedules were built.
 ALTER TABLE public.deals ADD COLUMN IF NOT EXISTS installment_type text NOT NULL DEFAULT 'ANNUITY'
   CONSTRAINT deals_installment_type_valid CHECK (installment_type IN ('ANNUITY', 'HYBRID', 'INCREASING_BALANCE'));

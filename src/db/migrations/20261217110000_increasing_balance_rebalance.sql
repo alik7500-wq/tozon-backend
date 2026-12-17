@@ -37,7 +37,7 @@ DECLARE
   changes integer := 0;
 BEGIN
   SELECT * INTO d FROM public.deals WHERE id = p_deal_id FOR UPDATE;
-  IF NOT FOUND OR d.installment_type IS DISTINCT FROM 'INCREASING_BALANCE' OR d.company_closure_snapshot IS NOT NULL THEN
+  IF NOT FOUND OR d.installment_type IS DISTINCT FROM 'INCREASING_BALANCE' OR (to_jsonb(d) ->> 'company_closure_snapshot') IS NOT NULL THEN -- column exists only in newer schemas
     RETURN 0;
   END IF;
   PERFORM 1 FROM public.deal_payment_schedules WHERE deal_id = d.id ORDER BY id FOR UPDATE;
