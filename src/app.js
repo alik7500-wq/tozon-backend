@@ -83,6 +83,7 @@ app.use(pino({
     'req.headers["x-telegram-bot-api-secret-token"]',
     'req.headers["x-telegram-init-data"]',
     'req.headers["x-webhook-secret"]',
+    'req.headers["x-cron-secret"]',
     'req.body.secret',
     'req.body.token',
     'req.body.code',
