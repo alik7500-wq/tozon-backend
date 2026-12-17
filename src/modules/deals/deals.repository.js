@@ -1,3 +1,4 @@
+import { dealProjectId } from '../../middleware/projectAccess.js';
 import { validateDiscountForSale } from '../discounts/discounts.repository.js';
 import { getDB, getServiceDB } from '../../db/connection.js';
 import { validateVehicleDetails } from './vehicleDetails.validation.js';
@@ -39,7 +40,9 @@ export class DealsRepository {
     const { data, error } = await query;
     if (error) throw error;
 
-    let deals = data;
+    let deals = Array.isArray(filters.projectIds)
+      ? data.filter(deal => filters.projectIds.includes(String(dealProjectId(deal))))
+      : data;
 
     // Filter by project_id
     if (filters.projectId && filters.projectId !== 'ALL') {
@@ -159,11 +162,13 @@ export class DealsRepository {
     }
   }
 
-  static async getStats() {
+  static async getStats(projectIds = null) {
     const db = getDB();
-    const { data: deals, error } = await db.from('deals').select('status, final_price_minor, payment_type');
+    const { data, error } = await db.from('deals')
+      .select('id, status, final_price_minor, payment_type, units(floors(sections(buildings(projects(id)))))');
     if (error) throw error;
     
+    const deals = projectIds === null ? data : data.filter(deal => projectIds.includes(String(dealProjectId(deal))));
     let total_deals = 0, signed_count = 0, total_signed_revenue_minor = 0;
     let reserved_count = 0, total_reserved_volume_minor = 0;
     let cancelled_count = 0, installment_plans_count = 0;
@@ -184,8 +189,15 @@ export class DealsRepository {
       }
     });
 
-    const { data: pmts } = await db.from('payments').select('amount_minor, status, deal_id').not('deal_id', 'is', null).neq('status', 'VOIDED');
-    const { data: scheds } = await db.from('deal_payment_schedules').select('paid_amount_minor');
+    const allowedIds = deals.map(deal => deal.id);
+    let paymentsQuery = db.from('payments').select('amount_minor, status, deal_id').not('deal_id', 'is', null).neq('status', 'VOIDED');
+    let schedulesQuery = db.from('deal_payment_schedules').select('paid_amount_minor');
+    if (projectIds !== null) {
+      paymentsQuery = paymentsQuery.in('deal_id', allowedIds);
+      schedulesQuery = schedulesQuery.in('deal_id', allowedIds);
+    }
+    const { data: pmts } = allowedIds.length || projectIds === null ? await paymentsQuery : {};
+    const { data: scheds } = allowedIds.length || projectIds === null ? await schedulesQuery : {};
     
     const paymentsSum = (pmts || []).reduce((acc, p) => acc + (p.amount_minor || 0), 0);
     const scheduleSum = (scheds || []).reduce((acc, s) => acc + (s.paid_amount_minor || 0), 0);
@@ -925,7 +937,7 @@ export class DealsRepository {
     };
   }
 
-  static async getAvailableUnits(projectId) {
+  static async getAvailableUnits(projectId, projectIds = null) {
     const db = getDB();
     let query = db.from('units').select(`
       id, unit_number, unit_kind, rooms, area_m2_x100, price_per_m2_minor, manual_total_price_minor, status,
@@ -936,7 +948,7 @@ export class DealsRepository {
     const { data, error } = await query;
     if (error) throw error;
 
-    let units = data;
+    let units = projectIds === null ? data : data.filter(unit => projectIds.includes(String(dealProjectId({ units: unit }))));
     if (projectId && projectId !== 'ALL') {
       units = units.filter(u => u.floors?.sections?.buildings?.projects?.id == projectId);
     }

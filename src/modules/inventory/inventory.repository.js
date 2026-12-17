@@ -187,6 +187,14 @@ export class InventoryRepository {
     return buildings || [];
   }
 
+  static async getUnitProjectId(id) {
+    const { data, error } = await getDB().from('units')
+      .select('floors(sections(buildings(project_id)))')
+      .eq('id', id).maybeSingle();
+    if (error) throw error;
+    return data?.floors?.sections?.buildings?.project_id;
+  }
+
   static async getUnitById(id) {
     const db = getDB();
     const { data: unit, error } = await db.from('units').select('*, floors(floor_number, name, sections(name, code, buildings(name, code, projects(id, name, currency, developer_name)))), layout_types(*)').eq('id', id).single();

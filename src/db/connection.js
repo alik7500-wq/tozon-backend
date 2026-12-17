@@ -7,9 +7,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const supabaseUrl = process.env.SUPABASE_URL;
+const serverAccessEnabled = process.env.SUPABASE_SERVER_ACCESS === 'service_role';
 const supabaseKey = process.env.SUPABASE_KEY;
 
-if (!supabaseUrl || !supabaseKey) {
+if (!supabaseUrl || (!supabaseKey && !serverAccessEnabled)) {
   console.error('Missing SUPABASE_URL or SUPABASE_KEY in environment variables.');
   process.exit(1);
 }
@@ -57,6 +58,10 @@ export const connectDB = () => {
   // Enforce test database safety guard
   assertSafeTestDatabase();
 
+  if (serverAccessEnabled) {
+    db = getServiceDB();
+    return db;
+  }
   const activeUrl = process.env.NODE_ENV === 'test'
     ? (process.env.TEST_SUPABASE_URL || process.env.TEST_DATABASE_URL)
     : supabaseUrl;
@@ -89,7 +94,7 @@ export const getServiceDB = () => {
 
   const serviceRoleKey = rawKey ? rawKey.trim() : null;
 
-  if (!serviceRoleKey) {
+  if (!serviceRoleKey || (serverAccessEnabled && serviceRoleKey === supabaseKey)) {
     throw new Error('SUPABASE_SERVICE_ROLE_KEY_REQUIRED: SUPABASE_SERVICE_ROLE_KEY is required for server-only operations');
   }
 
