@@ -1,7 +1,7 @@
 import { validateDiscountForSale } from '../discounts/discounts.repository.js';
 import { getDB, getServiceDB } from '../../db/connection.js';
 import { validateVehicleDetails } from './vehicleDetails.validation.js';
-import { prepareInstallmentPlan } from './installmentType.js';
+import { prepareInstallmentPlan, prepareInstallmentTypeChange } from './installmentType.js';
 import { validateAmendment } from './amendment.validation.js';
 import { AppError } from '../../shared/errors/errorHandler.js';
 import { getBusinessDate } from '../../utils/businessTime.js';
@@ -1018,6 +1018,25 @@ export class DealsRepository {
       if (message.includes('AMENDMENT_INVALID')) throw new AppError(message.split('AMENDMENT_INVALID:')[1]?.trim() || message, 400);
       // No non-atomic fallback: a missing migration or database failure must not write anything.
       throw new AppError('Изменение договора недоступно. Проверьте миграцию amend_deal_atomic и настройки сервера.', 503);
+    }
+    return this.getDealById(id);
+  }
+
+  /**
+   * Changes the installment type of an existing contract. Months that already received money stay
+   * as they are; the database recalculates only unpaid months and keeps the contract total.
+   */
+  static async changeInstallmentType(id, data, userId) {
+    const changes = prepareInstallmentTypeChange(data);
+    const { error } = await getServiceDB().rpc('change_installment_type_atomic', {
+      p_deal_id: Number(id), p_user_id: Number(userId), p_changes: changes
+    });
+    if (error) {
+      const message = error.message || '';
+      if (message.includes('DEAL_NOT_FOUND')) throw new AppError('Сделка не найдена', 404);
+      if (message.includes('STALE_DEAL')) throw new AppError('Сделка изменена другим пользователем. Откройте её заново.', 409);
+      if (message.includes('TYPE_CHANGE_INVALID')) throw new AppError(message.split('TYPE_CHANGE_INVALID:')[1]?.trim() || 'Не удалось изменить тип рассрочки', 400);
+      throw new AppError('Смена типа рассрочки недоступна. Проверьте миграцию change_installment_type_atomic.', 503);
     }
     return this.getDealById(id);
   }

@@ -179,6 +179,16 @@ router.post('/:id/amend', requireOwnDealForWrite, restrictTo('ADMIN'), async (re
   }
 });
 
+router.post('/:id/installment-type', requireOwnDealForWrite, restrictTo('ADMIN'), async (req, res, next) => {
+  try {
+    const cleanId = parseRequiredBigInt(req.params.id, 'id');
+    const deal = await DealsRepository.changeInstallmentType(cleanId, req.body, req.user.id);
+    res.status(200).json({ status: 'success', data: { deal } });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.patch('/:id', requireOwnDealForWrite, restrictTo('ADMIN'), async (req, res, next) => {
   try {
     const cleanId = parseRequiredBigInt(req.params.id, 'id');

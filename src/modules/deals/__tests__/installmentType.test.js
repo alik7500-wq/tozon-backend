@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveInstallmentType, buildHybridAmounts, prepareInstallmentPlan } from '../installmentType.js';
+import { resolveInstallmentType, buildHybridAmounts, prepareInstallmentPlan, prepareInstallmentTypeChange } from '../installmentType.js';
 
 // Owner's sample «График оплаты 36 мес (15% + 40%-5 мес)»: 56 911,75 $, first payment 8 536,76 $.
 const SAMPLE = { final: 5691175, down: 853676, months: 36, share: 40, every: 6 };
@@ -55,5 +55,20 @@ describe('hybrid schedule', () => {
       expect(b.reduce((x, y) => x + y, 0)).toBe(r);
       expect(Math.min(...b)).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('prepareInstallmentTypeChange', () => {
+  it('accepts a known type with the deal version', () => {
+    expect(prepareInstallmentTypeChange({ installment_type: 'increasing_balance', expected_updated_at: '2026-12-17T10:00:00Z' }))
+      .toEqual({ installment_type: 'INCREASING_BALANCE', expected_updated_at: '2026-12-17T10:00:00Z' });
+  });
+  it('adds validated hybrid settings', () => {
+    expect(prepareInstallmentTypeChange({ installment_type: 'HYBRID', expected_updated_at: 'x', installment_settings: { regular_share_percent: 15 } }).installment_settings)
+      .toEqual({ regular_share_percent: 15, top_up_every_months: 6 });
+  });
+  it('rejects unknown types and missing version', () => {
+    expect(() => prepareInstallmentTypeChange({ installment_type: 'OTHER', expected_updated_at: 'x' })).toThrow();
+    expect(() => prepareInstallmentTypeChange({ installment_type: 'ANNUITY' })).toThrow();
   });
 });

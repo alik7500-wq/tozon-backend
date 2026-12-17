@@ -70,3 +70,15 @@ export function prepareInstallmentPlan(data = {}) {
   }
   return { installment_type, installment_settings: settings };
 }
+
+/** Validates a request to change the installment type of an existing contract. */
+export function prepareInstallmentTypeChange(data = {}) {
+  const raw = data.installment_type;
+  const type = String(raw ?? '').trim().toUpperCase();
+  if (!INSTALLMENT_TYPES.includes(type)) throw new AppError('Неизвестный тип рассрочки', 400);
+  if (!CALCULATED_INSTALLMENT_TYPES.includes(type)) throw new AppError('Расчёт этого типа рассрочки ещё настраивается. Выберите другой тип.', 400);
+  if (!data.expected_updated_at) throw new AppError('Откройте карточку сделки заново и повторите', 409);
+  const changes = { installment_type: type, expected_updated_at: String(data.expected_updated_at) };
+  if (type === 'HYBRID') changes.installment_settings = resolveHybridSettings(data.installment_settings);
+  return changes;
+}
