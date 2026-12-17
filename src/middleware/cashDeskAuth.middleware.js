@@ -27,6 +27,7 @@ export const resolveCashDeskAccess = async (req, res, next) => {
         cashDeskId: null,
         viewableDeskIds: [],
         incomeDeskIds: [],
+        dealIncomeDeskIds: [],
         expenseDeskIds: [],
         canView: true,
         canCreateIncome: !matrixPermissions || canWriteIncome,
@@ -125,11 +126,16 @@ export const resolveCashDeskAccess = async (req, res, next) => {
       accessRecords = Array.from(mergedMap.values());
     }
 
+    // Кассы «только для ПКО из сделки»: открывают лишь приём оплаты по своей сделке,
+    // не дают просмотра кассы, меню ПКО, правки, аннулирования и удаления.
+    const dealOnlyIncomeDeskIds = accessRecords.filter(r => r.deal_payments_only && r.can_create_income).map(r => r.cash_desk_id);
+    accessRecords = accessRecords.filter(r => !r.deal_payments_only);
+
     const viewableDeskIds = accessRecords.filter(r => r.can_view).map(r => r.cash_desk_id);
     let incomeDeskIds = accessRecords.filter(r => r.can_create_income).map(r => r.cash_desk_id);
     const expenseDeskIds = accessRecords.filter(r => r.can_create_expense).map(r => r.cash_desk_id);
 
-    if (viewableDeskIds.length === 0 && incomeDeskIds.length === 0 && expenseDeskIds.length === 0) {
+    if (viewableDeskIds.length === 0 && incomeDeskIds.length === 0 && expenseDeskIds.length === 0 && dealOnlyIncomeDeskIds.length === 0) {
       return next(new AppError('У вас нет прав доступа к кассовым операциям', 403));
     }
 
@@ -140,6 +146,7 @@ export const resolveCashDeskAccess = async (req, res, next) => {
     // A saved matrix controls operations, while desk assignments control where they can occur.
     if (matrixPermissions && user.permissions?.includes('finance.restricted') && canWriteIncome && !incomeDeskIds.length && primaryDeskId && expenseDeskIds.includes(primaryDeskId)) incomeDeskIds = [primaryDeskId];
     const editableIncomeDeskIds = incomeDeskIds.filter(id => viewableDeskIds.includes(id));
+    const dealIncomeDeskIds = [...new Set([...incomeDeskIds, ...dealOnlyIncomeDeskIds])];
     const editableExpenseDeskIds = expenseDeskIds.filter(id => viewableDeskIds.includes(id));
 
     req.cashDeskAccess = {
@@ -155,6 +162,7 @@ export const resolveCashDeskAccess = async (req, res, next) => {
       cashDeskId: primaryDeskId,
       viewableDeskIds,
       incomeDeskIds,
+      dealIncomeDeskIds,
       expenseDeskIds,
       canView: viewableDeskIds.length > 0,
       canCreateIncome: incomeDeskIds.length > 0 && (!matrixPermissions || canWriteIncome),

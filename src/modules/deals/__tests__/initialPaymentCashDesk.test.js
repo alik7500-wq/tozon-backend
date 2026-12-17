@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
-vi.mock('../../../middleware/auth.middleware.js', () => ({ protect: (req, res, next) => { req.user = { id: 1, role: 'ADMIN' }; next(); }, restrictTo: () => (req, res, next) => next() }));
+let currentUser = { id: 1, role: 'ADMIN' };
+vi.mock('../../../middleware/auth.middleware.js', () => ({ protect: (req, res, next) => { req.user = currentUser; next(); }, restrictTo: () => (req, res, next) => next() }));
 vi.mock('../../../middleware/cashDeskAuth.middleware.js', () => ({ resolveCashDeskAccess: vi.fn((req, res, next) => { req.cashDeskAccess = access; next(); }) }));
 vi.mock('../deals.repository.js', () => ({ DealsRepository: { createDeal: vi.fn() } }));
 vi.mock('../../tasks/tasks.service.js', () => ({ TasksService: { onDealCreated: vi.fn() } }));
@@ -15,6 +16,7 @@ const body = { lead_id: 1, unit_id: 2, status: 'SIGNED', final_price_minor: 1000
 const app = express(); app.use(express.json()); app.use('/deals', router); app.use((err, req, res, next) => res.status(err.statusCode || 500).json({ message: err.message }));
 beforeEach(() => {
  vi.clearAllMocks();
+ currentUser = { id: 1, role: 'ADMIN' };
  access = { canCreateIncome: true, allWritableDesks: false, incomeDeskIds: ['desk-a'] };
  DictionariesRepository.getItems.mockResolvedValue([{ id: 'desk-a', is_active: true }, { id: 'inactive', is_active: false }]);
  DealsRepository.createDeal.mockResolvedValue({ id: 10 });
@@ -52,5 +54,31 @@ describe('validate initial receipt destination before creating sale', () => {
   DictionariesRepository.getItems.mockRejectedValue(new Error('Unavailable'));
   expect((await request(app).post('/deals').send(body)).status).toBe(500);
   expect(DealsRepository.createDeal).not.toHaveBeenCalled();
+ });
+});
+describe('deal-only manager right (ПКО из сделки без меню ПКО)', () => {
+ const manager = extra => ({ id: 13, role: 'SALES_MANAGER', permissions: ['access.v2', 'deals.view', 'deals.manage', ...extra] });
+ const dealOnly = ['deals.payments', 'deals.payments.write'];
+ beforeEach(() => { access = { canCreateIncome: false, allWritableDesks: false, incomeDeskIds: [], dealIncomeDeskIds: ['desk-a'] }; });
+ it('records the first cash receipt of the own new sale into a deal desk', async () => {
+  currentUser = manager(dealOnly);
+  const res = await request(app).post('/deals').send(body);
+  expect(res.status).toBe(201);
+  expect(DealsRepository.createDeal).toHaveBeenCalledWith(expect.objectContaining({ initial_payment_cash_desk_id: 'desk-a' }), 13);
+ });
+ it('refuses a non-cash first receipt', async () => {
+  currentUser = manager(dealOnly);
+  const res = await request(app).post('/deals').send({ ...body, initial_payment_method: 'TRANSFER' });
+  expect(res.status).toBe(403); expect(DealsRepository.createDeal).not.toHaveBeenCalled();
+ });
+ it('refuses a desk that is not opened for deal receipts', async () => {
+  currentUser = manager(dealOnly);
+  const res = await request(app).post('/deals').send({ ...body, initial_payment_cash_desk_id: 'other' });
+  expect(res.status).toBe(403); expect(DealsRepository.createDeal).not.toHaveBeenCalled();
+ });
+ it('refuses without the write flag of the right', async () => {
+  currentUser = manager(['deals.payments']);
+  const res = await request(app).post('/deals').send(body);
+  expect(res.status).toBe(403); expect(DealsRepository.createDeal).not.toHaveBeenCalled();
  });
 });

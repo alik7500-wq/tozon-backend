@@ -11,7 +11,7 @@ import rateLimit from 'express-rate-limit';
 import { buyerIdentity,buyerMaterials,buyerCommunications } from '../buyer-portal/instance.js';
 import multer from 'multer';
 import { buyerEnabled, BuyerPortalError } from '../buyer-portal/identity.service.js';
-import { hasSection } from '../../middleware/sectionAccess.js';
+import { hasSection, canRecordOwnDealPayment } from '../../middleware/sectionAccess.js';
 import { assignedCustomerProjectIds, isProjectSalesManager, projectCustomerDeal, sameDealOwner } from './projectCustomerAccess.js';
 
 const router = express.Router();
@@ -215,7 +215,14 @@ router.post('/', (req, res, next) => recordsInitialPayment(req.body) ? resolveCa
       initialCashDeskId = req.body.initial_payment_cash_desk_id || req.body.cash_desk_id;
       if (!initialCashDeskId) return next(new AppError('Выберите кассу зачисления первоначального взноса', 400));
       const access = req.cashDeskAccess;
-      if (!access?.canCreateIncome || (!access.allWritableDesks && !access.incomeDeskIds?.includes(initialCashDeskId))) {
+      const regularIncomeAllowed = access?.canCreateIncome && (access.allWritableDesks || access.incomeDeskIds?.includes(initialCashDeskId));
+      // A manager with the deal-only right records the first receipt of their own new sale (the sale is created on them),
+      // cash only and only into the desks opened for deal receipts.
+      const dealOnlyAllowed = !regularIncomeAllowed && canRecordOwnDealPayment(req.user) && !!access?.dealIncomeDeskIds?.includes(initialCashDeskId);
+      if (dealOnlyAllowed && String(req.body.initial_payment_method || 'CASH').toUpperCase() !== 'CASH') {
+        return next(new AppError('Из сделки менеджер оформляет только кассовый ПКО (наличные)', 403));
+      }
+      if (!regularIncomeAllowed && !dealOnlyAllowed) {
         return next(new AppError('Выбранная касса недоступна для зачисления средств', 403));
       }
       const desks = await DictionariesRepository.getItems('CASH_DESK');
@@ -341,10 +348,18 @@ router.post('/:id/payments', requireOwnDealForWrite, resolveCashDeskAccess, asyn
       return next(new AppError('Касса получения средств обязательна для выбора', 400));
     }
 
+    // Менеджер, которому открыт только «ПКО из сделки» (без права на раздел ПКО),
+    // принимает оплату только наличными в разрешённую кассу.
+    const dealPaymentOnly = !hasSection(req.user, 'finance.payments', true) && canRecordOwnDealPayment(req.user);
+    if (dealPaymentOnly && sm !== 'CASH') {
+      return next(new AppError('Из сделки менеджер оформляет только кассовый ПКО (наличные)', 403));
+    }
+
     let finalCashDeskId = cash_desk_id;
     if (sm === 'CASH' && req.cashDeskAccess && !req.cashDeskAccess.isAdmin) {
-      // Для менеджера касса зачисления должна входить в список разрешенных для приема платежа (incomeDeskIds)
-      if (!req.cashDeskAccess.incomeDeskIds.includes(finalCashDeskId)) {
+      // Для менеджера касса зачисления должна входить в список разрешенных для приема платежа по сделке
+      const allowedDeskIds = req.cashDeskAccess.dealIncomeDeskIds || req.cashDeskAccess.incomeDeskIds || [];
+      if (!allowedDeskIds.includes(finalCashDeskId)) {
         return next(new AppError('Выбранная касса недоступна для зачисления средств', 403));
       }
     }

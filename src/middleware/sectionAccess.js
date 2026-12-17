@@ -20,6 +20,9 @@ export const hasSection = (user, key, write = false) => {
   if (isMatrixUser(user)) return permissions.includes(key) && (!write || permissions.includes(writeKey(key)));
   return permissions.includes('*') || permissions.includes(key);
 };
+export const DEAL_PAYMENT_PERMISSION = 'deals.payments';
+export const canRecordOwnDealPayment = user =>
+  isProjectSalesManager(user) && hasSection(user, DEAL_PAYMENT_PERMISSION, true);
 export const canReadProjectPaymentCalendar = user =>
   isProjectSalesManager(user) && hasSection(user, 'deals.view')
   && (hasSection(user, 'finance.debtors') || hasSection(user, 'finance.payment_calendar'));
@@ -133,7 +136,12 @@ export const authorizeSectionRequest = async req => {
     else if (/\/cashflow(?:\/|$)|\/transfers$|\/convert$/.test(path)) key = 'finance.cashflow';
     else if (/\/debtors(?:\/|$)/.test(path)) key = 'finance.debtors';
     else key = 'finance.view';
-  } else if (/^\/api\/deals\/[^/]+\/payments(?:\/|$)/.test(path)) key = 'finance.payments';
+  } else if (/^\/api\/deals\/[^/]+\/payments(?:\/|$)/.test(path)) {
+    key = 'finance.payments';
+    // ПКО из сделки: менеджер с правом deals.payments принимает оплату только по своей сделке
+    // (requireOwnDealForWrite), без доступа к меню ПКО и общему приходу.
+    if (!read && canRecordOwnDealPayment(user)) allowed = true;
+  }
   else if (/^\/api\/deals\/[^/]+\/commission(?:\/|$)/.test(path)) {
     allowed = user.role === 'ADMIN' || user.role === 'DIRECTOR' || (user.role === 'FINANCE_MANAGER' && hasAny(user, financeReads));
   } else if (/^\/api\/deals\/[^/]+\/sales-source(?:\/|$)/.test(path)) {

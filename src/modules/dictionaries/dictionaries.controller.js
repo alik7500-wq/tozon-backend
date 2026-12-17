@@ -8,10 +8,13 @@ export const getDictionaryItems = async (req, res) => {
     // Изоляция касс для менеджеров:
     // Если purpose === 'income' — возвращаем кассы, куда разрешен приход (incomeDeskIds)
     // Иначе (для балансов и общих списков) — возвращаем только кассы, где разрешен просмотр (viewableDeskIds)
-    const isIncomePurpose = req.query.purpose === 'income' || req.query.for_income === 'true';
+    const isDealIncomePurpose = req.query.purpose === 'deal_income';
+    const isIncomePurpose = isDealIncomePurpose || req.query.purpose === 'income' || req.query.for_income === 'true';
     if (type === 'CASH_DESK' && req.cashDeskAccess && (!req.cashDeskAccess.isAdmin || (isIncomePurpose && req.cashDeskAccess.matrixPermissions && !req.cashDeskAccess.allWritableDesks))) {
       if (isIncomePurpose) {
-        const allowedIncomeIds = req.cashDeskAccess.incomeDeskIds || [req.cashDeskAccess.cashDeskId];
+        // Для ПКО из сделки — ещё и кассы «только для ПКО из сделки».
+        const allowedIncomeIds = (isDealIncomePurpose && req.cashDeskAccess.dealIncomeDeskIds)
+          || req.cashDeskAccess.incomeDeskIds || [req.cashDeskAccess.cashDeskId];
         data = (data || []).filter(d => allowedIncomeIds.includes(d.id) || allowedIncomeIds.includes(d.code));
       } else {
         const allowedViewIds = req.cashDeskAccess.viewableDeskIds || [req.cashDeskAccess.cashDeskId];
