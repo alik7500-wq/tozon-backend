@@ -16,7 +16,9 @@ describe('M05.4.1B — Production Deployment Pre-Flight SQL & Hardened Role Chec
       CREATE ROLE authenticated NOLOGIN;
       CREATE TABLE public.projects (id BIGINT PRIMARY KEY, code TEXT, name TEXT, currency TEXT, archived_at TIMESTAMPTZ);
       CREATE TABLE public.buildings (id BIGINT PRIMARY KEY, project_id BIGINT, code TEXT);
-      CREATE TABLE public.units (id BIGINT PRIMARY KEY, building_id BIGINT, area_m2_x100 INT);
+      CREATE TABLE public.sections (id BIGINT PRIMARY KEY, building_id BIGINT);
+      CREATE TABLE public.floors (id BIGINT PRIMARY KEY, section_id BIGINT);
+      CREATE TABLE public.units (id BIGINT PRIMARY KEY, floor_id BIGINT, area_m2_x100 INT);
       CREATE TABLE public.deals (
         id BIGINT PRIMARY KEY, unit_id BIGINT, status TEXT, payment_type TEXT, currency TEXT,
         base_price_minor BIGINT, discount_minor BIGINT, final_price_minor BIGINT,
@@ -28,10 +30,14 @@ describe('M05.4.1B — Production Deployment Pre-Flight SQL & Hardened Role Chec
       );
       CREATE TABLE public.payments (
         id BIGINT PRIMARY KEY, deal_id BIGINT, amount_minor BIGINT, method TEXT, status VARCHAR(32),
-        voided_at TIMESTAMPTZ, transfer_id UUID, conversion_id UUID, operation_type VARCHAR(32), exchange_rate NUMERIC(12,6)
+        voided_at TIMESTAMPTZ, transfer_id UUID, conversion_id UUID, operation_type VARCHAR(32),
+        exchange_rate NUMERIC(12,6), cash_desk_id UUID
       );
       CREATE INDEX idx_deals_unit ON public.deals(unit_id);
       CREATE INDEX idx_payments_deal ON public.payments(deal_id);
+      CREATE INDEX idx_units_floor ON public.units(floor_id);
+      CREATE INDEX idx_floors_section ON public.floors(section_id);
+      CREATE INDEX idx_sections_building ON public.sections(building_id);
     `);
 
     // 1. Run exact Production Preflight SQL (strip BEGIN/COMMIT wrapper for PGlite single-query result capture)
@@ -73,7 +79,9 @@ describe('M05.4.1B — Production Deployment Pre-Flight SQL & Hardened Role Chec
     await pg.exec(`
       INSERT INTO public.projects (id, code, name, currency) VALUES (3, 'TOZON_PLAZA', 'TOZON PLAZA', 'USD');
       INSERT INTO public.buildings (id, project_id, code) VALUES (10, 3, 'A'), (11, 3, 'V');
-      INSERT INTO public.units (id, building_id, area_m2_x100) VALUES (100, 10, 6500), (101, 11, 8400);
+      INSERT INTO public.sections (id, building_id) VALUES (1000, 10), (1100, 11);
+      INSERT INTO public.floors (id, section_id) VALUES (10000, 1000), (11000, 1100);
+      INSERT INTO public.units (id, floor_id, area_m2_x100) VALUES (100, 10000, 6500), (101, 11000, 8400);
       INSERT INTO public.deals (id, unit_id, status, payment_type, currency, base_price_minor, discount_minor, final_price_minor, down_payment_minor, barter_amount_minor)
       VALUES (1, 100, 'CONTRACTED', 'INSTALLMENT', 'USD', 6000000, 0, 6000000, 1000000, 0),
              (2, 101, 'CONTRACTED', 'INSTALLMENT', 'USD', 8000000, 0, 8000000, 0, 3000000);

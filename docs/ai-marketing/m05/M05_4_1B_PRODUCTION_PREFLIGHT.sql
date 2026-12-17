@@ -1,6 +1,7 @@
 -- =============================================================================
--- M05.4.1B — PRODUCTION DEPLOYMENT PRE-FLIGHT (STRICTLY READ-ONLY, ZERO PII)
--- Target: Production CRM (yeslzrrcwgcqfxhgbrqk) — DO NOT RUN until Owner approves.
+-- M05.4.1B / M05.4.1C-HOTFIX1 — PRODUCTION DEPLOYMENT PRE-FLIGHT (READ-ONLY, ZERO PII)
+-- Target: Production CRM (yeslzrrcwgcqfxhgbrqk) ONLY
+-- Checks all 8 source tables & 46 required columns (units -> floors -> sections -> buildings -> projects + payments.cash_desk_id).
 -- Does NOT read any financial rows, buyer PII, or secrets.
 -- =============================================================================
 
@@ -19,8 +20,12 @@ required_columns(tbl, col_name, allowed_udts) AS (
     ('buildings', 'id', 'int2,int4,int8'),
     ('buildings', 'project_id', 'int2,int4,int8'),
     ('buildings', 'code', 'text,varchar,bpchar'),
+    ('sections', 'id', 'int2,int4,int8'),
+    ('sections', 'building_id', 'int2,int4,int8'),
+    ('floors', 'id', 'int2,int4,int8'),
+    ('floors', 'section_id', 'int2,int4,int8'),
     ('units', 'id', 'int2,int4,int8'),
-    ('units', 'building_id', 'int2,int4,int8'),
+    ('units', 'floor_id', 'int2,int4,int8'),
     ('units', 'area_m2_x100', 'int2,int4,int8,numeric'),
     ('deals', 'id', 'int2,int4,int8'),
     ('deals', 'unit_id', 'int2,int4,int8'),
@@ -51,7 +56,8 @@ required_columns(tbl, col_name, allowed_udts) AS (
     ('payments', 'transfer_id', 'uuid,text,int4,int8'),
     ('payments', 'conversion_id', 'uuid,text,int4,int8'),
     ('payments', 'operation_type', 'text,varchar,bpchar'),
-    ('payments', 'exchange_rate', 'numeric,float4,float8')
+    ('payments', 'exchange_rate', 'numeric,float4,float8'),
+    ('payments', 'cash_desk_id', 'uuid,text,int4,int8')
 ),
 required_tables AS (
   SELECT DISTINCT tbl FROM required_columns
@@ -76,17 +82,17 @@ checks AS (
          'version=' || current_setting('server_version') || '; db=' || current_database() AS details
 
   UNION ALL
-  -- 2. Required source tables present in public
+  -- 2. Required 8 source tables present in public
   SELECT 20, 'SOURCE_TABLES_PRESENT',
-         CASE WHEN COUNT(pt.tablename) = 6 THEN 'PASS' ELSE 'FAIL' END,
-         'found=' || COUNT(pt.tablename)::text || '/6; missing=' || COALESCE(
+         CASE WHEN COUNT(pt.tablename) = 8 THEN 'PASS' ELSE 'FAIL' END,
+         'found=' || COUNT(pt.tablename)::text || '/8; missing=' || COALESCE(
            string_agg(rt.tbl, ', ' ORDER BY rt.tbl) FILTER (WHERE pt.tablename IS NULL), 'NONE'
          )
   FROM required_tables rt
   LEFT JOIN pg_tables pt ON pt.schemaname = 'public' AND pt.tablename = rt.tbl
 
   UNION ALL
-  -- 3. Exact columns & type compatibility for all 6 views of migration 092
+  -- 3. Exact 46 columns & type compatibility for all 6 views of migration 092
   SELECT 30, 'VIEW_COLUMN_AND_TYPE_COMPATIBILITY',
          CASE WHEN COUNT(*) FILTER (WHERE NOT col_exists OR NOT type_compatible) = 0 THEN 'PASS' ELSE 'FAIL' END,
          'ok=' || (COUNT(*) FILTER (WHERE col_exists AND type_compatible))::text || '/' || COUNT(*)::text
@@ -107,10 +113,10 @@ checks AS (
          || '; role_exists=' || EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tozon_marketing_readonly')::text
 
   UNION ALL
-  -- 5. Existing RLS and PUBLIC grants on the 6 source tables
+  -- 5. Existing RLS and PUBLIC grants on the 8 source tables
   SELECT 50, 'SOURCE_TABLES_RLS_AND_PUBLIC_ACL',
          CASE WHEN COUNT(*) FILTER (WHERE has_public_priv) = 0 THEN 'PASS' ELSE 'WARN' END,
-         'rls_enabled=' || (COUNT(*) FILTER (WHERE relrowsecurity))::text || '/6; public_acl_tables=' || COALESCE(
+         'rls_enabled=' || (COUNT(*) FILTER (WHERE relrowsecurity))::text || '/8; public_acl_tables=' || COALESCE(
            string_agg(relname, ', ' ORDER BY relname) FILTER (WHERE has_public_priv), 'NONE'
          )
   FROM (
@@ -142,8 +148,8 @@ checks AS (
   UNION ALL
   -- 7. Indexes present on core analytical join tables
   SELECT 70, 'CORE_INDEXES_AUDIT',
-         CASE WHEN COUNT(*) >= 6 THEN 'PASS' ELSE 'WARN' END,
-         'total_indexes_on_6_tables=' || COUNT(*)::text
+         CASE WHEN COUNT(*) >= 8 THEN 'PASS' ELSE 'WARN' END,
+         'total_indexes_on_8_tables=' || COUNT(*)::text
   FROM pg_indexes
   WHERE schemaname = 'public'
     AND tablename IN (SELECT tbl FROM required_tables)

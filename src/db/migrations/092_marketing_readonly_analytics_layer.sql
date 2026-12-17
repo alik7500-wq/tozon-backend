@@ -1,7 +1,7 @@
--- M05.4.1A / M05.4.1B — Secure Production Read-Only Analytical Layer & Dedicated Role
+-- M05.4.1A / M05.4.1B / M05.4.1C-HOTFIX1 — Secure Production Read-Only Analytical Layer & Dedicated Role
 -- IMPORTANT: DO NOT execute in Production (yeslzrrcwgcqfxhgbrqk) without explicit Owner approval.
--- All columns below are strictly verified against TOZON CRM repository migrations (001–091).
--- Unverified domains (barter realization ledger, resettlement split, construction cost) are explicitly marked UNVERIFIED / N/A.
+-- Verified Production hierarchy: deals.unit_id -> units.floor_id -> floors.section_id -> sections.building_id -> buildings.project_id -> projects.id
+-- Verified Financial Contours (accountingScope.js): CONTOUR_VG = (cash_desk_id = '9dc0e06d-5e0b-4bad-8bb7-83161d7a70a2' OR project_id = 4 OR building code V/G/В/Г); CONTOUR_AB = all other active commercial contours.
 
 BEGIN;
 
@@ -73,7 +73,7 @@ END $$;
 
 -- 4. Analytical Views (ZERO PII, definer-owned curated views; tozon_marketing_readonly has ZERO grants on public.*)
 
--- View 1: Projects, Buildings & Financial Contours (AB vs VG isolation)
+-- View 1: Projects, Buildings & Financial Contours (AB vs VG isolation via normalized hierarchy)
 CREATE OR REPLACE VIEW marketing_readonly.v_projects_and_contours AS
 SELECT
   ap.organization_id,
@@ -83,16 +83,17 @@ SELECT
   b.id AS building_id,
   b.code AS building_code,
   CASE
-    WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-    WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-    ELSE 'CONTOUR_UNMAPPED'
+    WHEN p.id = 4 OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
+    ELSE 'CONTOUR_AB'
   END AS contour_code,
-  COUNT(u.id)::INT AS units_count,
+  COUNT(DISTINCT u.id)::INT AS units_count,
   COALESCE(SUM(COALESCE(u.area_m2_x100, 0)), 0)::BIGINT AS total_area_m2_x100
 FROM marketing_readonly.allowed_projects ap
 JOIN public.projects p ON p.id = ap.project_id
 LEFT JOIN public.buildings b ON b.project_id = p.id
-LEFT JOIN public.units u ON u.building_id = b.id
+LEFT JOIN public.sections sec ON sec.building_id = b.id
+LEFT JOIN public.floors fl ON fl.section_id = sec.id
+LEFT JOIN public.units u ON u.floor_id = fl.id
 WHERE ap.is_active = TRUE
   AND p.archived_at IS NULL
   AND LOWER(COALESCE(p.code, '')) NOT LIKE '%poputki%'
@@ -105,9 +106,8 @@ SELECT
   ap.organization_id,
   p.id AS project_id,
   CASE
-    WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-    WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-    ELSE 'CONTOUR_UNMAPPED'
+    WHEN p.id = 4 OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
+    ELSE 'CONTOUR_AB'
   END AS contour_code,
   d.status AS deal_status,
   d.payment_type,
@@ -124,7 +124,9 @@ SELECT
 FROM marketing_readonly.allowed_projects ap
 JOIN public.projects p ON p.id = ap.project_id
 JOIN public.buildings b ON b.project_id = p.id
-JOIN public.units u ON u.building_id = b.id
+JOIN public.sections sec ON sec.building_id = b.id
+JOIN public.floors fl ON fl.section_id = sec.id
+JOIN public.units u ON u.floor_id = fl.id
 JOIN public.deals d ON d.unit_id = u.id
 WHERE ap.is_active = TRUE
   AND p.archived_at IS NULL
@@ -134,9 +136,8 @@ GROUP BY
   ap.organization_id,
   p.id,
   CASE
-    WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-    WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-    ELSE 'CONTOUR_UNMAPPED'
+    WHEN p.id = 4 OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
+    ELSE 'CONTOUR_AB'
   END,
   d.status,
   d.payment_type,
@@ -149,9 +150,11 @@ SELECT
   ap.organization_id,
   p.id AS project_id,
   CASE
-    WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-    WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-    ELSE 'CONTOUR_UNMAPPED'
+    WHEN pay.cash_desk_id::TEXT = '9dc0e06d-5e0b-4bad-8bb7-83161d7a70a2'
+      OR p.id = 4
+      OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ')
+    THEN 'CONTOUR_VG'
+    ELSE 'CONTOUR_AB'
   END AS contour_code,
   pay.method AS payment_method,
   d.currency AS deal_currency,
@@ -180,7 +183,9 @@ SELECT
 FROM marketing_readonly.allowed_projects ap
 JOIN public.projects p ON p.id = ap.project_id
 JOIN public.buildings b ON b.project_id = p.id
-JOIN public.units u ON u.building_id = b.id
+JOIN public.sections sec ON sec.building_id = b.id
+JOIN public.floors fl ON fl.section_id = sec.id
+JOIN public.units u ON u.floor_id = fl.id
 JOIN public.deals d ON d.unit_id = u.id
 JOIN public.payments pay ON pay.deal_id = d.id
 WHERE ap.is_active = TRUE
@@ -191,9 +196,11 @@ GROUP BY
   ap.organization_id,
   p.id,
   CASE
-    WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-    WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-    ELSE 'CONTOUR_UNMAPPED'
+    WHEN pay.cash_desk_id::TEXT = '9dc0e06d-5e0b-4bad-8bb7-83161d7a70a2'
+      OR p.id = 4
+      OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ')
+    THEN 'CONTOUR_VG'
+    ELSE 'CONTOUR_AB'
   END,
   pay.method,
   d.currency;
@@ -204,9 +211,8 @@ SELECT
   ap.organization_id,
   p.id AS project_id,
   CASE
-    WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-    WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-    ELSE 'CONTOUR_UNMAPPED'
+    WHEN p.id = 4 OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
+    ELSE 'CONTOUR_AB'
   END AS contour_code,
   sch.status AS schedule_status,
   d.currency,
@@ -222,7 +228,9 @@ SELECT
 FROM marketing_readonly.allowed_projects ap
 JOIN public.projects p ON p.id = ap.project_id
 JOIN public.buildings b ON b.project_id = p.id
-JOIN public.units u ON u.building_id = b.id
+JOIN public.sections sec ON sec.building_id = b.id
+JOIN public.floors fl ON fl.section_id = sec.id
+JOIN public.units u ON u.floor_id = fl.id
 JOIN public.deals d ON d.unit_id = u.id
 JOIN public.deal_payment_schedules sch ON sch.deal_id = d.id
 WHERE ap.is_active = TRUE
@@ -235,9 +243,8 @@ GROUP BY
   ap.organization_id,
   p.id,
   CASE
-    WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-    WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-    ELSE 'CONTOUR_UNMAPPED'
+    WHEN p.id = 4 OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
+    ELSE 'CONTOUR_AB'
   END,
   sch.status,
   d.currency;
@@ -255,7 +262,9 @@ SELECT
 FROM marketing_readonly.allowed_projects ap
 JOIN public.projects p ON p.id = ap.project_id
 JOIN public.buildings b ON b.project_id = p.id
-JOIN public.units u ON u.building_id = b.id
+JOIN public.sections sec ON sec.building_id = b.id
+JOIN public.floors fl ON fl.section_id = sec.id
+JOIN public.units u ON u.floor_id = fl.id
 LEFT JOIN public.deals d
   ON d.unit_id = u.id
  AND d.status NOT IN ('CANCELLED', 'TERMINATED')
@@ -286,7 +295,9 @@ SELECT
 FROM marketing_readonly.allowed_projects ap
 JOIN public.projects p ON p.id = ap.project_id
 JOIN public.buildings b ON b.project_id = p.id
-JOIN public.units u ON u.building_id = b.id
+JOIN public.sections sec ON sec.building_id = b.id
+JOIN public.floors fl ON fl.section_id = sec.id
+JOIN public.units u ON u.floor_id = fl.id
 JOIN public.deals d ON d.unit_id = u.id
 WHERE ap.is_active = TRUE
   AND p.archived_at IS NULL

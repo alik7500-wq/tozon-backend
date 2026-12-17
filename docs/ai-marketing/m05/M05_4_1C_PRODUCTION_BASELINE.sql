@@ -1,9 +1,8 @@
 -- =============================================================================
--- M05.4.1C — PRODUCTION FINANCIAL BASELINE SNAPSHOT (STRICTLY READ-ONLY, ZERO PII)
+-- M05.4.1C (HOTFIX 1) — PRODUCTION FINANCIAL BASELINE SNAPSHOT (READ-ONLY, ZERO PII)
 -- Target: Production CRM (yeslzrrcwgcqfxhgbrqk) ONLY
--- Captures anonymized control metrics by project and financial contour (AB vs VG)
--- PLUS high-water-mark MAX(id) cutoffs so post-migration reconciliation remains
--- 100% comparable even if CRM staff record new deals/payments during deployment.
+-- Uses verified hierarchy: deals -> units -> floors -> sections -> buildings -> projects
+-- and exact accountingScope.js financial contours (CONTOUR_AB vs CONTOUR_VG).
 -- =============================================================================
 
 BEGIN TRANSACTION READ ONLY;
@@ -23,9 +22,8 @@ deals_agg AS (
     p.id AS project_id,
     p.code AS project_code,
     CASE
-      WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-      WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-      ELSE 'CONTOUR_UNMAPPED'
+      WHEN p.id = 4 OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
+      ELSE 'CONTOUR_AB'
     END AS contour_code,
     COUNT(DISTINCT d.id) FILTER (WHERE d.status NOT IN ('CANCELLED', 'TERMINATED') AND d.cancelled_at IS NULL)::INT AS active_deals_cnt,
     COALESCE(SUM(COALESCE(d.final_price_minor, 0)) FILTER (WHERE d.status NOT IN ('CANCELLED', 'TERMINATED') AND d.cancelled_at IS NULL), 0)::BIGINT AS active_contract_value_minor,
@@ -33,7 +31,9 @@ deals_agg AS (
     COALESCE(SUM(COALESCE(d.barter_amount_minor, 0)) FILTER (WHERE d.status NOT IN ('CANCELLED', 'TERMINATED') AND d.cancelled_at IS NULL), 0)::BIGINT AS barter_amount_minor
   FROM public.projects p
   JOIN public.buildings b ON b.project_id = p.id
-  JOIN public.units u ON u.building_id = b.id
+  JOIN public.sections sec ON sec.building_id = b.id
+  JOIN public.floors fl ON fl.section_id = sec.id
+  JOIN public.units u ON u.floor_id = fl.id
   JOIN public.deals d ON d.unit_id = u.id
   CROSS JOIN cutoffs c
   WHERE p.archived_at IS NULL
@@ -46,9 +46,11 @@ payments_agg AS (
   SELECT
     p.id AS project_id,
     CASE
-      WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-      WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-      ELSE 'CONTOUR_UNMAPPED'
+      WHEN pay.cash_desk_id::TEXT = '9dc0e06d-5e0b-4bad-8bb7-83161d7a70a2'
+        OR p.id = 4
+        OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ')
+      THEN 'CONTOUR_VG'
+      ELSE 'CONTOUR_AB'
     END AS contour_code,
     COUNT(DISTINCT pay.id) FILTER (
       WHERE COALESCE(pay.status, 'ACTIVE') <> 'VOIDED'
@@ -66,7 +68,9 @@ payments_agg AS (
     ), 0)::BIGINT AS cash_collected_minor
   FROM public.projects p
   JOIN public.buildings b ON b.project_id = p.id
-  JOIN public.units u ON u.building_id = b.id
+  JOIN public.sections sec ON sec.building_id = b.id
+  JOIN public.floors fl ON fl.section_id = sec.id
+  JOIN public.units u ON u.floor_id = fl.id
   JOIN public.deals d ON d.unit_id = u.id
   JOIN public.payments pay ON pay.deal_id = d.id
   CROSS JOIN cutoffs c
@@ -80,9 +84,8 @@ schedules_agg AS (
   SELECT
     p.id AS project_id,
     CASE
-      WHEN UPPER(COALESCE(b.code, '')) IN ('A', 'B', 'А', 'Б', 'AB', 'АБ') THEN 'CONTOUR_AB'
-      WHEN UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
-      ELSE 'CONTOUR_UNMAPPED'
+      WHEN p.id = 4 OR UPPER(COALESCE(b.code, '')) IN ('V', 'G', 'В', 'Г', 'VG', 'ВГ') THEN 'CONTOUR_VG'
+      ELSE 'CONTOUR_AB'
     END AS contour_code,
     COALESCE(SUM(GREATEST(COALESCE(s.amount_minor, 0) - COALESCE(s.paid_amount_minor, 0), 0)), 0)::BIGINT AS receivables_minor,
     COALESCE(SUM(CASE
@@ -92,7 +95,9 @@ schedules_agg AS (
     END), 0)::BIGINT AS overdue_minor
   FROM public.projects p
   JOIN public.buildings b ON b.project_id = p.id
-  JOIN public.units u ON u.building_id = b.id
+  JOIN public.sections sec ON sec.building_id = b.id
+  JOIN public.floors fl ON fl.section_id = sec.id
+  JOIN public.units u ON u.floor_id = fl.id
   JOIN public.deals d ON d.unit_id = u.id
   JOIN public.deal_payment_schedules s ON s.deal_id = d.id
   CROSS JOIN cutoffs c

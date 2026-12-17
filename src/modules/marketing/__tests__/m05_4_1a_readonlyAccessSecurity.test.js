@@ -56,17 +56,39 @@ async function seedMinimalConfirmedCrmSchema(pg) {
       (990, 99, 'A'),
       (7770, 777, 'A');
 
-    CREATE TABLE public.units (
+    CREATE TABLE public.sections (
       id BIGINT PRIMARY KEY,
       building_id BIGINT NOT NULL REFERENCES public.buildings(id),
+      code TEXT NOT NULL
+    );
+    INSERT INTO public.sections (id, building_id, code) VALUES
+      (1000, 10, 'S1'),
+      (1100, 11, 'S1'),
+      (9900, 990, 'S1'),
+      (77700, 7770, 'S1');
+
+    CREATE TABLE public.floors (
+      id BIGINT PRIMARY KEY,
+      section_id BIGINT NOT NULL REFERENCES public.sections(id),
+      floor_number INT NOT NULL DEFAULT 1
+    );
+    INSERT INTO public.floors (id, section_id, floor_number) VALUES
+      (10000, 1000, 1),
+      (11000, 1100, 2),
+      (99000, 9900, 1),
+      (777000, 77700, 1);
+
+    CREATE TABLE public.units (
+      id BIGINT PRIMARY KEY,
+      floor_id BIGINT NOT NULL REFERENCES public.floors(id),
       unit_number TEXT NOT NULL,
       area_m2_x100 INT NOT NULL DEFAULT 6500
     );
-    INSERT INTO public.units (id, building_id, unit_number, area_m2_x100) VALUES
-      (100, 10, 'A-101', 6500),
-      (101, 11, 'V-201', 8400),
-      (9900, 990, 'U-1', 5000),
-      (77700, 7770, 'P-1', 4000);
+    INSERT INTO public.units (id, floor_id, unit_number, area_m2_x100) VALUES
+      (100, 10000, 'A-101', 6500),
+      (101, 11000, 'V-201', 8400),
+      (9900, 99000, 'U-1', 5000),
+      (77700, 777000, 'P-1', 4000);
 
     CREATE TABLE public.deals (
       id BIGINT PRIMARY KEY,
@@ -115,7 +137,8 @@ async function seedMinimalConfirmedCrmSchema(pg) {
       transfer_id UUID,
       conversion_id UUID,
       operation_type VARCHAR(32) DEFAULT 'STANDARD',
-      exchange_rate NUMERIC(12,6)
+      exchange_rate NUMERIC(12,6),
+      cash_desk_id UUID
     );
     INSERT INTO public.payments (id, deal_id, amount_minor, payment_date, method, status, transfer_id, operation_type, exchange_rate) VALUES
       (1, 1, 1000000, '2026-11-10', 'CASH', 'ACTIVE', NULL, 'STANDARD', 10.700000),
