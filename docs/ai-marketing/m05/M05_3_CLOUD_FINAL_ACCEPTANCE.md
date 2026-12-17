@@ -1,85 +1,57 @@
-# M05.3.2 — Cloud Acceptance & Final Closure Report
+# M05.3.4 — Cloud Acceptance & Final Closure Report
 
-**Дата:** `17.12.2026` (Asia/Dushanbe)  
+**Дата обновления:** `17.12.2026` (Asia/Dushanbe)  
 **Ветка:** `feat/ai-marketing` (Marketing Sandbox)  
 **Целевой облачный проект:** `tozon-marketing-sandbox` (`sxhbruwgjaeoritzpmkh`)  
+**Render Sandbox:** `tozon-marketing-webhook-sandbox` (Live, SHA `8131c70a15c99d9ac318e45284620ad6b621ec29`, `isMock=true`, `workerEnabled=false`, `dbReachable=true`, `dbPort=6543`)  
 **Production CRM (`yeslzrrcwgcqfxhgbrqk`):** **НЕ ЗАТРАГИВАЛСЯ (`BLOCKED`)**
 
 ---
 
-## 1. Подтверждённые владельцем результаты облачной миграции `091`
+## 1. Подтверждённые облачные доказательства
 
-17.12.2026 владелец выполнил полный файл `091_mkt_financial_analytics_foundation.sql` (коммит `5ae17328fbbe47283766db9b1adf05f019f19ce3`) в Supabase SQL Editor проекта `tozon-marketing-sandbox` (`sxhbruwgjaeoritzpmkh`) в единой транзакции `BEGIN / COMMIT`.
-
-- **Результат применения:** `Success. No rows returned` (повторно не запускать).
-- **Источник доказательств:** фактические скриншоты SQL Editor владельца.
-- **Проверенные объекты (6/6 PASS):**
-  - Таблицы: `mkt_fx_rate_snapshots`, `mkt_financial_source_overrides`, `mkt_analytics_test_exclusions`;
-  - Последовательности `BIGSERIAL`: `mkt_fx_rate_snapshots_id_seq`, `mkt_financial_source_overrides_id_seq`, `mkt_analytics_test_exclusions_id_seq`.
-- **Безопасность таблиц и последовательностей:**
-  - `RLS = enabled`, `FORCE RLS = enabled` на всех 3 таблицах;
-  - эффективные права клиентских ролей `anon` и `authenticated` на таблицы и последовательности отсутствуют;
-  - ACL для `PUBLIC` (`grantee = 0`) отсутствуют.
-- **Сохранность данных M01–M04 (100% совпадение до/после):**
-  - `mkt_lead_ingest_queue`: `queue_total = 15`, `queue_checksum = d1d4552d77a4c363988f38dd83575653`;
-  - `mkt_sandbox_leads`: `leads_total = 13`, `leads_checksum = 299fbecefce0cc4ec89ec2d37a0a449b`.
+1. **Миграция `091` (`17.12.2026`):** применена владельцем в единой транзакции `BEGIN / COMMIT` в `sxhbruwgjaeoritzpmkh` (`Success. No rows returned`). Повторно не запускалась.
+2. **`CLIENT ACCESS SECURITY: PASS`:** права клиентских ролей `6/6 PASS`, наследование ролей `2/2 PASS`, `RLS = enabled` и `FORCE RLS = enabled` на всех 3 таблицах, `PUBLIC` (`grantee = 0`), `anon` и `authenticated` права на таблицы и последовательности отсутствуют.
+3. **`SCHEMA PARITY: PASS`:** `29/29` столбцов, `14/14` ограничений (`PK`, `UNIQUE`, `UNIQUE NULLS NOT DISTINCT`, `CHECK`), `8/8` индексов, привязка последовательностей `3/3 PASS`.
+4. **`DATA PRESERVATION: PASS`:** `mkt_lead_ingest_queue` = `15` записей (`d1d4552d77a4c363988f38dd83575653`), `mkt_sandbox_leads` = `13` записей (`299fbecefce0cc4ec89ec2d37a0a449b`) — контрольные суммы до и после миграции идентичны.
+5. **`SERVER ACCESS: PASS`:** подтверждено фактическими Render Application Logs от `17.12.2026` (`12:49` и `13:28`):
+   - `SANDBOX_DB_CONNECTED` — `PASS`;
+   - `SANDBOX_M05_3_SERVER_ACCESS_CHECK` — `PASS`;
+   - `current_user = postgres`, `session_user = postgres`;
+   - все 3 таблицы (`mkt_fx_rate_snapshots`, `mkt_financial_source_overrides`, `mkt_analytics_test_exclusions`) доступны для чтения, `row_count = 0`, `error_code = null`.
 
 ---
 
-## 2. Матрица 9 технических проверок M05.3.2 (разделение Cloud vs Local)
+## 2. Обязательное требование безопасности перед Production (`MKT-TD-06`)
 
-> Агент намеренно не хранит пароль/ключи подключения к облачной БД `sxhbruwgjaeoritzpmkh`. Все проверки, требующие прямого подключения к облачной БД и не вошедшие в переданную сводку Postflight, честно зафиксированы как **`UNVERIFIED`** без подмены локальными PGlite-тестами.
-
-| № | Проверка | Облачный статус | Локальная / кодовая проверка | Минимальное действие для закрытия `UNVERIFIED` (при необходимости) |
-|---|---|---|---|---|
-| 1–2 | **Schema Parity** (столбцы, типы, ограничения, индексы, уникальность) | **`UNVERIFIED`** *(SQL `5ae1732` применён без ошибок, 6 объектов PASS, но сырой вывод строк `SCHEMA_PARITY_*`/`CONSTRAINTS_*`/`INDEXES_*` не приложен)* | PGlite `m05_3_1_migration091SqlChecks.test.js` PASS (8/13/8 колонок, 3 индекса, `uq_mkt_fx_org_date_pair_source`, `uq_mkt_ate_rule NULLS NOT DISTINCT`, `chk_mkt_fx_diff_currency`) | Выполнить read-only блок A ниже в SQL Editor `sxhbruwgjaeoritzpmkh` |
-| 3 | **Server Access** (доступ финансового адаптера через фактическую серверную роль) | **`UNVERIFIED`** *(у агента нет кредов к `sxhbruwgjaeoritzpmkh`; `SandboxFinancialDataAdapter` работает поверх in-memory fixtures)* | Код адаптера read-only, Zero-PII, `ProductionCrmFinancialAdapterStub` fail-closed (`503`) | Выполнить read-only блок B под серверной ролью БД (или проверить на этапе подключения живого пула M05.4) |
-| 4 | **Client Access Security** (права на уровне столбцов и наследуемых ролей) | **`UNVERIFIED`** *(табличные и sequence ACL для `PUBLIC`/`anon`/`authenticated` = **PASS**; column-level privileges и `pg_auth_members` не проверялись в SQL №3)* | В миграции `091` отсутствуют любые `GRANT` на столбцы/роли; в PGlite `aclexplode` = `false` | Выполнить read-only блок C ниже в SQL Editor `sxhbruwgjaeoritzpmkh` |
-| 5 | **API Compatibility** (совместимость API финансовой аналитики с облачной схемой `091`) | **Совместимо по контракту** | `financialAnalytics.router.js`, `financialDataAdapter.service.js`, `financialAccountingRules.service.js` полностью соответствуют полям `mkt_fx_rate_snapshots` (4-уровневый приоритет FX), `mkt_financial_source_overrides` (`project_id`, `entity_type`, `new_source_code`) и `mkt_analytics_test_exclusions` (`rule_type`, `match_value`) | Закрывается интеграционным smoke-тестом при подключении живого пула в M05.4 |
-| 6 | **Migration Tracking** (учёт применённых миграций без повторного запуска `091`) | **Подтверждён ручной режим** | `server/src/db/migrate.js` — legacy SQLite runner; в облачной Supabase Sandbox миграции `085`–`091` применяются вручную через SQL Editor. Файл `091` защищён `IF NOT EXISTS`, но не имеет реестра `mkt_schema_migrations` | До Production (в M05.4/Pre-Prod) внедрить таблицу учёта миграций PostgreSQL (`mkt_schema_migrations`) |
-| 7 | **Sandbox DB Guard** | **N/A (локальный guard)** | `m03_4_sandboxDbGuard.test.js` — **4/4 PASS** (блокирует любые URL/ref Production `yeslzrrcwgcqfxhgbrqk`) | — |
-| 8 | **Backup** (наличие резервной копии `sxhbruwgjaeoritzpmkh`) | **`UNVERIFIED`** *(нет доступа агента к Supabase Dashboard Backups)* | Сохранность строк подтверждена контрольными суммами Preflight/Postflight | Владелец проверяет *Supabase Dashboard → tozon-marketing-sandbox → Database → Backups* или делает логический экспорт |
-| 9 | **Final Regression (Backend + Frontend)** | — | **PASS** (Backend `30/30` файлов / `170/170` тестов + Frontend `6/6` файлов / `15/15` тестов + Vite Build `PASS`) | — |
+> [!IMPORTANT]
+> В Marketing Sandbox сервер Render подключается под ролью `postgres` (владелец таблиц). **Перед выходом в Production** обязательно создать отдельную серверную роль PostgreSQL с минимальными привилегиями (например, `tozon_marketing_app`):
+> - `NOINHERIT`, `NOSUPERUSER`, `NOBYPASSRLS` (либо строго скоупированные RLS-политики на `mkt_*`);
+> - только `SELECT, INSERT, UPDATE` на таблицы `mkt_*` и `USAGE` на последовательности `mkt_*_id_seq`;
+> - строго **read-only `SELECT`** на разрешённые таблицы/виды финансовой аналитики CRM без доступа к ПДн и без `DDL`/`DROP`/`TRUNCATE`.
 
 ---
 
-## 3. Минимальный read-only SQL для закрытия оставшихся `UNVERIFIED` в `sxhbruwgjaeoritzpmkh` (опционально)
+## 3. Локальное резервное копирование Sandbox (Free Tier, `$0`)
 
-```sql
--- READ-ONLY: Проверка column-level privileges (C), наследуемых ролей (C) и паритета колонок/индексов (A)
-SELECT 'COLUMN_PRIVS' AS check_type,
-       COALESCE(string_agg(grantee || ':' || table_name || '.' || column_name || '(' || privilege_type || ')', ', '), 'NONE') AS result
-FROM information_schema.column_privileges
-WHERE table_schema = 'public'
-  AND table_name IN ('mkt_fx_rate_snapshots', 'mkt_financial_source_overrides', 'mkt_analytics_test_exclusions')
-  AND grantee IN ('PUBLIC', 'anon', 'authenticated')
-UNION ALL
-SELECT 'INHERITED_ROLES',
-       COALESCE(string_agg(r_member.rolname || '->' || r_role.rolname, ', '), 'NONE')
-FROM pg_auth_members m
-JOIN pg_roles r_role ON r_role.oid = m.roleid
-JOIN pg_roles r_member ON r_member.oid = m.member
-WHERE r_member.rolname IN ('anon', 'authenticated')
-UNION ALL
-SELECT 'SERVER_ROLE_CHECK',
-       'current_user=' || current_user
-       || '; fx=' || (SELECT COUNT(*) FROM public.mkt_fx_rate_snapshots)
-       || '; fso=' || (SELECT COUNT(*) FROM public.mkt_financial_source_overrides)
-       || '; ate=' || (SELECT COUNT(*) FROM public.mkt_analytics_test_exclusions);
-```
+- Supabase Dashboard подтвердил отсутствие автоматических резервных копий на тарифе Free.
+- На локальном компьютере подтверждён `pg_dump (PostgreSQL) 16.15` (`C:\Program Files\PostgreSQL\16\bin\pg_dump.exe`) и создан каталог вне Git-репозиториев: `D:\TOZON_BACKUPS\MARKETING_SANDBOX`.
+- Подготовлены скрипты без хранения секретов:
+  - `server/scripts/backupMarketingSandbox.ps1` — интерактивный скрытый ввод пароля, подключение через Session Pooler (`aws-1-eu-central-1.pooler.supabase.com:5432`, `sslmode=require`), `--schema=public --inserts --no-owner` (включая ACL, RLS, ограничения, индексы, последовательности и данные), вычисление размера и SHA256;
+  - `server/scripts/verifySandboxBackupRestore.mjs` — автоматическая проверка восстановления дампа в изолированном локальном PGlite (без обращения к облачной БД).
+- **Текущий статус:** `BACKUP: BLOCKED` / `RESTORE VALIDATION: UNVERIFIED` до локального запуска `backupMarketingSandbox.ps1` владельцем.
 
 ---
 
-## 4. Обязательные итоговые статусы M05.3.2
+## 4. Итоговые статусы M05.3.4
 
-- **MIGRATION 091 CLOUD:** **`PASS`**
-- **CLOUD RLS:** **`PASS`**
-- **CLIENT ACCESS SECURITY:** **`UNVERIFIED`** *(table & sequence ACLs = `PASS`; column-level privileges & inherited roles не проверялись напрямую)*
+- **SERVER ACCESS:** **`PASS`**
+- **CLIENT ACCESS SECURITY:** **`PASS`**
+- **SCHEMA PARITY:** **`PASS`**
 - **DATA PRESERVATION:** **`PASS`**
-- **SCHEMA PARITY:** **`UNVERIFIED`** *(verbatim SQL `5ae1732` выполнен без ошибок и 6 объектов = `PASS`, локальный PGlite = `PASS`; сырой дамп колонок/индексов/ограничений облака не инспектировался агентом)*
-- **SERVER ACCESS:** **`UNVERIFIED`** *(Render Shell недоступен на тарифе Free; подготовлена безопасная read-only boot-диагностика `SANDBOX_M05_3_SERVER_ACCESS_CHECK` в приватных Render Application Logs без публичного endpoint, без раскрытия секретов и без платного тарифа — ожидает отдельного разрешения владельца на Sandbox Deploy в `tozon-marketing-webhook-sandbox`)*
-- **BACKUP:** **`UNVERIFIED`** *(нет доступа агента к Supabase Dashboard Backups)*
-- **REGRESSION:** **`PASS`** *(Backend `30/30` файлов / `170/170` тестов, Frontend `6/6` файлов / `15/15` тестов, Vite Build `PASS`)*
-- **M05.3:** **`PARTIAL`** *(облачная миграция `091`, RLS, сохранность данных и полная регрессия — `PASS`; 4 узких облачных проверки помечены `UNVERIFIED` из-за отсутствия прямого доступа агента к `sxhbruwgjaeoritzpmkh`)*
-- **M05.4:** **`READY`** *(план read-only сверки реальных данных TOZON CRM детализирован в `M05_3_PRODUCTION_READ_ONLY_PLAN.md`; старт строго по отдельному разрешению владельца)*
+- **MIGRATION 091 CLOUD:** **`PASS`**
+- **BACKUP:** **`BLOCKED`** *(ожидает локального запуска `backupMarketingSandbox.ps1` владельцем с вводом пароля)*
+- **RESTORE VALIDATION:** **`UNVERIFIED`** *(выполняется автоматически сразу после создания локального дампа)*
+- **M05.3:** **`PARTIAL`** *(переходит в `COMPLETED` сразу после подтверждения `BACKUP: PASS` и `RESTORE VALIDATION: PASS`)*
+- **M05.4:** **`READY`** *(не начинать без отдельного разрешения владельца)*
 - **PRODUCTION:** **`BLOCKED`**
