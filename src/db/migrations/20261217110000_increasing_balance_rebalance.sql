@@ -1,7 +1,7 @@
 -- «С нарастающим остатком» (INCREASING_BALANCE): the schedule is built as an annuity.
 -- When a customer payment (ПКО) leaves a month that is already due underpaid, that month is
--- closed at the amount actually paid and the shortfall is spread equally over the following
--- months, so the remaining months stay equal. The contract total never changes.
+-- closed at the amount actually paid and the following months are made equal again:
+-- (their sum + shortfall) / their count. The contract total never changes.
 --   * "Already due" = due_date on or before the last day of the payment's month.
 --   * A month with no payment at all is NOT reduced: it stays overdue (only a partial payment
 --     triggers the spread).
@@ -20,6 +20,7 @@ DECLARE
   pool bigint;
   paid bigint;
   shortfall bigint;
+  total bigint;
   future_count integer;
   unit bigint;
   share bigint;
@@ -32,6 +33,7 @@ DECLARE
   sched record;
   month_end date := (date_trunc('month', p_as_of) + interval '1 month - 1 day')::date;
   old_rows jsonb;
+  stamp text := to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'); -- updated_at is text
   changes integer := 0;
 BEGIN
   SELECT * INTO d FROM public.deals WHERE id = p_deal_id FOR UPDATE;
@@ -66,15 +68,17 @@ BEGIN
     SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x.due_date, x.id), '[]'::jsonb) INTO old_rows
       FROM public.deal_payment_schedules x WHERE x.deal_id = d.id;
 
-    -- Whole-dollar schedules stay in whole dollars where the shortfall allows it.
-    unit := CASE WHEN shortfall % 100 = 0 AND NOT EXISTS (
-              SELECT 1 FROM public.deal_payment_schedules WHERE deal_id = d.id AND amount_minor % 100 <> 0)
-            THEN 100 ELSE 1 END;
-    share := (shortfall / unit) / future_count * unit;
-    extra := (shortfall - share * future_count) / unit; -- rows that get one more unit
+    -- All later months become equal again: (their sum + shortfall) / count, in whole dollars
+    -- when the total allows it; leftover units go to the first rows.
+    SELECT coalesce(sum(amount_minor), 0) + shortfall INTO total FROM public.deal_payment_schedules
+      WHERE deal_id = d.id AND (due_date::date, id) > (closed_due, closed_id) AND due_date::date > month_end
+        AND coalesce(status, '') <> 'CANCELLED';
+    unit := CASE WHEN total % 100 = 0 THEN 100 ELSE 1 END;
+    share := (total / unit) / future_count * unit;
+    extra := (total - share * future_count) / unit; -- rows that get one more unit
 
     UPDATE public.deal_payment_schedules
-       SET amount_minor = closed_paid, paid_amount_minor = closed_paid, status = 'PAID', updated_at = now()
+       SET amount_minor = closed_paid, paid_amount_minor = closed_paid, status = 'PAID', updated_at = stamp
      WHERE id = closed_id;
 
     i := 0;
@@ -84,7 +88,7 @@ BEGIN
                  ORDER BY due_date, id LOOP
       i := i + 1;
       UPDATE public.deal_payment_schedules
-         SET amount_minor = amount_minor + share + CASE WHEN i <= extra THEN unit ELSE 0 END, updated_at = now()
+         SET amount_minor = share + CASE WHEN i <= extra THEN unit ELSE 0 END, updated_at = stamp
        WHERE id = sched.id;
     END LOOP;
 
