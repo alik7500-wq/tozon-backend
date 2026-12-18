@@ -94,5 +94,5 @@ Write-Host ''
 Write-Host 'NEXT STEPS:' -ForegroundColor Yellow
 Write-Host '1. Open Supabase Dashboard -> tozon-crm (yeslzrrcwgcqfxhgbrqk) -> SQL Editor.'
 Write-Host '2. Paste (Ctrl+V) and Run the ALTER ROLE statement.'
-Write-Host '3. Clear clipboard afterwards: Set-Clipboard -Value ""'
+Write-Host '3. Clear clipboard afterwards: cmd.exe /c "type nul | clip"'
 Write-Host '4. Run live verification: powershell -ExecutionPolicy Bypass -File .\scripts\verifyProdReadOnlyConnection.ps1'
