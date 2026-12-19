@@ -53,31 +53,43 @@ GROUP BY
   sch.status,
   d.currency;
 
--- 2. Remediated v_barter_and_compensation_status (DQ-07: contracted_area_m2_x100 sums ONLY contracted units)
+-- 2. Remediated v_barter_and_compensation_status (DQ-07: contracted_area_m2_x100 deduplicated per unit, SIGNED only)
 CREATE OR REPLACE VIEW marketing_readonly.v_barter_and_compensation_status AS
+WITH unit_contract_agg AS (
+  SELECT
+    ap.organization_id,
+    p.id AS project_id,
+    u.id AS unit_id,
+    COALESCE(u.area_m2_x100, 0)::BIGINT AS unit_area_m2_x100,
+    COUNT(DISTINCT d.id) FILTER (WHERE COALESCE(d.barter_amount_minor, 0) > 0)::INT AS barter_deals_count,
+    COALESCE(SUM(COALESCE(d.barter_amount_minor, 0)), 0)::BIGINT AS contract_barter_minor,
+    BOOL_OR(d.id IS NOT NULL) AS has_signed_contract
+  FROM marketing_readonly.allowed_projects ap
+  JOIN public.projects p ON p.id = ap.project_id
+  JOIN public.buildings b ON b.project_id = p.id
+  JOIN public.sections sec ON sec.building_id = b.id
+  JOIN public.floors fl ON fl.section_id = sec.id
+  JOIN public.units u ON u.floor_id = fl.id
+  LEFT JOIN public.deals d
+    ON d.unit_id = u.id
+   AND UPPER(COALESCE(d.status, '')) NOT IN ('CANCELLED', 'TERMINATED', 'DRAFT', 'RESERVED')
+   AND d.cancelled_at IS NULL
+  WHERE ap.is_active = TRUE
+    AND p.archived_at IS NULL
+    AND LOWER(COALESCE(p.code, '')) NOT LIKE '%poputki%'
+    AND LOWER(COALESCE(p.name, '')) NOT LIKE '%poputki%'
+  GROUP BY ap.organization_id, p.id, u.id, u.area_m2_x100
+)
 SELECT
-  ap.organization_id,
-  p.id AS project_id,
-  COUNT(DISTINCT d.id) FILTER (WHERE COALESCE(d.barter_amount_minor, 0) > 0)::INT AS barter_deals_count,
-  COALESCE(SUM(COALESCE(d.barter_amount_minor, 0)), 0)::BIGINT AS contract_barter_minor,
-  COALESCE(SUM(COALESCE(u.area_m2_x100, 0)) FILTER (WHERE d.id IS NOT NULL), 0)::BIGINT AS contracted_area_m2_x100,
+  organization_id,
+  project_id,
+  COALESCE(SUM(barter_deals_count), 0)::INT AS barter_deals_count,
+  COALESCE(SUM(contract_barter_minor), 0)::BIGINT AS contract_barter_minor,
+  COALESCE(SUM(unit_area_m2_x100) FILTER (WHERE has_signed_contract), 0)::BIGINT AS contracted_area_m2_x100,
   'UNVERIFIED_MISSING_BARTER_REALIZATION_LEDGER'::TEXT AS barter_realization_status,
   'UNVERIFIED_RESETTLEMENT_SCHEMA_CHECK_REQUIRED'::TEXT AS resettlement_compensation_status
-FROM marketing_readonly.allowed_projects ap
-JOIN public.projects p ON p.id = ap.project_id
-JOIN public.buildings b ON b.project_id = p.id
-JOIN public.sections sec ON sec.building_id = b.id
-JOIN public.floors fl ON fl.section_id = sec.id
-JOIN public.units u ON u.floor_id = fl.id
-LEFT JOIN public.deals d
-  ON d.unit_id = u.id
- AND UPPER(COALESCE(d.status, '')) NOT IN ('CANCELLED', 'TERMINATED', 'DRAFT', 'RESERVED')
- AND d.cancelled_at IS NULL
-WHERE ap.is_active = TRUE
-  AND p.archived_at IS NULL
-  AND LOWER(COALESCE(p.code, '')) NOT LIKE '%poputki%'
-  AND LOWER(COALESCE(p.name, '')) NOT LIKE '%poputki%'
-GROUP BY ap.organization_id, p.id;
+FROM unit_contract_agg
+GROUP BY organization_id, project_id;
 
 -- Re-assert strict least-privilege grants (NO privilege expansion)
 REVOKE ALL ON marketing_readonly.v_receivables_and_schedules, marketing_readonly.v_barter_and_compensation_status FROM PUBLIC;

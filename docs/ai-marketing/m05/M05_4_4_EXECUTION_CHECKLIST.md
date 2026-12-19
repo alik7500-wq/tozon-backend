@@ -1,6 +1,6 @@
 # M05.4.4 — Migration 093 Execution Checklist (Production `yeslzrrcwgcqfxhgbrqk`)
 
-- **Статус:** `READY_FOR_OWNER_APPROVAL` (**НЕ ВЫПОЛНЯТЬ** без прямого разрешения владельца)
+- **Статус:** `FINAL_GO / READY_FOR_OWNER_APPROVAL` (**НЕ ВЫПОЛНЯТЬ** без прямого разрешения владельца)
 - **Целевая БД:** Production TOZON CRM (`yeslzrrcwgcqfxhgbrqk`, `eu-central-1`, PostgreSQL `17.6.1.155`)
 - **Backend SHA:** `da8dfcf2719e6b928591011971292e5a8e27d504` (ветка `feat/ai-marketing`)
 
@@ -10,7 +10,7 @@
 
 | Файл | SHA256 |
 |---|---|
-| `src/db/migrations/093_marketing_readonly_dq_remediation.sql` | `D7CEAD0B123BF699C89BDDD8B5D1F3E324D4DE2AEC0CBA9CA2BCB00A015FB2EF` |
+| `src/db/migrations/093_marketing_readonly_dq_remediation.sql` | `C79142964EBE8FC92A8CA3668B2BC2153380E72E0A5834E1B7C5D35A9CFBE9A8` |
 | `src/db/migrations/093_marketing_readonly_dq_remediation.verify.sql` | `79856C93CCAA759201E83226FBE4A16A9470EB204CDFF582ECA497FEBBBDBA62` |
 | `src/db/migrations/093_marketing_readonly_dq_remediation.down.sql` | `11F682A6575213D9B4BBC79AC835AE688E11507CD2E68799A5A826DC0C20733E` |
 
@@ -29,7 +29,7 @@
 
 ### Шаг 2 — Применение миграции `093` (Supabase SQL Editor, единая транзакция `BEGIN ... COMMIT`)
 1. Открыть **Supabase SQL Editor** исключительно в проекте **`yeslzrrcwgcqfxhgbrqk`** (`tozon-crm`).
-2. Скопировать точное содержимое `src/db/migrations/093_marketing_readonly_dq_remediation.sql` (сверив SHA256 `D7CEAD0B...`).
+2. Скопировать точное содержимое `src/db/migrations/093_marketing_readonly_dq_remediation.sql` (сверив SHA256 `C7914296...BE9A8`).
 3. Выполнить скрипт. Ожидаемый результат: `Success. No rows returned`.
    - Затрагиваются **только** 2 представления в схеме `marketing_readonly`: `v_receivables_and_schedules` и `v_barter_and_compensation_status`.
    - Таблицы `public.*`, финансовые записи, RLS и миграция `092` **не изменяются** и повторно не применяются.
@@ -49,7 +49,7 @@
    ```
 2. Подтвердить ожидаемые дельты:
    - `v_receivables_and_schedules` (`CONTOUR_AB`): исчезли `24` строки `CANCELLED` (`-$28,630.00` planned/receivables, `-$8,351.00` overdue); `OVERDUE`/`PAID`/`PARTIAL`/`UPCOMING` сохранились без потерь; `CONTOUR_VG` не изменился.
-   - `v_barter_and_compensation_status`: `contracted_area_m2_x100` строго меньше `total_area_m2_x100` (исключены непроданные и `RESERVED` квартиры).
+   - `v_barter_and_compensation_status`: `contracted_area_m2_x100` = **`589,477`** (`5,894.77 m²`, AB) и **`14,996`** (`149.96 m²`, VG) — ровно по `92` и `3` `SIGNED` квартирам без дублирования `unit_id`, свободных и `RESERVED` квартир.
    - `v_commercial_deals_summary`: `RESERVED`-сделки (`6` сделок, `$248,637.00` в АБ) полностью доступны для отдельной аналитики бронирований.
    - `v_cash_collected_summary`, `v_projects_and_contours`, `v_fx_and_attribution_summary`: `0` расхождений с Baseline.
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, afterAll } from 'vitest';
+import { describe, expect, it, afterAll, vi } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -308,24 +308,30 @@ describe('M04.3 — Persistent Lead Storage, Recovery & Database Security', () =
     expect(recovered).toHaveLength(1);
     expect(recovered[0].status).toBe('RETRY_PENDING');
 
-    // Scenario 7B: Persistent Recovery Sync checkpoint survives service restart
+    // Scenario 7B: Persistent Recovery Sync checkpoint survives service restart (controlled test clock inside 7-day window)
     const mockProvider = new MockMetaLeadAdsProvider();
-    const sync1 = new LeadRecoverySyncService({ queueRepo: repo, provider: mockProvider, config: cfg });
-    const syncReport1 = await sync1.syncForm({ metaPageId: 'page_tozon_plaza_001', formId: 'form_plaza_0pct_001' });
-    expect(syncReport1.newEnqueued).toBeGreaterThan(0);
-    expect(syncReport1.checkpointIso).toBeTruthy();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-12T12:00:00.000Z'));
+    try {
+      const sync1 = new LeadRecoverySyncService({ queueRepo: repo, provider: mockProvider, config: cfg });
+      const syncReport1 = await sync1.syncForm({ metaPageId: 'page_tozon_plaza_001', formId: 'form_plaza_0pct_001' });
+      expect(syncReport1.newEnqueued).toBeGreaterThan(0);
+      expect(syncReport1.checkpointIso).toBeTruthy();
 
-    // New RecoverySyncService instance (simulates process restart with empty in-memory Map)
-    const sync2 = new LeadRecoverySyncService({ queueRepo: repo, provider: mockProvider, config: cfg });
-    const persistedCheckpoint = await repo.getRecoveryCheckpoint({
-      projectId: 3,
-      metaPageId: 'page_tozon_plaza_001',
-      metaFormId: 'form_plaza_0pct_001',
-    });
-    expect(persistedCheckpoint).toBe(syncReport1.checkpointIso);
-    const syncReport2 = await sync2.syncForm({ metaPageId: 'page_tozon_plaza_001', formId: 'form_plaza_0pct_001' });
-    expect(syncReport2.sinceIso).toBe(syncReport1.checkpointIso);
-    expect(syncReport2.newEnqueued).toBe(0);
+      // New RecoverySyncService instance (simulates process restart with empty in-memory Map)
+      const sync2 = new LeadRecoverySyncService({ queueRepo: repo, provider: mockProvider, config: cfg });
+      const persistedCheckpoint = await repo.getRecoveryCheckpoint({
+        projectId: 3,
+        metaPageId: 'page_tozon_plaza_001',
+        metaFormId: 'form_plaza_0pct_001',
+      });
+      expect(persistedCheckpoint).toBe(syncReport1.checkpointIso);
+      const syncReport2 = await sync2.syncForm({ metaPageId: 'page_tozon_plaza_001', formId: 'form_plaza_0pct_001' });
+      expect(syncReport2.sinceIso).toBe(syncReport1.checkpointIso);
+      expect(syncReport2.newEnqueued).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
 
     // Scenario 8: Retryable failure -> attempt history -> DEAD_LETTER on max_attempts -> manual replay
     await pg.query(`DELETE FROM public.mkt_lead_ingest_queue`);

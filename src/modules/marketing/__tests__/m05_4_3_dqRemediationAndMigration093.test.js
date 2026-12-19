@@ -96,7 +96,8 @@ async function seedCrmWithDqAnomalies(pg) {
     INSERT INTO public.deals (id, unit_id, status, payment_type, currency, base_price_minor, final_price_minor, down_payment_minor, barter_amount_minor, signed_at) VALUES
       (1, 101, 'SIGNED',   'INSTALLMENT',    'USD', 10000000, 10000000, 2000000, 1000000, NOW()),
       (2, 102, 'RESERVED', 'FULL',           'USD',  5000000,  5000000,       0,       0, NULL),
-      (3, 201, 'SIGNED',   'INSTALLMENT',    'USD',  8000000,  8000000,  500000,       0, NOW());
+      (3, 201, 'SIGNED',   'INSTALLMENT',    'USD',  8000000,  8000000,  500000,       0, NOW()),
+      (4, 101, 'CANCELLED','INSTALLMENT',    'USD',  9000000,  9000000,       0,       0, NULL);
 
     CREATE TABLE public.deal_payment_schedules (
       id BIGINT PRIMARY KEY,
@@ -192,6 +193,19 @@ describe('M05.4.3 — R01 Migration 093 PGlite Verification & Rollback', () => {
     expect(postBarter.rows).toHaveLength(2);
     expect(postBarter.rows[0].area).toBe(6500);
     expect(postBarter.rows[1].area).toBe(8400);
+
+    // Prove zero unit-area duplication even if two SIGNED deals ever pointed to the same unit
+    await pg.exec('RESET ROLE;');
+    await pg.exec(`
+      INSERT INTO public.deals (id, unit_id, status, payment_type, currency, base_price_minor, final_price_minor, signed_at)
+      VALUES (99, 101, 'SIGNED', 'FULL', 'USD', 1000000, 1000000, NOW());
+    `);
+    await pg.exec('SET ROLE tozon_marketing_readonly;');
+    const dedupCheck = await pg.query(`SELECT contracted_area_m2_x100::INT AS area FROM marketing_readonly.v_barter_and_compensation_status WHERE project_id = 3`);
+    expect(dedupCheck.rows[0].area).toBe(6500); // Still 6500, NEVER 13000!
+    await pg.exec('RESET ROLE;');
+    await pg.exec('DELETE FROM public.deals WHERE id = 99;');
+    await pg.exec('SET ROLE tozon_marketing_readonly;');
 
     // Negative security checks: NO privilege expansion
     await expect(pg.query('SELECT * FROM public.deals')).rejects.toThrow(/permission denied/i);
